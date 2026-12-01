@@ -535,7 +535,7 @@ ${MB} send --run ${RUN} --lane ${L.slug} --box impl --kind final --once --data '
 // agent never read, a no_change or blocked nobody consumed): drop them before any agent starts.
 function retryDrainPrompt(L) {
   return `Run only these commands, in one Bash call with timeout 600000, copied exactly, and return lines []:
-${MB} drain --run ${RUN} --lane ${L.slug} --box impl --kinds final ; ${MB} drain --run ${RUN} --lane ${L.slug} --box review --kinds no_change,blocked`
+${MB} drain --run ${RUN} --lane ${L.slug} --box impl --kinds final --history ; ${MB} drain --run ${RUN} --lane ${L.slug} --box review --kinds no_change,blocked`
 }
 
 function statusPrompt() {
