@@ -185,12 +185,21 @@ def box_dir(run, lane, box):
 def cmd_send(a):
     bd = box_dir(a.run, a.lane, a.box)
     data = parse_data(a.data)
+    sets = parse_sets(a.set)
     with flock(bd / ".seq.lock"):
+        if a.once:
+            # The box's newest message is already of this kind (the review agent sent its own
+            # final): a second one would stay queued for the next agent that reads the box.
+            last = sorted(bd.glob("[0-9]*.json"))
+            if last and (read_json(last[-1], None) or {}).get("kind") == a.kind:
+                if sets:
+                    update_state(a.run, a.lane, sets)
+                out({"skipped": True, "reason": f"the newest message is already a {a.kind}"})
+                return
         seq = read_json(bd / ".seq", 0) + 1
         msg = {"seq": seq, "kind": a.kind, "data": data, "ts": round(now())}
         write_atomic(bd / f"{seq:06d}.json", json.dumps(msg, ensure_ascii=False))
         write_atomic(bd / ".seq", str(seq))
-    sets = parse_sets(a.set)
     if sets:
         update_state(a.run, a.lane, sets)
     out({"seq": seq})
@@ -618,6 +627,49 @@ def cmd_pr_state(a):
         out({"error": str(e)})
 
 
+def clean_update(repo, approved, head):
+    """Is head the approved head plus only clean branch updates? Returns a reason, or "" if so.
+
+    Each commit on the branch's own line (first parents) after the approved head must be a merge
+    of main that adds nothing: two parents, its second parent on origin/main, and its tree exactly
+    the automatic merge of its parents. A merge with a hand-resolved conflict or extra edits, or
+    any other commit, is content the reviewer has not seen.
+    """
+    if git("-C", repo, "merge-base", "--is-ancestor", approved, head, check_rc=False).returncode:
+        return f"{approved} is not an ancestor of {head}"
+    for ln in git("-C", repo, "log", "--first-parent", "--format=%H %P", f"{approved}..{head}").stdout.splitlines():
+        sha, *parents = ln.split()
+        if len(parents) != 2:
+            return f"{sha[:12]} is not a merge of main"
+        if git("-C", repo, "merge-base", "--is-ancestor", parents[1], "origin/main", check_rc=False).returncode:
+            return f"{sha[:12]} merges something that is not on main"
+        auto = git("-C", repo, "merge-tree", "--write-tree", "--no-messages", parents[0], parents[1], check_rc=False)
+        tree = git("-C", repo, "rev-parse", f"{sha}^{{tree}}").stdout.strip()
+        if auto.returncode or auto.stdout.split("\n")[0].strip() != tree:
+            return f"{sha[:12]} differs from the automatic merge of its parents (a hand-resolved conflict or extra edits)"
+    return ""
+
+
+def cmd_head_check(a):
+    """Is --head the --approved head, or the approved head plus clean merges of main (branch updates)?"""
+    slug = check(a.lane, SLUG_RE, "lane slug")
+    for v in (a.approved, a.head):
+        if not re.fullmatch(r"[0-9a-f]{7,40}", v or ""):
+            raise SystemExit("--approved and --head must be commit shas")
+    if a.approved == a.head:
+        out({"ok": True, "same": True})
+        return
+    repo = Path(os.environ.get("WAVES_REPO", MAIN_REPO))
+    git("-C", repo, "fetch", "-q", "origin", "main", check_rc=False)
+    git("-C", repo, "fetch", "-q", "origin", f"wf/{slug}:refs/remotes/origin/wf/{slug}", check_rc=False)
+    for v in (a.approved, a.head):
+        if git("-C", repo, "cat-file", "-e", f"{v}^{{commit}}", check_rc=False).returncode:
+            out({"ok": False, "reason": f"{v} is not a commit in {repo}"})
+            return
+    reason = clean_update(repo, a.approved, a.head)
+    out({"ok": False, "reason": reason} if reason else {"ok": True, "branch_update": True})
+
+
 def check_summary(head):
     runs = gh_api(f"repos/{GH_REPO}/commits/{head}/check-runs?per_page=100").get("check_runs", [])
     latest = {}
@@ -760,6 +812,7 @@ def main(argv=None):
     s.add_argument("--kind", required=True)
     s.add_argument("--data", help="JSON object, or - for stdin")
     s.add_argument("--set", action="extend", nargs="+", help="also update lane state: key=value [key=value ...]")
+    s.add_argument("--once", action="store_true", help="send nothing if the box's newest message is already of this kind (--set still applies)")
 
     s = add("recv", cmd_recv)
     s.add_argument("--lane", required=True)
@@ -834,6 +887,11 @@ def main(argv=None):
 
     s = add("pr-state", cmd_pr_state, run=False)
     s.add_argument("--pr", required=True, type=int)
+
+    s = add("head-check", cmd_head_check)
+    s.add_argument("--lane", required=True)
+    s.add_argument("--approved", required=True, help="the head the reviewer approved")
+    s.add_argument("--head", required=True, help="the PR's current head")
 
     s = add("ci-wait", cmd_ci_wait)
     s.add_argument("--head", required=True)
