@@ -120,6 +120,8 @@ const REVIEW_CI_FIXES = A.reviewCiFixes !== false
 const WAIT_CALLS = A.waitCalls || 6
 const TAKE_CALLS = A.takeCalls || 6
 const MAX_IDLE_MIN = A.maxIdleMin || 240
+// Before the first push the implementation agent is working, not idle: it gets its own budget.
+const MAX_IMPL_MIN = A.maxImplMin || 720
 const RESTARTS = A.restarts === undefined ? 2 : A.restarts
 // A lane brief (a cheap scout gathers the lane's issues, real replies, anchors and templates)
 // before the implementation agent starts, so the expensive agent does not explore with dozens of lookups.
@@ -481,7 +483,7 @@ LOOP:
 1. Round 1 (the first ready): follow ${refDoc('review')} end to end: check against real servers (probe) and the acceptance criteria of every issue the PR closes or is part of; run the PR's new/changed tests in the review worktree, against the mock and against real servers of the profiles they cover; submit one GitHub review with inline comments; decide the Bottom line. Only [blocker]/[must-fix]/[should-fix]/non-optional [nit] items count as action required.
 2. Every round N: write ${D}/reviews/r<N>.md (verdict, the reviewed head sha, the numbered action list '[tag] path:line — what to do' or "none", and for N > 1 the status of each earlier item), then ${MB} state --run ${RUN} --lane ${L.slug} --set round=<N> .
    - Action required and N < ${roundLimit}: send review {"round":N,"file":"${D}/reviews/r<N>.md"} --set stage=fix, then wait.
-   - Action required and N >= ${roundLimit}: send final {"reason":"unresolved"} --set status=unresolved and return status unresolved.
+   - Action required and N >= ${roundLimit}: send final {"reason":"unresolved"} --set status=unresolved --set stage=fix and return status unresolved (a retry resumes at stage fix from this round's file).
    - Clean: go to step 4.
 3. On ready (round N+1), by reason:
    - review-fix${REVIEW_CI_FIXES ? ', ci-fix' : ''}, or conflict with "semantic": true: a DELTA re-review. Diff your last reviewed head to the new head in the review worktree; verify each earlier item is fixed; review the delta in full and other code only where the delta reaches. Read the author's thread replies; do not re-raise a finding rebutted with concrete probe/source evidence unless you can show the rebuttal wrong with better evidence, and do not add nits you could have raised earlier unless they are real defects. Submit the re-review on GitHub, then step 2.
@@ -526,7 +528,14 @@ Return the last output: messages (seq, kind, and data re-encoded as a JSON strin
 
 function deliverFinalPrompt(L, data) {
   return `Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
-${MB} send --run ${RUN} --lane ${L.slug} --box impl --kind final --data '${sq(data)}' --set status=${data.reason}`
+${MB} send --run ${RUN} --lane ${L.slug} --box impl --kind final --once --data '${sq(data)}' --set status=${data.reason}`
+}
+
+// A retried lane may still hold the final messages of its earlier run (a final the implementation
+// agent never read, a no_change or blocked nobody consumed): drop them before any agent starts.
+function retryDrainPrompt(L) {
+  return `Run only these commands, in one Bash call with timeout 600000, copied exactly, and return lines []:
+${MB} drain --run ${RUN} --lane ${L.slug} --box impl --kinds final --history ; ${MB} drain --run ${RUN} --lane ${L.slug} --box review --kinds no_change,blocked`
 }
 
 function statusPrompt() {
@@ -580,7 +589,7 @@ where the object is {"status":"merged|conflict|ci_failed|head_moved|merge_blocke
 PR state and CI come from two compact commands (use them instead of polling gh pr view/checks):
   ${MB} pr-state --pr <n>   -> {state, merged, merge_sha, draft, head, mergeable_state, behind_by}
   ${MB} ci-wait --run ${RUN} --broker merge --head <sha> --wait 570   -> waits in-process; {state: success|failure|pending|error, failed: [{name, conclusion, run_id, job_id}], pending, missing}
-1. Head check: ${MB} pr-state --pr <n>. If the PR is already MERGED (an earlier merge agent merged it, then stopped before answering), do step 5's checks and answer merged with its merge SHA. If the PR head is the requested head, continue. Otherwise git -C ${REPO} fetch origin wf/${slug} main and list the extra commits: git -C ${REPO} log --format='%H %P %s' <requested head>..origin/wf/${slug} . Continue only if the requested head is an ancestor (git -C ${REPO} merge-base --is-ancestor <requested head> origin/wf/${slug}) and every listed commit is a merge commit (two parent hashes) whose subject starts with "Merge branch 'main'": a branch update an earlier merge attempt made. Anything else is a push the reviewer has not seen: answer head_moved with head = the PR head.
+1. Head check: ${MB} pr-state --pr <n>. If the PR is already MERGED (an earlier merge agent merged it, then stopped before answering), do step 5's checks and answer merged with its merge SHA. If the PR head is the requested head, continue. Otherwise run ${MB} head-check --run ${RUN} --lane ${slug} --approved <requested head> --head <PR head> : "ok": true means the PR head is the requested head plus clean merges of main (a branch update an earlier merge attempt made, nothing to review), so continue with the PR head; "ok": false is a push the reviewer has not seen: answer head_moved with head = the PR head and notes = its reason.
 2. Update: only when pr-state shows behind_by > 0: gh pr update-branch <n> -R ${GH} (a merge commit, never --rebase), then pr-state again for the new head. A merge conflict: answer conflict with the conflicting files in notes. behind_by 0: continue.
 3. CI: ${MB} ci-wait --run ${RUN} --broker merge --head <head> --wait 570 ; while it prints state pending, run it again (at most 10 runs, about 90 minutes; longer: answer retry). It returns success only when every check run on the head finished green and the required jobs (lint, unit, package, raw/ioredis/node-redis mock and real, socketless, compatibility-profiles-mock) are present. state error: run it once more, then fall back to gh pr checks <n> -R ${GH}.
    On a failure: list the failing jobs and read their logs (gh run view <run-id> -R ${GH} --log-failed | tail -n 200). It is a flake only if the failing test has an open flaky-test issue (gh issue list -R ${GH} --state open --search 'Flaky <test file or name>') or it fails the same way on the latest main CI run (gh run list -R ${GH} --branch main --workflow CI --limit 3); then rerun the failed jobs once (gh run rerun <run-id> -R ${GH} --failed), comment the test name on that issue (or file a "Flaky test: ..." issue with the run link and failing lines), and go back to waiting. Otherwise write ${D}/ci/c<next number>.md (mkdir -p first) with the head sha, each failing check, the failing test names and about 40 log lines per failure, and answer ci_failed with file = that path and head = the sha.
@@ -706,6 +715,14 @@ async function lifecycle(L, prev, retried) {
     })
   }
 
+  if (retried)
+    await agentAs('coord', retryDrainPrompt(L), {
+      label: `drain:${slug}`,
+      phase: 'Coordinate',
+      model: M.coord,
+      effort: 'low',
+      schema: LINES_SCHEMA,
+    })
   if (BRIEF && !resuming) {
     const b = await agentAs('brief', briefPrompt(L), {
       label: `brief:${slug}`,
@@ -737,7 +754,8 @@ async function lifecycle(L, prev, retried) {
 
   // Until the first push only the implementation agent runs; a cheap watcher holds the second slot.
   const reviewing = pushed
-  let idleMin = 0
+  // Minutes the current implementation agent has worked toward the first push (maxImplMin bounds it).
+  let implMin = 0
   let watchFails = 0
   let firstWatch = true
   // An implementation agent's exit (a checkpoint above all) posts no mailbox message, so the watcher
@@ -793,7 +811,7 @@ async function lifecycle(L, prev, retried) {
       if (checkpointed(done.impl)) {
         history.push(`impl#${runs.impl} checkpoint`)
         start('impl', implResume(L, ckptWhy))
-        idleMin = 0
+        implMin = 0
         continue
       }
       if (++fails.impl > RESTARTS) {
@@ -820,7 +838,7 @@ async function lifecycle(L, prev, retried) {
         `${slug}: implementation agent exited (${done.impl.status}); starting a replacement`,
       )
       start('impl', implResume(L, why('impl', done.impl)))
-      idleMin = 0
+      implMin = 0
       continue
     }
     if (!w) {
@@ -838,8 +856,8 @@ async function lifecycle(L, prev, retried) {
       continue
     }
     watchFails = 0
-    idleMin += WAIT_CALLS * 9.5
-    if (idleMin > MAX_IDLE_MIN) {
+    implMin += WAIT_CALLS * 9.5
+    if (implMin > MAX_IMPL_MIN) {
       await sendFinal({ reason: 'stalled' })
       await live.impl
       return { slug, status: 'stalled', history, impl: done.impl }

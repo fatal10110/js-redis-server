@@ -84,8 +84,11 @@ All in `scripts/agent-tools/` of the checkout this skill was loaded from:
   cached under `.cache/src`); many lookups in one call.
 - `heavy.sh <cmd>` — serializes heavy local runs (tsc, eslint, test files) across lanes.
 - `wave_mail.py worktree --lane S [--review] [--remove]` — creates (with `npm ci`), moves or removes
-  lane worktrees with absolute paths; `pr-state --pr N` and `ci-wait --head SHA` for the merge
-  agent.
+  lane worktrees with absolute paths; `pr-state --pr N`, `ci-wait --head SHA` and
+  `head-check --lane S --approved SHA --head SHA` for the merge agent. `head-check` accepts a PR
+  head that moved past the approved one only through clean merges of main: every first-parent
+  commit after the approved head has two parents, its second parent on `origin/main`, and the tree
+  `git merge-tree --write-tree` gives for its parents (no hand-resolved conflict, no extra edits).
 - STOP reaches agents through commands they run anyway: every `wave_mail.py` output of a stopping
   run carries `"stop": true`; `look.py`, `probe.py` and `heavy.sh` print `### STOP` (heavy.sh also
   refuses to run).
@@ -207,12 +210,13 @@ the first, and a new value for every relaunch of the whole run. Optional args:
 | `reviewCiFixes` | true | a CI fix gets a delta review before the next merge attempt |
 | `waitCalls` | 6 | recv calls (~9.5 min each) per first-push watcher agent |
 | `takeCalls` | 6 | take polls (~9.5 min each) per broker poller agent before it returns |
-| `maxIdleMin` | 240 | minutes without a mailbox message before a lane ends `stalled` |
+| `maxIdleMin` | 240 | minutes without a mailbox message, after the first push, before a lane ends `stalled` |
+| `maxImplMin` | 720 | minutes an implementation agent may work before the first push (counted per first-push watcher return, ~`waitCalls` × 9.5 min; a replacement or checkpoint restarts it) before the lane ends `stalled` |
 | `restarts` | 2 | replacements per lane for the review agent, and separately for the implementation side, when an agent dies or exits early (checkpoints do not count) |
 | `researcherPerLane` | 2 | redis-researcher requests per lane (impl and review combined) |
 | `agentTypes` | `{coord: 'wave-coord', deliver: 'wave-deliver', merge: 'wave-merge', impl: 'wave-impl', review: 'wave-review', runner: 'wave-runner', scout: 'wave-scout', brief: 'wave-brief', researcher: 'wave-researcher'}` | agent type per role; `null` falls back to the default workflow subagent |
 | `models` | `{merge, coord, deliver, scout, runner: "haiku", brief, researcher: "sonnet"}` | model overrides per role (`impl`, `review` included, for every lane; a lane's `implModel`/`reviewModel` wins) |
-| `retry` | [] | slugs to run again even though saved state says they finished; a retried lane gets a fresh `maxRounds` budget |
+| `retry` | [] | slugs to run again even though saved state says they finished; a retried lane gets a fresh `maxRounds` budget, and its stale `final` (impl box) and `no_change`/`blocked` (review box) messages are drained before any agent starts |
 | `brief` | true | a `wave-brief` agent writes `lanes/<slug>/brief.md` before a fresh lane's implementation agent starts |
 | `maxCheckpoints` | 6 | hand-overs per lane (implementation agent returns `checkpoint`; a fresh agent continues from the worklog) |
 | `merge` | true | `false`: no merger workflow; a clean review comments "ready for a human merge" on the PR and ends the lane `merge_blocked` with the approved head (dependents are then skipped) |
@@ -236,7 +240,8 @@ an agent that merges without a human), launch only the tracks with `merge: false
 - Each lane directory has `brief.md`, the implementation agent's `worklog.md`, `reviews/r<N>.md`,
   `ci/c<N>.md` and the mailboxes.
 - Terminal lane statuses: `merged`, `no_change`, `blocked`; `unresolved` (findings left after
-  `maxRounds`; the PR stays open); `stalled` (idle for `maxIdleMin`); `merge_blocked` (the
+  `maxRounds`; the PR stays open, at stage `fix`, so a `retry` continues from the last review);
+  `stalled` (idle for `maxIdleMin`, or no first push within `maxImplMin`); `merge_blocked` (the
   permission system denied the merge: merge it by hand, then `<tool> state --run R --lane S --set
   status=merged` so later deps pass); `failed`; `skipped` (a dep did not merge); `stopped`.
 - Drain (finish what is under way, start nothing new): `<tool> stop --run <run> --drain`.
@@ -277,7 +282,8 @@ python3 -m unittest scripts/agent-tools/test_wave_mail.py scripts/agent-tools/te
 
 The simulation runs the script with fake agents that talk through an in-memory mailbox, under the
 2-slot cap: review, CI and conflict rounds on one implementation and one review agent; `maxRounds`
-ending a lane `unresolved` and skipping its dependents; resume from saved state; replacement of
-dead agents; serial merges; the helper broker's researcher limit and helper agent types; the
+ending a lane `unresolved` and skipping its dependents; retrying an `unresolved` lane (no
+duplicate final, stale messages drained); `maxImplMin` before the first push; resume from saved
+state; replacement of dead agents; serial merges; the helper broker's researcher limit and helper agent types; the
 example plan on both tracks; slim agent types with the fallback; STOP and DRAIN; the brief and
 checkpoints.
