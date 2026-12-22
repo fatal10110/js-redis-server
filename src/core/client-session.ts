@@ -1110,6 +1110,7 @@ export class ClientSession implements RedisClientSession {
       deliverTracking = this.server.clientTracking.afterCommand(
         this,
         isClientCommand(rawCommand),
+        closesConnection(result),
       )
       // Only an owner that closes on such a reply handed over a way to.
       if (this.closeConnection && closesConnection(result)) {

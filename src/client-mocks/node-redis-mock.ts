@@ -78,6 +78,7 @@ type RedisErrorConstructors = {
     (new (replies: unknown[], errorIndexes: number[]) => Error) | undefined
   ClientClosedError: new () => Error
   DisconnectsClientError: new () => Error
+  SocketClosedUnexpectedlyError: new () => Error
 }
 
 // Local stand-ins, used when `redis` cannot be required at all (they then model
@@ -118,6 +119,11 @@ class DisconnectsClientError extends Error {
     super('Disconnects client')
   }
 }
+class SocketClosedUnexpectedlyError extends Error {
+  constructor() {
+    super('Socket closed unexpectedly')
+  }
+}
 
 const STAND_IN_REDIS_ERRORS: RedisErrorConstructors = {
   WatchError,
@@ -126,6 +132,7 @@ const STAND_IN_REDIS_ERRORS: RedisErrorConstructors = {
   MultiErrorReply,
   ClientClosedError,
   DisconnectsClientError,
+  SocketClosedUnexpectedlyError,
 }
 
 let resolvedRedisErrors: RedisErrorConstructors | undefined
@@ -188,6 +195,9 @@ function loadRedisErrors(): RedisErrorConstructors {
     ClientClosedError: exported('ClientClosedError') ?? ClientClosedError,
     DisconnectsClientError:
       exported('DisconnectsClientError') ?? DisconnectsClientError,
+    SocketClosedUnexpectedlyError:
+      exported('SocketClosedUnexpectedlyError') ??
+      SocketClosedUnexpectedlyError,
   }
 }
 
@@ -2861,6 +2871,10 @@ async function runEncoded(
   result.options?.afterReply?.()
   if (result.options?.disconnect) {
     session.disconnect()
+  }
+  if (result.options?.incomplete) {
+    // The connection closed in the middle of the reply.
+    throw new (redisErrors().SocketClosedUnexpectedlyError)()
   }
   return result.value
 }

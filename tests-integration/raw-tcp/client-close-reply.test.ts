@@ -5,6 +5,7 @@ import { TestRunner } from '../test-config'
 import { activeProfile, commandFrame, randomKey } from '../utils'
 import { expectReply } from './helpers'
 import { RawRedisConnection } from './raw-connection'
+import { invalidate } from './tracking-client'
 
 /**
  * QUIT and a CLIENT KILL of the own connection close it once their reply is
@@ -19,6 +20,8 @@ import { RawRedisConnection } from './raw-connection'
  */
 const testRunner = new TestRunner()
 const pushCloses = activeProfile.startsWith('redis-')
+// A database no other suite selects: some tests empty it.
+const FLUSHED_DB = '12'
 
 describe(`Raw TCP client marked for closing (${testRunner.getBackendName()}, ${activeProfile})`, () => {
   let port: number
@@ -134,6 +137,57 @@ describe(`Raw TCP client marked for closing (${testRunner.getBackendName()}, ${a
         (await conn.readUntilClose()).toString(),
         `+OK\r\n${'+QUEUED\r\n'.repeat(3)}*3\r\n` +
           (inline ? `${push}:1\r\n:1\r\n` : `:1\r\n:1\r\n${push}`),
+      )
+    })
+
+    const queues: [string, (kill: string[], key: string) => string[][]][] = [
+      ['SET, kill', (kill, key) => [['SET', key, 'v'], kill]],
+      ['kill, SET', (kill, key) => [kill, ['SET', key, 'v']]],
+      ['FLUSHDB, kill', kill => [['FLUSHDB'], kill]],
+      ['kill, FLUSHDB', kill => [kill, ['FLUSHDB']]],
+    ]
+    for (const [name, queue] of queues) {
+      test(`its own tracking invalidations are not sent (${name})`, async () => {
+        const [conn, id] = await connectWithId()
+        const key = `close-reply:${randomKey()}`
+        conn.write(commandFrame('HELLO', '3'))
+        await conn.readRawFrame()
+        await expectReply(conn, ['SELECT', FLUSHED_DB], '+OK\r\n')
+        await expectReply(conn, ['CLIENT', 'TRACKING', 'ON'], '+OK\r\n')
+        await expectReply(conn, ['GET', key], '_\r\n')
+        writeAll(conn, [['MULTI'], ...queue(killOf(id), key), ['EXEC']])
+        assert.strictEqual(
+          (await conn.readUntilClose()).toString(),
+          `+OK\r\n+QUEUED\r\n+QUEUED\r\n*2\r\n${name.startsWith('kill') ? '' : '+OK\r\n'}:1\r\n`,
+        )
+      })
+    }
+
+    test('its tracking invalidations still reach a REDIRECT client', async () => {
+      const [target, targetId] = await connectWithId()
+      target.write(commandFrame('HELLO', '3'))
+      await target.readRawFrame()
+      const [conn, id] = await connectWithId()
+      const key = `close-reply:${randomKey()}`
+      await expectReply(
+        conn,
+        ['CLIENT', 'TRACKING', 'ON', 'REDIRECT', targetId],
+        '+OK\r\n',
+      )
+      await expectReply(conn, ['GET', key], '$-1\r\n')
+      writeAll(conn, [
+        ['MULTI'],
+        killOf(id),
+        ['SET', key, 'v', 'PX', '5000'],
+        ['EXEC'],
+      ])
+      assert.strictEqual(
+        (await conn.readUntilClose()).toString(),
+        '+OK\r\n+QUEUED\r\n+QUEUED\r\n*2\r\n:1\r\n',
+      )
+      assert.strictEqual(
+        (await target.readRawFrame()).toString(),
+        invalidate(key),
       )
     })
   })

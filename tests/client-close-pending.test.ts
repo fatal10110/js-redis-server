@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, test } from 'node:test'
 import assert from 'node:assert'
+import { SocketClosedUnexpectedlyError } from 'redis'
 import {
   createInMemoryRedis,
   createNodeRedisMock,
@@ -82,4 +83,26 @@ describe('client marked for closing, without a wire', () => {
       mock.destroy()
     }
   })
+
+  for (const api of ['multi()', 'sendCommand()']) {
+    test(`the node-redis mock rejects an EXEC cut short by a CLIENT KILL of itself, through ${api}`, async () => {
+      const mock = await createNodeRedisMock()
+      try {
+        const self = String(await mock.sendCommand(['CLIENT', 'ID']))
+        const kill = ['CLIENT', 'KILL', 'ID', self, 'SKIPME', 'no']
+        let exec: Promise<unknown>
+        if (api === 'multi()') {
+          exec = mock.multi().ping().addCommand(kill).ping().exec()
+        } else {
+          await mock.sendCommand(['MULTI'])
+          await mock.sendCommand(kill)
+          await mock.sendCommand(['PING'])
+          exec = mock.sendCommand(['EXEC'])
+        }
+        await assert.rejects(exec, SocketClosedUnexpectedlyError)
+      } finally {
+        mock.destroy()
+      }
+    })
+  }
 })
