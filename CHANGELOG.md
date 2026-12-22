@@ -140,6 +140,24 @@ so the PR body is not a durable home for a breaking-change note.
   ZRANGEBYLEX and ZREVRANGEBYLEX name `WITHSCORES` as the unsupported option.
 - SRANDMEMBER with extra arguments ([#702]) and ZINCRBY with a ZADD option word
   as its increment, such as `ZINCRBY z XX a` ([#718]), answer `syntax error`.
+- Clients blocked on several keys are served as real Redis does when a
+  transaction or a script fills more than one ([#708]). Ready keys are served in
+  the order they became ready, each to the clients in the order they blocked on
+  it, so a client no longer takes an element another one was first in line for.
+  On 6.2 and 7.0, `BLPOP k1 k2 0` (and BRPOP, BZPOPMIN, BZPOPMAX, BLMPOP and
+  BZMPOP) answers from the key that became ready first; from 7.2 the command is
+  re-executed, as before. A key refilled with another type before it is served
+  leaves the client blocked instead of answering WRONGTYPE.
+- A blocking timeout whose end time is past the int64 range blocks forever on
+  6.2 and 7.0 instead of answering nil at once ([#708]), for the list and sorted
+  set commands and for XREAD and XREADGROUP. From 7.2 it is still `timeout is
+  out of range`.
+- An EXEC refused on a subscribed RESP2 connection, or sent with an argument
+  outside MULTI, answers `EXECABORT Transaction discarded because of: ...` and
+  drops the watched keys ([#708]). SSUBSCRIBE run by EXEC answers `SSUBSCRIBE
+  isn't allowed for a DENY BLOCKING client` instead of subscribing.
+- A client blocked in BLPOP and the like no longer makes every write to its keys
+  copy the whole value ([#691]).
 
 ### Added
 
@@ -2695,6 +2713,8 @@ requests they contain.
 [#703]: https://github.com/fatal10110/js-redis-server/issues/703
 [#702]: https://github.com/fatal10110/js-redis-server/issues/702
 [#718]: https://github.com/fatal10110/js-redis-server/issues/718
+[#691]: https://github.com/fatal10110/js-redis-server/issues/691
+[#708]: https://github.com/fatal10110/js-redis-server/issues/708
 [unreleased]: https://github.com/fatal10110/js-redis-server/compare/v0.5.0...HEAD
 [0.5.0]: https://github.com/fatal10110/js-redis-server/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/fatal10110/js-redis-server/compare/v0.3.0...v0.4.0

@@ -538,18 +538,21 @@ code.
 
 Resumed turns run before **all** queued commands, and FIFO among themselves.
 `blockOnKeys` subscribes to its keys once for the whole command, so a waiter
-woken to find nothing ready re-parks at its original place. Only a write that
-leaves a key holding the waiter's type wakes it. `XREADGROUP` is the
+woken to find nothing ready re-parks at its original place. Woken waiters are
+served as in real Redis' `handleClientsBlockedOnKeys`: the first one to resume
+walks the server's ready keys in the order they became ready, and each key's
+waiters in the order they blocked; the others find their reply when their turn
+comes. Only a write that leaves a key holding the waiter's type wakes it, and
+the key must still hold that type when the waiter is served. `XREADGROUP` is the
 exception: it wakes on every change to its keys, so a stream overwritten with
 another type unblocks it with WRONGTYPE, and one deleted unblocks it with
 NOGROUP, as in real Redis. `XGROUP DESTROY` wakes it too, through
 `RedisDatabase.signalKeyReady` (real Redis' `signalKeyAsReady`): a wake that is
 not a mutation, so no WATCH is dirtied. That is 7.2+, where a woken command is
-re-executed. Before it (no `blocking.reexecute-on-wake`), `XREAD` and
-`XREADGROUP` go through
-[`blockOnReadyStreams`](../src/commands/streams/ready-streams.ts), which serves
-the client from the ready keys one by one, with 6.2's and 7.0's own replies for
-a lost key or group. The wake is reported
+re-executed over all its keys. Before it (no `blocking.reexecute-on-wake`),
+every waiter is served from the ready key alone; `XREAD` and `XREADGROUP` go
+through [`blockOnReadyStreams`](../src/commands/streams/ready-streams.ts), with
+6.2's and 7.0's own replies for a lost key or group. The wake is reported
 synchronously (`ParkRequest.onWake`), so the resume takes its place in line
 while the writer still holds the turn. Together, several clients blocked on
 one key are served in the order they blocked, as in real Redis.

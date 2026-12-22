@@ -179,7 +179,7 @@ function blockingZsetPop(
       keys,
       type: 'zset',
       timeoutMs: blockingTimeoutMs(timeoutMs),
-      attempt: () => tryBlockingZsetPop(keys, side, ctx.db),
+      attempt: from => tryBlockingZsetPop(from, side, ctx.db),
     },
     () => RedisResult.create(RedisValue.nullArray()),
   )

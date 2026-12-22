@@ -86,9 +86,10 @@ describe('parseBlockingTimeout', () => {
         'timeout is negative',
       )
     }
-    // 9223372036854775000 ms fits a long long; the end time wraps on 6.2.
-    assert.strictEqual(parse('9223372036854775', redis62), 1)
-    assert.strictEqual(parse('9223372036854775', redis70), 1)
+    // 9223372036854775000 ms fits a long long; the end time wraps before 7.2
+    // to one that never comes (0 blocks forever).
+    assert.strictEqual(parse('9223372036854775', redis62), 0)
+    assert.strictEqual(parse('9223372036854775', redis70), 0)
     assert.strictEqual(
       message(() => parse('9223372036854775')),
       'timeout is out of range',
@@ -118,8 +119,8 @@ describe('parseBlockingTimeout', () => {
       message(() => parse(' 1')),
       'timeout is not a float or out of range',
     )
-    // 6.2 / 7.0: an end time that wraps is already over.
-    assert.strictEqual(parse('9223371000000000', redis62), 1)
+    // 6.2 / 7.0: an end time that wraps never comes (#708).
+    assert.strictEqual(parse('9223371000000000', redis62), 0)
   })
 })
 

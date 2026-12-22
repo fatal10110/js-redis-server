@@ -100,8 +100,9 @@ export function parseXreadOptions(
 
 /**
  * `getTimeoutFromObjectOrReply` in milliseconds: any int64. From 7.2 an end
- * time past LLONG_MAX is out of range; 6.2 / 7.0 let `tval + now` wrap into
- * the past, a timeout that expires at once (1 ms here).
+ * time past LLONG_MAX is out of range; 6.2 / 7.0 let `tval + now` wrap to an
+ * end time that never comes, so it blocks forever like 0 (see
+ * `parseBlockingTimeout`).
  */
 function parseBlockTimeout(raw: Buffer, ctx: ParseContext): number {
   const ms = parseLongLong(raw, 'timeout is not an integer or out of range')
@@ -112,7 +113,7 @@ function parseBlockTimeout(raw: Buffer, ctx: ParseContext): number {
     if (ctx.profile.has('timeout.ms-overflow-check')) {
       throw errors.timeoutOutOfRange()
     }
-    return 1
+    return 0
   }
   return Number(ms)
 }

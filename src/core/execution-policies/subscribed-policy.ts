@@ -1,6 +1,6 @@
 import type { ExecutionPolicy } from './index'
 import { lookupTableArity } from '../command-arity'
-import { errors } from '../redis-error'
+import { errors, ExecCommandAbortError } from '../redis-error'
 import { RedisResult } from '../redis-result'
 
 const UNSUBSCRIBE_COMMANDS: ReadonlySet<string> = new Set([
@@ -34,7 +34,14 @@ export function createSubscribedModePolicy(): ExecutionPolicy {
           plan.rawArgs,
           profile,
         )
-        return RedisResult.fromError(errors.subscribedContext(name, profile))
+        const refusal = errors.subscribedContext(name, profile)
+        if (plan.definition.name !== 'exec') {
+          return RedisResult.fromError(refusal)
+        }
+        // A refused EXEC drops the transaction and the watched keys, even
+        // without MULTI (rejectCommand, execCommandAbort).
+        ctx.session.discardTransaction()
+        return RedisResult.fromError(new ExecCommandAbortError(refusal.message))
       }
 
       // Valkey 8.0.0 / 8.0.1 refuse (P|S)UNSUBSCRIBE on a connection with no
