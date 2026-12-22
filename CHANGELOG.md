@@ -293,6 +293,17 @@ so the PR body is not a durable home for a breaking-change note.
   of a CLUSTER SLOTS node is an empty map there, as on real servers ([#712]). The
   `redis-6.2` profile has no such metadata: its node entries are the address, the
   port and the id.
+- `createNodeRedisMock()` clients: `multi().execAsPipeline()` works, standalone and
+  cluster, and so do `exec(true)`, `EXEC`, `execTyped` and `execAsPipelineTyped`
+  ([#640]). The commands are sent without MULTI/EXEC, and the first error rejects
+  with that `SimpleError`. One `multi()` can run any number of times, as in
+  node-redis; the second `exec()` used to throw `this multi has already been
+  executed or discarded`. Only a discarded one still refuses.
+- `createNodeRedisMock()` clients read a RESP3 double digit by digit, as
+  node-redis 5 and 6 do ([#636]): a score of `0.30000000000000004` comes back as
+  `0.3000000000000001`, and `geoPos` / `geoSearchWith` coordinates have the last
+  digits the real client gives. RESP2 replies and `createInMemoryRedis()` are
+  unchanged.
 
 ### Added
 
@@ -2884,6 +2895,8 @@ requests they contain.
 [#710]: https://github.com/fatal10110/js-redis-server/issues/710
 [#711]: https://github.com/fatal10110/js-redis-server/issues/711
 [#712]: https://github.com/fatal10110/js-redis-server/issues/712
+[#636]: https://github.com/fatal10110/js-redis-server/issues/636
+[#640]: https://github.com/fatal10110/js-redis-server/issues/640
 [unreleased]: https://github.com/fatal10110/js-redis-server/compare/v0.5.0...HEAD
 [0.5.0]: https://github.com/fatal10110/js-redis-server/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/fatal10110/js-redis-server/compare/v0.3.0...v0.4.0

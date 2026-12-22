@@ -762,6 +762,8 @@ abstract class CommandRunner extends EventEmitter {
         ...zRangeArguments(min, max, options),
         'WITHSCORES',
       ]),
+      this.respVersion,
+      this.profile,
     )
   }
 
@@ -1410,35 +1412,71 @@ export class NodeRedisMockClient extends CommandRunner {
 
   /** Begin a MULTI transaction. Commands are queued, then replayed on exec(). */
   multi(): NodeRedisMockMulti {
-    return new NodeRedisMockMulti((queued, selectedDatabase) => {
-      // node-redis' `_executeMulti`: a transaction consumes the WATCH, and one
-      // set before a reconnect cannot hold — the server dropped it.
-      const watchEpoch = this.watchEpoch
-      this.watchEpoch = undefined
-      // Same issue-time gate as run(): a transaction handed to exec() before a
-      // close drains with the rest of the queue.
-      this.assertOpen()
-      if (watchEpoch !== undefined && watchEpoch !== this.socketEpoch) {
-        throw new (redisErrors().WatchError)('Client reconnected after WATCH')
-      }
-      return this.runExclusive(() =>
+    return new NodeRedisMockMulti(
+      {
+        transaction: (queued, selectedDatabase) =>
+          this.runTransaction(queued, selectedDatabase),
+        pipeline: (queued, selectedDatabase) =>
+          this.runPipeline(queued, selectedDatabase),
+      },
+      this.resp,
+    )
+  }
+
+  private async runTransaction(
+    queued: readonly NodeRedisCommandArgument[][],
+    selectedDatabase: number | undefined,
+  ): Promise<TransactionSpan> {
+    // node-redis' `_executeMulti`: a transaction consumes the WATCH, and one
+    // set before a reconnect cannot hold — the server dropped it.
+    const watchEpoch = this.watchEpoch
+    this.watchEpoch = undefined
+    // Same issue-time gate as run(): a transaction handed to exec() before a
+    // close drains with the rest of the queue.
+    this.assertOpen()
+    if (watchEpoch !== undefined && watchEpoch !== this.socketEpoch) {
+      throw new (redisErrors().WatchError)('Client reconnected after WATCH')
+    }
+    return this.runExclusive(() =>
+      this.flushable(() =>
+        this.followingProtocol(async () => {
+          const span = await runTransactionSpan(this.session, queued, false)
+          // node-redis' `_executeMulti` adopts a queued `select()` once
+          // EXEC has answered with the replies.
+          if (
+            selectedDatabase !== undefined &&
+            span.encodeError === undefined &&
+            (span.value.kind === 'array' || span.value.kind === 'set')
+          ) {
+            this.selectedDatabase = selectedDatabase
+          }
+          return span
+        }),
+      ),
+    )
+  }
+
+  /**
+   * node-redis' `_executePipeline`: the commands go out back to back without
+   * MULTI, each a command of its own, and a queued `select()` is adopted only
+   * if every one succeeded. A WATCH stays armed for the next `exec()`.
+   */
+  private async runPipeline(
+    queued: readonly NodeRedisCommandArgument[][],
+    selectedDatabase: number | undefined,
+  ): Promise<NodeRedisReply[]> {
+    this.assertOpen()
+    const replies = await issuePipeline(queued, run =>
+      this.runExclusive(() =>
         this.flushable(() =>
-          this.followingProtocol(async () => {
-            const span = await runTransactionSpan(this.session, queued, false)
-            // node-redis' `_executeMulti` adopts a queued `select()` once
-            // EXEC has answered with the replies.
-            if (
-              selectedDatabase !== undefined &&
-              span.encodeError === undefined &&
-              (span.value.kind === 'array' || span.value.kind === 'set')
-            ) {
-              this.selectedDatabase = selectedDatabase
-            }
-            return span
-          }),
+          this.followingProtocol(() => run(this.session, false)),
         ),
-      )
-    }, this.resp)
+      ),
+    )
+    if (selectedDatabase !== undefined) {
+      this.selectedDatabase = selectedDatabase
+    }
+    return replies
   }
 
   // --- lifecycle -----------------------------------------------------------
@@ -1689,6 +1727,28 @@ export class NodeRedisMockClient extends CommandRunner {
   }
 }
 
+/** How a {@link NodeRedisMockMulti} runs its queue on the client it came from. */
+type MultiRunner = {
+  /** Replay the queue as MULTI … EXEC. */
+  transaction: (
+    queued: readonly NodeRedisCommandArgument[][],
+    selectedDatabase: number | undefined,
+    firstKeys: readonly (NodeRedisCommandArgument | undefined)[],
+  ) => Promise<TransactionSpan>
+  /** Run the queue without MULTI; rejects with the first command's error. */
+  pipeline: (
+    queued: readonly NodeRedisCommandArgument[][],
+    selectedDatabase: number | undefined,
+    firstKeys: readonly (NodeRedisCommandArgument | undefined)[],
+  ) => Promise<NodeRedisReply[]>
+}
+
+/** A queued command's `transformReply` and the parser's `preserve`. */
+type QueuedTransform = {
+  transform: NodeRedisTransformReply
+  preserve: unknown
+}
+
 type RedisErrorValue = Extract<RedisValue, { kind: 'error' }>
 
 /** One replayed MULTI → … → EXEC span, with what each reply must decode under. */
@@ -1829,26 +1889,20 @@ function doubleArgument(
 export class NodeRedisMockMulti {
   private readonly queued: NodeRedisCommandArgument[][] = []
   /** Per queued command: its `transformReply` and the parser's `preserve`. */
-  private readonly transforms: (
-    { transform: NodeRedisTransformReply; preserve: unknown } | undefined
-  )[] = []
+  private readonly transforms: (QueuedTransform | undefined)[] = []
   /** Per queued command: node-redis' `parser.firstKey`, for cluster routing. */
   private readonly firstKeys: (NodeRedisCommandArgument | undefined)[] = []
   /** A queued `select()`'s database, adopted by the client once EXEC answers. */
   private selectedDatabase?: number
-  private settled = false
+  private discarded = false
 
   /**
-   * @param runTransaction replays the queue as MULTI … EXEC.
+   * @param runner runs the queue on the client.
    * @param resp the client's configured `RESP`, which picks each node-redis
    *   command's `transformReply`.
    */
   constructor(
-    private readonly runTransaction: (
-      queued: NodeRedisCommandArgument[][],
-      selectedDatabase: number | undefined,
-      firstKeys: readonly (NodeRedisCommandArgument | undefined)[],
-    ) => Promise<TransactionSpan>,
+    private readonly runner: MultiRunner,
     private readonly resp: NodeRedisRespVersion = nodeRedisDefaultResp(),
   ) {
     NodeRedisMockMulti.installNodeRedisCommands()
@@ -1945,7 +1999,7 @@ export class NodeRedisMockMulti {
 
   private queue(
     args: NodeRedisCommandArgument[],
-    transform?: { transform: NodeRedisTransformReply; preserve: unknown },
+    transform?: QueuedTransform,
     firstKey?: NodeRedisCommandArgument,
   ): this {
     this.queued.push(args)
@@ -1960,10 +2014,18 @@ export class NodeRedisMockMulti {
    * `WatchError` (never returns null), and per-command errors are aggregated
    * into a single `MultiErrorReply` carrying every reply + the error indexes
    * (on a `redis` that has that class — older ones resolve, errors inline).
+   *
+   * The queue is kept, so calling it again runs the commands again (#640).
+   *
+   * @param execAsPipeline run {@link execAsPipeline} instead.
    */
-  async exec(): Promise<NodeRedisReply[]> {
-    this.assertOpen()
-    this.settled = true
+  async exec(execAsPipeline = false): Promise<NodeRedisReply[]> {
+    if (execAsPipeline) {
+      return this.execAsPipeline()
+    }
+    this.assertNotDiscarded()
+    // Commands queued while this run waits its turn belong to the next one.
+    const transforms = [...this.transforms]
 
     const {
       value: result,
@@ -1972,11 +2034,9 @@ export class NodeRedisMockMulti {
       respVersion,
       profile,
       replyVersions,
-    } = await this.runTransaction(
-      this.queued,
-      this.selectedDatabase,
-      this.firstKeys,
-    )
+    } = await this.runner.transaction([...this.queued], this.selectedDatabase, [
+      ...this.firstKeys,
+    ])
     const errors = redisErrors()
 
     if (encodeError !== undefined) {
@@ -2015,12 +2075,7 @@ export class NodeRedisMockMulti {
       )
       // node-redis' `transformReplies`: each successful reply through its
       // command's `transformReply`; errors stay as they are.
-      const transform = this.transforms[index]
-      replies.push(
-        transform
-          ? transform.transform(reply, transform.preserve, undefined)
-          : reply,
-      )
+      replies.push(transformQueuedReply(reply, transforms[index]))
     })
 
     // A `redis` older than 4.6.12 has no MultiErrorReply, and its `exec()`
@@ -2031,10 +2086,52 @@ export class NodeRedisMockMulti {
     return replies as NodeRedisReply[]
   }
 
-  /** Cancel the transaction without running the queued commands. */
+  /** node-redis' alias of {@link exec}. */
+  EXEC(execAsPipeline = false): Promise<NodeRedisReply[]> {
+    return this.exec(execAsPipeline)
+  }
+
+  /** node-redis' {@link exec} with typed replies: the same call at runtime. */
+  execTyped(execAsPipeline = false): Promise<NodeRedisReply[]> {
+    return this.exec(execAsPipeline)
+  }
+
+  /**
+   * Send the queued commands as a plain pipeline, without MULTI/EXEC, and
+   * return their decoded replies. Every command runs, but the first error
+   * rejects the call with that `SimpleError`, never a `MultiErrorReply`.
+   * Like {@link exec}, it can be called again.
+   */
+  async execAsPipeline(): Promise<NodeRedisReply[]> {
+    this.assertNotDiscarded()
+    if (this.queued.length === 0) {
+      // Decided before the client is looked at: a closed one resolves too.
+      return []
+    }
+    const transforms = [...this.transforms]
+    const replies = await this.runner.pipeline(
+      [...this.queued],
+      this.selectedDatabase,
+      [...this.firstKeys],
+    )
+    return replies.map(
+      (reply, index) =>
+        transformQueuedReply(reply, transforms[index]) as NodeRedisReply,
+    )
+  }
+
+  /** node-redis' {@link execAsPipeline} with typed replies: the same call at runtime. */
+  execAsPipelineTyped(): Promise<NodeRedisReply[]> {
+    return this.execAsPipeline()
+  }
+
+  /**
+   * Drop the queued commands without running them; the multi cannot be used
+   * after it. A facade extra: node-redis' `multi()` has no `discard()`.
+   */
   async discard(): Promise<void> {
-    this.assertOpen()
-    this.settled = true
+    this.assertNotDiscarded()
+    this.discarded = true
     // No MULTI was opened on the session yet (we only open it in exec()), so
     // discarding is purely client-side: drop the queue.
     this.queued.length = 0
@@ -2042,11 +2139,18 @@ export class NodeRedisMockMulti {
     this.firstKeys.length = 0
   }
 
-  private assertOpen(): void {
-    if (this.settled) {
-      throw new Error('this multi has already been executed or discarded')
+  private assertNotDiscarded(): void {
+    if (this.discarded) {
+      throw new Error('this multi has already been discarded')
     }
   }
+}
+
+function transformQueuedReply(
+  reply: NodeRedisReply,
+  queued: QueuedTransform | undefined,
+): unknown {
+  return queued ? queued.transform(reply, queued.preserve, undefined) : reply
 }
 
 /** First synthetic node port of a {@link NodeRedisMockCluster}. */
@@ -2262,25 +2366,47 @@ export class NodeRedisMockCluster extends CommandRunner {
    * as on a real cluster.
    */
   multi(routing?: NodeRedisCommandArgument): NodeRedisMockMulti {
-    return new NodeRedisMockMulti(async (queued, _selected, firstKeys) => {
-      let session: ClientSession
-      if (routing !== undefined) {
-        session = this.sessionForCommand([], routing)
-      } else {
-        const index = queued.findIndex(
-          (args, i) =>
-            this.routingKeys(args).length > 0 || firstKeys[i] !== undefined,
-        )
-        session =
-          index === -1
-            ? this.sessionForCommand([])
-            : this.sessionForCommand(queued[index], firstKeys[index])
-      }
-      return this.runOnNode(session, async () => {
-        await this.syncProtocol(session)
-        return runTransactionSpan(session, queued, this.closed)
-      })
-    }, this.resp)
+    return new NodeRedisMockMulti(
+      {
+        transaction: async (queued, _selected, firstKeys) => {
+          const session = this.sessionForMulti(queued, firstKeys, routing)
+          return this.runOnNode(session, async () => {
+            await this.syncProtocol(session)
+            return runTransactionSpan(session, queued, this.closed)
+          })
+        },
+        // node-redis sends the whole pipeline to that one node and follows no
+        // redirect: a key served elsewhere rejects with its `MOVED`.
+        pipeline: async (queued, _selected, firstKeys) => {
+          const session = this.sessionForMulti(queued, firstKeys, routing)
+          return issuePipeline(queued, run =>
+            this.runOnNode(session, () =>
+              this.runSynced(session, () => run(session, this.closed)),
+            ),
+          )
+        },
+      },
+      this.resp,
+    )
+  }
+
+  /** The node a {@link multi} runs on. */
+  private sessionForMulti(
+    queued: readonly NodeRedisCommandArgument[][],
+    firstKeys: readonly (NodeRedisCommandArgument | undefined)[],
+    routing: NodeRedisCommandArgument | undefined,
+  ): ClientSession {
+    if (routing !== undefined) {
+      return this.sessionForCommand([], routing)
+    }
+    const index = queued.findIndex(
+      (args, i) =>
+        this.routingKeys(args).length > 0 || firstKeys[i] !== undefined,
+    )
+    if (index === -1) {
+      return this.sessionForCommand([])
+    }
+    return this.sessionForCommand(queued[index], firstKeys[index])
   }
 
   protected get profile(): CompatibilityProfile {
@@ -2337,16 +2463,26 @@ export class NodeRedisMockCluster extends CommandRunner {
     return value
   }
 
-  private async runOnSessionSynced(
+  private runOnSessionSynced(
     session: ClientSession,
     args: NodeRedisCommandArgument[],
   ): Promise<RedisValue> {
+    return this.runSynced(session, () =>
+      runOnSession(session, args, this.closed),
+    )
+  }
+
+  /** Run one command on `session` at {@link clientRespVersion}, following it if it moves the protocol. */
+  private async runSynced<T>(
+    session: ClientSession,
+    work: () => Promise<T>,
+  ): Promise<T> {
     await this.syncProtocol(session)
     // Captured *after* syncProtocol, which moves the session itself: reading
     // it earlier would make the first command on a newly-synced node look like
     // a protocol-moving one and re-adopt a version the client already holds.
     const before = session.protocolVersion
-    const value = await runOnSession(session, args, this.closed)
+    const value = await work()
     // Adopt the version only when *this* command moved *this* session — a
     // HELLO or a RESET. Writing it unconditionally would let an ordinary
     // command racing a HELLO put its own stale version back: commands here run
@@ -2635,6 +2771,55 @@ async function runTransactionSpan(
     profile: session.server.profile,
     replyVersions: replayProtocolSwitches(written, before, value),
   }
+}
+
+/**
+ * Issue the queue of an `execAsPipeline()`, one `issue()` per command, and
+ * resolve the decoded replies. `issue` must run its units in order with
+ * nothing of this client in between.
+ *
+ * As in node-redis, which awaits the commands with one `Promise.all`, every
+ * command runs and the first error rejects at once, even while a later
+ * command is still blocked. The whole batch is encoded before any reply is
+ * read, so the `TypeError` of a command the encoder refuses comes ahead of
+ * every reply error; the other commands are still sent. Checked with
+ * node-redis 6.0.0 against Redis 7.4.4 and 8.0.0.
+ */
+async function issuePipeline(
+  queued: readonly NodeRedisCommandArgument[][],
+  issue: <T>(
+    run: (session: ClientSession, closed: boolean) => Promise<T>,
+  ) => Promise<T>,
+): Promise<NodeRedisReply[]> {
+  // Stays empty when the write itself is rejected: then nothing is sent.
+  const encoded: (Buffer[] | undefined)[] = []
+  const written = issue(async () => {
+    let encodeError: { cause: unknown } | undefined
+    for (const args of queued) {
+      try {
+        encoded.push(encodeArguments(args))
+      } catch (cause) {
+        encoded.push(undefined)
+        encodeError ??= { cause }
+      }
+    }
+    if (encodeError) {
+      throw encodeError.cause
+    }
+  })
+  const replies = queued.map((_, index) =>
+    issue(async (session, closed) => {
+      const command = encoded[index]
+      if (!command) {
+        return null // `written` rejects the call.
+      }
+      const value = await runEncoded(session, command, closed)
+      // Read here: a later HELLO of the same pipeline moves the version.
+      return decodeReply(value, session.protocolVersion, session.server.profile)
+    }),
+  )
+  const [, decoded] = await Promise.all([written, Promise.all(replies)])
+  return decoded
 }
 
 /**
@@ -3063,6 +3248,48 @@ export const NODE_REDIS_DECODE_OPTIONS: ClientDecodeOptions &
   // `EVAL "return {1, redis.error_reply('x')}" 0` resolves
   // `[1, SimpleError('ERR x')]` — and only a top-level error rejects (#510).
   nestedErrors: 'return',
+  parseDouble: parseNodeRedisDouble,
+}
+
+/** `#DOUBLE_DECIMAL_MULTIPLIERS` of node-redis' decoder: later digits are ignored. */
+const DOUBLE_DECIMAL_MULTIPLIERS = [
+  1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9, 1e-10, 1e-11, 1e-12,
+  1e-13, 1e-14, 1e-15, 1e-16, 1e-17,
+]
+
+/**
+ * A RESP3 double as node-redis' decoder reads it (`#decodeDouble` in
+ * `@redis/client`'s `RESP/decoder.js`, the same in 5.12 and 6.0): digit by
+ * digit in floating point, so the result is often an ulp or more off the
+ * nearest `number` — `0.30000000000000004` reads as `0.3000000000000001`, and
+ * `1.7976931348623157e+308` as `Infinity` (#636).
+ */
+function parseNodeRedisDouble(text: string): number {
+  if (text === 'nan') {
+    return NaN
+  }
+  const negative = text.startsWith('-')
+  const unsigned = /^[+-]/.test(text) ? text.slice(1) : text
+  if (unsigned === 'inf') {
+    return negative ? -Infinity : Infinity
+  }
+  const [mantissa, exponent] = unsigned.split('e')
+  const [integer, fraction = ''] = mantissa.split('.')
+
+  let double = 0
+  for (const digit of integer) {
+    double = double * 10 + Number(digit)
+  }
+  for (const [index, multiplier] of DOUBLE_DECIMAL_MULTIPLIERS.entries()) {
+    if (index >= fraction.length) {
+      break
+    }
+    double += Number(fraction[index]) * multiplier
+  }
+  if (negative) {
+    double = -double
+  }
+  return exponent === undefined ? double : double * 10 ** Number(exponent)
 }
 
 function noop(): void {}
@@ -3132,14 +3359,24 @@ function decodeMapReply(
 
 /**
  * Decode a `WITHSCORES` reply into node-redis' `{ value, score }` members, the
- * same objects on both protocols (its `transformSortedSetReply`). Decoding
- * the pairs' own kinds at RESP3 gives exactly that: the member a string and
- * the score a number, `±Infinity` included. An `error` throws the reply's own
+ * same objects on both protocols (its `transformSortedSetReply`): the member a
+ * string and the score a number, `±Infinity` included. At RESP2 node-redis
+ * parses the score's text exactly; at RESP3 its decoder already read the
+ * double, see {@link parseNodeRedisDouble}. An `error` throws the reply's own
  * error; an empty `array` (nothing in range) is no members; anything else
  * fails loudly, as {@link decodeMapReply} does.
  */
-function decodeSortedSetReply(value: RedisValue): NodeRedisZMember[] {
-  const options = { ...NODE_REDIS_DECODE_OPTIONS, version: 3 as const }
+function decodeSortedSetReply(
+  value: RedisValue,
+  respVersion: RespVersion,
+  profile: CompatibilityProfile,
+): NodeRedisZMember[] {
+  const options = {
+    ...NODE_REDIS_DECODE_OPTIONS,
+    version: 3 as const,
+    profile,
+    ...(respVersion === 2 && { parseDouble: undefined }),
+  }
   if (value.kind === 'flat-pairs') {
     return value.entries.map(([member, score]) => ({
       value: String(decodeRedisValue(member, options)),

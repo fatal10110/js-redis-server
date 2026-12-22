@@ -468,6 +468,18 @@ got number instead.` (`set()` and `hSet()` values do accept numbers). Inside
 `multi()`, such a command is left out, the rest and EXEC still run, and
 `exec()` rejects with that `TypeError`.
 
+`multi().execAsPipeline()` (or `exec(true)`) sends the queue without MULTI/EXEC
+and, as in node-redis, rejects with the first command's error; the other
+commands still run. On a cluster the whole pipeline goes to one node, and a key
+of another node rejects with its `MOVED`. The queue is kept, so calling `exec()`
+or `execAsPipeline()` again runs it again. `multi().discard()` is the facade's own
+and ends that `multi()`.
+
+RESP3 doubles go through node-redis' digit-by-digit parsing, which is not always
+the nearest number: a score of `0.30000000000000004` reads as
+`0.3000000000000001`. At RESP2 node-redis parses scores exactly, and so does the
+facade.
+
 `zRange()` and `zRangeWithScores()` take node-redis' `{ BY, REV, LIMIT }`
 options and send them the way node-redis does, so `zRange(key, 5, 2, { BY:
 'SCORE', REV: true })` is a reverse score range, not an index range.
