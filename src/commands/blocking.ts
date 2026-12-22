@@ -18,29 +18,12 @@ import type { RedisServerState } from '../state/server-state'
 const MAX_TIMER_DELAY_MS = 2 ** 31 - 1
 
 /**
- * Sessions inside {@link blockOnKeys}, with how many of their commands are:
+ * Whether `session` is parked in a blocking command (BLPOP, XREAD BLOCK, ...):
  * the clients real Redis flags `CLIENT_BLOCKED` (`flags=b` in CLIENT LIST,
- * counted by INFO's `blocked_clients`). A client sends one command at a time,
- * so the count is 1 in practice; it is a count so nesting can never clear
- * the flag early.
+ * counted by INFO's `blocked_clients`).
  */
-const blockedSessions = new WeakMap<RedisClientSession, number>()
-
-/** Whether `session` is parked in a blocking command (BLPOP, XREAD BLOCK, ...). */
 export function isClientBlocked(session: RedisClientSession): boolean {
-  return (blockedSessions.get(session) ?? 0) > 0
-}
-
-function markBlocked(session: RedisClientSession): () => void {
-  blockedSessions.set(session, (blockedSessions.get(session) ?? 0) + 1)
-  return () => {
-    const count = (blockedSessions.get(session) ?? 1) - 1
-    if (count > 0) {
-      blockedSessions.set(session, count)
-    } else {
-      blockedSessions.delete(session)
-    }
-  }
+  return session.attributes.blockedCommands > 0
 }
 
 /** A command inside {@link blockOnKeys}, as the ready keys see it. */
@@ -213,7 +196,9 @@ export async function blockOnKeys<TResult>(
   // Blocked from here until the command finishes: a wake that finds nothing
   // ready re-parks without the client ever leaving the blocked state, and
   // the flag is cleared before the reply is written.
-  const unmarkBlocked = markBlocked(ctx.session)
+  // A client sends one command at a time, so the count is 1 in practice; it is
+  // a count so nesting can never clear the flag early.
+  ctx.session.attributes.blockedCommands++
   try {
     while (true) {
       const remaining =
@@ -267,7 +252,7 @@ export async function blockOnKeys<TResult>(
       }
     }
   } finally {
-    unmarkBlocked()
+    ctx.session.attributes.blockedCommands--
     readyKeys.forget(command)
     for (const unsub of unsubs) {
       try {
