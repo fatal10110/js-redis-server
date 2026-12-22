@@ -145,9 +145,12 @@ export class RedisMutationBus {
    * Fan `event` out. Global listeners (keyspace notifications, replication)
    * see every event. Per-key listeners — WATCH and blocked clients — see only
    * modified-key signals, never the notification-only `notify`, `new` and
-   * `keymiss`, nor the replication-only `propagate`.
+   * `keymiss`, nor the replication-only `propagate`. A `flush` reaches those
+   * of `flushedKeys` only, when given: the {@link keyId}s of the keys it
+   * removed (real Redis' `touchAllWatchedKeysInDb` skips a key that did not
+   * exist).
    */
-  emit(event: RedisMutationEvent): void {
+  emit(event: RedisMutationEvent, flushedKeys?: ReadonlySet<string>): void {
     for (const listener of Array.from(this.globalListeners)) {
       listener(cloneMutationEvent(event))
     }
@@ -162,7 +165,8 @@ export class RedisMutationBus {
     }
 
     if (event.type === 'flush') {
-      for (const listeners of Array.from(this.keyListeners.values())) {
+      for (const [id, listeners] of Array.from(this.keyListeners)) {
+        if (flushedKeys && !flushedKeys.has(id)) continue
         for (const listener of Array.from(listeners)) {
           listener(cloneMutationEvent(event))
         }

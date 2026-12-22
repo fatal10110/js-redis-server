@@ -39,7 +39,7 @@ export const execCommand = defineCommand({
       throw errors.transactionDiscarded()
     }
 
-    if (ctx.session.isWatchDirty()) {
+    if (ctx.session.isWatchDirty() || ctx.session.hasExpiredWatch()) {
       ctx.session.discardTransaction()
       return RedisResult.create(RedisValue.nullArray())
     }

@@ -868,4 +868,10 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // max-deleted-entry-id (redis@7.2.0 t_stream.c:2779; absent in 7.0.15). Same
   // probes (#701).
   'xsetid.max-deleted-check': { redis: '7.2.0', valkey: '7.2.0' },
+  // WATCH remembers a key already past its deadline, so its removal does not
+  // abort EXEC (`wk->expired`, redis@7.0.0 multi.c:295, 339, 364-373, valkey@7.2.4
+  // multi.c:325); 6.2 aborts (absent from redis@6.2.24). Checked against
+  // redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey-server 8.0.0,
+  // 9.0.0 (#699).
+  'watch.ignores-expired-key': { redis: '7.0.0', valkey: '7.2.0' },
 }

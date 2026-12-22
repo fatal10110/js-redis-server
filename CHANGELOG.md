@@ -182,6 +182,17 @@ so the PR body is not a durable home for a breaking-change note.
   count is -1 ([#707]).
 - ZSCAN on Redis 7.0 spells a large integral score of a small sorted set as an
   integer, `100000000000000000` rather than `1e+17` ([#707]).
+- WATCH follows key expiry as real servers do ([#699]). A watched key that
+  expires before EXEC aborts it even when nothing has removed the key yet; it
+  used to depend on the 100 ms expiry sweep. From Redis 7.0 and on every Valkey,
+  a key that had already expired when WATCH ran no longer aborts EXEC when it is
+  removed; 6.2 still aborts. New `FeatureId` member `watch.ignores-expired-key`.
+- FLUSHDB and FLUSHALL abort an EXEC only when a watched key existed ([#699]).
+  A `RedisDatabase.subscribeKey()` listener likewise hears a `flush` only when
+  it removed the key.
+- A single-key PFCOUNT that computes the cardinality anew stores it, so it dirties
+  a WATCH and invalidates tracking clients; the next PFCOUNT reads the stored
+  count and does neither ([#699]).
 
 ### Added
 
@@ -2741,6 +2752,7 @@ requests they contain.
 [#708]: https://github.com/fatal10110/js-redis-server/issues/708
 [#687]: https://github.com/fatal10110/js-redis-server/issues/687
 [#707]: https://github.com/fatal10110/js-redis-server/issues/707
+[#699]: https://github.com/fatal10110/js-redis-server/issues/699
 [unreleased]: https://github.com/fatal10110/js-redis-server/compare/v0.5.0...HEAD
 [0.5.0]: https://github.com/fatal10110/js-redis-server/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/fatal10110/js-redis-server/compare/v0.3.0...v0.4.0

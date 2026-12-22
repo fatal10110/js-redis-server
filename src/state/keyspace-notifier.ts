@@ -151,6 +151,10 @@ const GENERIC_WRITE_COMMANDS = new Set([
   'restore',
 ])
 
+// Commands whose write real Redis signals (`signalModifiedKey`) without
+// announcing it: a PFCOUNT storing the cardinality it computed.
+const UNANNOUNCED_WRITE_COMMANDS = new Set(['pfcount'])
+
 const CLASS_FOR_TYPE: Readonly<Record<RedisDataValue['type'], NotifyClass>> = {
   string: '$',
   list: 'l',
@@ -207,7 +211,7 @@ export class KeyspaceNotifier {
     switch (event.type) {
       case 'write':
       case 'notify': {
-        if (!command) {
+        if (!command || UNANNOUNCED_WRITE_COMMANDS.has(command)) {
           return null
         }
         const name = WRITE_EVENT_OVERRIDES[command] ?? command
