@@ -6,6 +6,8 @@ services:
   # MOVED/ASK redirects resolvable from a Mac host (the same property that made
   # grokzen "just work"). Bus ports default to client-port + 10000 (40000-4000x)
   # and stay container-internal — host clients only ever touch the client ports.
+  # The `sysctls` below keep the kernel from handing any of these ports to
+  # another socket before its node binds it (#756).
   #
   # Every published port can be moved, so a second stack (another worktree or
   # checkout) runs beside this one under its own COMPOSE_PROJECT_NAME instead
@@ -21,6 +23,15 @@ services:
       # Six consecutive ports, first-last. The init script binds the nodes to
       # them inside the container, which keeps the host port map 1:1.
       CLUSTER_PORT_RANGE: ${REDIS_CLUSTER_PORT_RANGE:-30000-30005}
+    sysctls:
+      # A node exits at startup if something else already holds its bus port,
+      # and Linux's default ephemeral range (32768-60999) covers 40000-40005.
+      # Every bus port is at least 10001 (client port + 10000), so a range that
+      # ends below that is safe for any REDIS_CLUSTER_PORT_RANGE.
+      net.ipv4.ip_local_port_range: '1024 9999'
+      # A client port range under 10000 lies inside the range above, so keep
+      # the kernel off those ports as well.
+      net.ipv4.ip_local_reserved_ports: ${REDIS_CLUSTER_PORT_RANGE:-30000-30005}
     ports:
       - '${REDIS_CLUSTER_PORT_RANGE:-30000-30005}:${REDIS_CLUSTER_PORT_RANGE:-30000-30005}'
     volumes:
