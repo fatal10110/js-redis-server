@@ -544,7 +544,12 @@ exception: it wakes on every change to its keys, so a stream overwritten with
 another type unblocks it with WRONGTYPE, and one deleted unblocks it with
 NOGROUP, as in real Redis. `XGROUP DESTROY` wakes it too, through
 `RedisDatabase.signalKeyReady` (real Redis' `signalKeyAsReady`): a wake that is
-not a mutation, so no WATCH is dirtied. The wake is reported
+not a mutation, so no WATCH is dirtied. That is 7.2+, where a woken command is
+re-executed. Before it (no `blocking.reexecute-on-wake`), `XREAD` and
+`XREADGROUP` go through
+[`blockOnReadyStreams`](../src/commands/streams/ready-streams.ts), which serves
+the client from the ready keys one by one, with 6.2's and 7.0's own replies for
+a lost key or group. The wake is reported
 synchronously (`ParkRequest.onWake`), so the resume takes its place in line
 while the writer still holds the turn. Together, several clients blocked on
 one key are served in the order they blocked, as in real Redis.

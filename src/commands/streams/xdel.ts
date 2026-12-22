@@ -13,12 +13,11 @@ export const xdelCommand = defineCommand({
   flags: ['write', 'fast'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const targets = args.ids.map(parseExactId)
-    // XDEL on a missing key returns 0 without creating the stream.
-    if (ctx.db.getType(args.key) === null) {
-      return integer(0)
-    }
+    // XDEL on a missing key returns 0, whatever the ids, without creating the
+    // stream; a wrong type beats a bad id too.
+    if (!ctx.db.getStream(args.key)) return integer(0)
 
+    const targets = args.ids.map(parseExactId)
     const deleted = ctx.db.updateStream(args.key, stream =>
       stream.deleteEntries(targets, compareStreamId, entry =>
         updateMaxDeletedId(stream.value, entry.id),

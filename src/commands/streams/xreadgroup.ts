@@ -9,11 +9,13 @@ import { RedisCommandError } from '../../core/redis-error'
 import {
   createConsumerIfMissing,
   requireStreamGroup,
+  streamGroup,
   streamLagRules,
 } from './groups'
-import { compareStreamId, parseExactId } from './ids'
+import { compareStreamId, MAX_ID, parseExactId } from './ids'
 import { bulkString, deletedEntryToReply, entryToReply } from './replies'
 import { blockOrTimeOut } from '../blocking'
+import { blockOnReadyStreams } from './ready-streams'
 import { parseXreadOptions } from './xread-options'
 
 type XreadGroupStream = { key: Buffer; id: StreamId | '>' }
@@ -53,7 +55,8 @@ function createXreadGroupSchema() {
 /**
  * Each stream's type and group checks, then its id, stream by stream as real
  * Redis does. `$` (and, where `XREAD ... +` exists, `+`) is refused for
- * XREADGROUP with its own error.
+ * XREADGROUP with its own error. The highest id is how real Redis stores `>`,
+ * so given explicitly it means the same.
  */
 function resolveGroupStreams(
   groupName: Buffer,
@@ -71,8 +74,45 @@ function resolveGroupStreams(
         `The ${rawId} ID is meaningless in the context of XREADGROUP: you want to read the history of this consumer by specifying a proper ID, or use the > ID to get new messages. The ${rawId} ID would just return an empty result set.`,
       )
     }
-    return { key, id: parseExactId(rawId) }
+    const id = parseExactId(rawId)
+    return { key, id: compareStreamId(id, MAX_ID) === 0 ? '>' : id }
   })
+}
+
+/** Deliver one stream's entries to the consumer, creating it if missing. */
+function deliverEntries(
+  groupName: Buffer,
+  consumerName: Buffer,
+  { key, id }: XreadGroupStream,
+  count: number | null,
+  noack: boolean,
+  now: number,
+  ctx: RedisExecutionContext,
+): RedisValue[] {
+  createConsumerIfMissing(
+    ctx.db,
+    key,
+    groupName,
+    consumerName,
+    now,
+    ctx.server.profile,
+  )
+  const delivered = ctx.db.updateStream(key, stream => {
+    const group = requireStreamGroup(stream.value, key, groupName, 'XREADGROUP')
+    return stream.readGroup(
+      group,
+      consumerName,
+      id,
+      { count, noack, lagRules: streamLagRules(ctx.server.profile) },
+      now,
+    )
+  })
+
+  return delivered.map(item =>
+    item.fields === null
+      ? deletedEntryToReply(item.id)
+      : entryToReply(item.id, item.fields),
+  )
 }
 
 function readGroupEntries(
@@ -100,36 +140,15 @@ function readGroupEntries(
     if (!eagerConsumer && id === '>' && !hasUndelivered(ctx, key, groupName)) {
       continue
     }
-    createConsumerIfMissing(
-      ctx.db,
-      key,
+    const entries = deliverEntries(
       groupName,
       consumerName,
+      { key, id },
+      count,
+      noack,
       now,
-      ctx.server.profile,
+      ctx,
     )
-    const delivered = ctx.db.updateStream(key, stream => {
-      const group = requireStreamGroup(
-        stream.value,
-        key,
-        groupName,
-        'XREADGROUP',
-      )
-      return stream.readGroup(
-        group,
-        consumerName,
-        id,
-        { count, noack, lagRules: streamLagRules(ctx.server.profile) },
-        now,
-      )
-    })
-
-    const entries = delivered.map(item =>
-      item.fields === null
-        ? deletedEntryToReply(item.id)
-        : entryToReply(item.id, item.fields),
-    )
-
     if (entries.length > 0 || id !== '>') {
       results.push([bulkString(key), RedisValue.array(entries)])
     }
@@ -153,6 +172,49 @@ function hasUndelivered(
   )
 }
 
+/**
+ * Serve a client blocked on `key` before 7.2. A group that is gone is an
+ * error, and from 7.0 so is a key that is no longer a stream (6.2 stays
+ * blocked). The client is served whenever the stream's last id is past the
+ * group's, even with no entry left to deliver.
+ */
+function serveReadyStream(
+  groupName: Buffer,
+  consumerName: Buffer,
+  key: Buffer,
+  count: number | null,
+  noack: boolean,
+  ctx: RedisExecutionContext,
+): RedisResult | null {
+  const stream = ctx.db.getType(key) === 'stream' ? ctx.db.getStream(key) : null
+  if (!stream) {
+    if (!ctx.server.profile.has('xreadgroup.unblocked-error')) return null
+    throw new RedisCommandError('the stream key no longer exists', 'UNBLOCKED')
+  }
+
+  const group = streamGroup(stream, groupName)
+  if (!group) {
+    throw new RedisCommandError(
+      'the consumer group this client was blocked on no longer exists',
+      'NOGROUP',
+    )
+  }
+  if (compareStreamId(stream.lastId, group.lastDeliveredId) <= 0) return null
+
+  const entries = deliverEntries(
+    groupName,
+    consumerName,
+    { key, id: '>' },
+    count,
+    noack,
+    Date.now(),
+    ctx,
+  )
+  return RedisResult.create(
+    RedisValue.mapPairs([[bulkString(key), RedisValue.array(entries)]]),
+  )
+}
+
 function blockingXreadGroup(
   groupName: Buffer,
   consumerName: Buffer,
@@ -162,21 +224,35 @@ function blockingXreadGroup(
   blockMs: number,
   ctx: RedisExecutionContext,
 ): RedisResult | Promise<RedisResult> {
+  const keys = streams.map(s => s.key)
+  const timeoutMs = blockMs === 0 ? undefined : blockMs
+  const timedOut = () => RedisResult.create(RedisValue.nullArray())
+  if (!ctx.server.profile.has('blocking.reexecute-on-wake')) {
+    return blockOnReadyStreams(
+      ctx,
+      keys,
+      timeoutMs,
+      key => serveReadyStream(groupName, consumerName, key, count, noack, ctx),
+      timedOut,
+    )
+  }
+
   // From a script (7.4+; earlier ones are refused while parsing) this is the
   // timeout reply at once, even with BLOCK 0 (#563).
   return blockOrTimeOut(
     ctx,
     {
-      keys: streams.map(s => s.key),
-      // No `type`: every change to the keys wakes XREADGROUP, as in real Redis.
+      keys,
+      // No `type`: every change to the keys wakes XREADGROUP, as in real
+      // Redis 7.2+, which then re-executes the command.
       // A stream overwritten with another type unblocks it with WRONGTYPE; one
       // deleted (DEL, expiry, RENAME, FLUSHDB) or whose group is destroyed
       // unblocks it with NOGROUP.
-      timeoutMs: blockMs === 0 ? undefined : blockMs,
+      timeoutMs,
       attempt: () =>
         readGroupEntries(groupName, consumerName, streams, count, noack, ctx),
     },
-    () => RedisResult.create(RedisValue.nullArray()),
+    timedOut,
   )
 }
 
