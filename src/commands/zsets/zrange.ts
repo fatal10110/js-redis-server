@@ -6,15 +6,13 @@ import { WrongNumberOfArgumentsError, errors } from '../../core/redis-error'
 import { RedisValue } from '../../core/redis-value'
 import type { RedisSortedSetMember } from '../../state/data-types'
 import { RedisResult } from '../../core/redis-result'
-import { array, integer, scorePairs } from '../helpers'
+import { array, integer, parseClampedInt64Token, scorePairs } from '../helpers'
 import {
   applyLexLimit,
   getLexSortedMembers,
   lexMemberWithinBounds,
   type LexLimit,
   parseLexBoundArg,
-  parseLexLimitInt,
-  parseRangeLimitInt,
 } from './lex'
 import { storedZsetByInsertion } from '../../state/zset-encoding'
 import { getSortedMembers, zsetEncodingRules } from './helpers'
@@ -97,8 +95,8 @@ function parseZrangeOptions(
       const countTok = input[cursor + 2]
       if (!offsetTok || !countTok) throw errors.syntax()
       limit = {
-        offset: parseRangeLimitInt(offsetTok),
-        count: parseRangeLimitInt(countTok),
+        offset: parseClampedInt64Token(offsetTok),
+        count: parseClampedInt64Token(countTok),
       }
       cursor += 3
       continue
@@ -166,8 +164,8 @@ function selectZrangeMembers(
 
   if (args.by === 'index') {
     // parse index bounds up front so a bad index errors even on a missing key
-    const startIdx = parseLexLimitInt(args.min)
-    const stopIdx = parseLexLimitInt(args.max)
+    const startIdx = parseClampedInt64Token(args.min)
+    const stopIdx = parseClampedInt64Token(args.max)
     const zset = ctx.db.getSortedSet(args.key)
     if (!zset) return []
     return sliceByIndex(getSortedMembers(zset), startIdx, stopIdx, args.rev)
@@ -272,8 +270,8 @@ export const zrevrangeCommand = defineCommand({
   name: 'zrevrange',
   schema: t.object({
     key: t.key(),
-    start: t.integer(),
-    stop: t.integer(),
+    start: t.clampedInteger(),
+    stop: t.clampedInteger(),
     withScores: t.optional(t.keyword('WITHSCORES')),
   }),
   flags: ['readonly'],

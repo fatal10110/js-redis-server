@@ -9,7 +9,7 @@ import type { CompatibilityProfile } from '../core/compatibility'
 import type { RedisDataTypeName } from '../state'
 import { formatLongDoubleAuto } from '../core/double-format'
 import { zsetEncoding, zsetScanOrder } from '../state/zset-encoding'
-import { array, scoreBuffer } from './helpers'
+import { array, parseClampedInt64Token, scoreBuffer } from './helpers'
 
 type ScanOptions = {
   cursor: bigint
@@ -331,16 +331,7 @@ function parseCursor(raw: Buffer): bigint {
 }
 
 function parseCount(raw: Buffer): number {
-  const value = raw.toString()
-  if (!/^-?\d+$/.test(value)) {
-    throw errors.expectedInteger()
-  }
-
-  const parsed = Number(value)
-  if (!Number.isSafeInteger(parsed)) {
-    throw errors.expectedInteger()
-  }
-
+  const parsed = parseClampedInt64Token(raw)
   if (parsed <= 0) {
     throw errors.syntax()
   }

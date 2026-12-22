@@ -6,6 +6,7 @@ import {
 import { t } from '../core/command-schema'
 import type { CompatibilityProfile } from '../core/compatibility/profile'
 import { parseSortScoreToken } from '../core/double-token'
+import type { Int64 } from '../core/int64'
 import {
   WrongNumberOfArgumentsError,
   WrongTypeRedisError,
@@ -28,7 +29,8 @@ import {
   integer,
   keyTtlSeconds,
   ok,
-  parseInt64Token,
+  parseClampedInt64Token,
+  roundToSeconds,
   simpleString,
   keyExpireDeadlineMs,
   ttlMilliseconds,
@@ -194,7 +196,7 @@ export const expiretimeCommand = defineCommand({
     }
 
     // Redis rounds to the nearest second ((ms+500)/1000), not floor.
-    return integer(Math.round(expiration.expiresAt / 1000))
+    return integer(roundToSeconds(expiration.expiresAt))
   },
 })
 
@@ -789,12 +791,9 @@ function parseSortLimit(
   offsetToken: Buffer,
   countToken: Buffer,
 ): { offset: number; count: number } {
-  const offset = parseInt64Token(offsetToken)
-  const count = parseInt64Token(countToken)
-  const max = BigInt(Number.MAX_SAFE_INTEGER)
   return {
-    offset: offset < 0n ? 0 : Number(offset > max ? max : offset),
-    count: count < 0n ? -1 : Number(count > max ? max : count),
+    offset: Math.max(0, parseClampedInt64Token(offsetToken)),
+    count: Math.max(-1, parseClampedInt64Token(countToken)),
   }
 }
 
@@ -1136,7 +1135,7 @@ function expireKey(
 function expireAtKey(
   ctx: RedisExecutionContext,
   key: Buffer,
-  expiresAt: number,
+  expiresAt: Int64,
   options: ExpireOptions,
   now = Date.now(),
 ) {
@@ -1161,7 +1160,7 @@ function expireAtKey(
 
 function shouldApplyExpireOptions(
   expiration: Exclude<ExpirationState, { kind: 'missing' }>,
-  expiresAt: number,
+  expiresAt: Int64,
   options: ExpireOptions,
 ): boolean {
   if (options.condition === 'NX') {

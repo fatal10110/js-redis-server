@@ -1,4 +1,5 @@
 import type { CompatibilityProfile } from '../../compatibility'
+import { parseInt64 } from '../../int64'
 
 export type Resp2CommandFrame = {
   command: Buffer
@@ -55,9 +56,6 @@ export class Resp2ParseError extends Error {
  */
 const MAX_MULTIBULK_COUNT = 2147483647n
 const PRE_7_0_MAX_MULTIBULK_COUNT = 1024n * 1024n
-
-const INT64_MIN = -(2n ** 63n)
-const INT64_MAX = 2n ** 63n - 1n
 
 /**
  * Redis' `PROTO_INLINE_MAX_SIZE` (64KB on every supported version): how many
@@ -783,13 +781,8 @@ function unexpectedBulkPrefix(prefix: number): Resp2ParseError {
  * Verified on redis 6.2.24 and 8.0 and valkey 7.2.14.
  */
 function parseLength(value: Buffer, kind: string): bigint {
-  const raw = value.toString('latin1')
-  if (!/^(0|-?[1-9]\d*)$/.test(raw)) {
-    throw new Resp2ParseError(`Protocol error: invalid ${kind} length`)
-  }
-
-  const parsed = BigInt(raw)
-  if (parsed < INT64_MIN || parsed > INT64_MAX) {
+  const parsed = parseInt64(value.toString('latin1'))
+  if (parsed === undefined) {
     throw new Resp2ParseError(`Protocol error: invalid ${kind} length`)
   }
 

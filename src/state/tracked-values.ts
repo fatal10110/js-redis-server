@@ -1,3 +1,4 @@
+import { addInt64, type Int64 } from '../core/int64'
 import type {
   RedisHashData,
   RedisHashField,
@@ -648,7 +649,7 @@ export class TrackedStreamData {
         delivered.push({ id: entry.id, fields: entry.fields })
         // Re-delivery: real Redis bumps the NACK in place, not propagated.
         pending.deliveredAt = now
-        pending.deliveryCount++
+        pending.deliveryCount = addInt64(pending.deliveryCount, 1)
       } else {
         delivered.push({ id: pending.id, fields: null })
       }
@@ -670,7 +671,7 @@ export class TrackedStreamData {
       minIdleMs: number
       idleMs: number | null
       timeMs: number | null
-      retryCount: number | null
+      retryCount: Int64 | null
       force: boolean
       justId: boolean
       lastId: StreamId | null
@@ -739,7 +740,7 @@ export class TrackedStreamData {
       if (options.retryCount !== null) {
         pending.deliveryCount = options.retryCount
       } else if (!options.justId) {
-        pending.deliveryCount++
+        pending.deliveryCount = addInt64(pending.deliveryCount, 1)
       }
 
       claimed.push({ id: cloneStreamId(id), fields: entry?.fields ?? null })
@@ -813,7 +814,8 @@ export class TrackedStreamData {
       }
       pending.consumerId = consumerId
       pending.deliveredAt = now
-      if (!options.justId) pending.deliveryCount++
+      if (!options.justId)
+        pending.deliveryCount = addInt64(pending.deliveryCount, 1)
       claimed.push({ id: pending.id, fields: entry?.fields ?? null })
       remaining--
     }

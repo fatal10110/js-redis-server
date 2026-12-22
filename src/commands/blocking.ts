@@ -3,6 +3,7 @@ import type {
   RedisExecutionContext,
 } from '../core/redis-context'
 import type { CompatibilityProfile } from '../core/compatibility/profile'
+import { INT64_MAX } from '../core/int64'
 import {
   type BinaryFloat,
   longDoubleTimesThousand,
@@ -195,18 +196,16 @@ export function blockingTimeoutMs(timeoutMs: number): number | undefined {
   return timeoutMs === 0 ? undefined : timeoutMs
 }
 
-const LLONG_MAX = (1n << 63n) - 1n
-
 /** `value > LLONG_MAX` for a binary float. */
 function exceedsLlongMax(value: BinaryFloat): boolean {
   if (value.negative || value.mantissa === 0n) return false
   if (value.exponent >= 0) {
     return (
       value.exponent > 64 ||
-      value.mantissa << BigInt(value.exponent) > LLONG_MAX
+      value.mantissa << BigInt(value.exponent) > INT64_MAX
     )
   }
-  return value.mantissa > LLONG_MAX << BigInt(-value.exponent)
+  return value.mantissa > INT64_MAX << BigInt(-value.exponent)
 }
 
 /** `ceill(value)` or a truncating cast, as an exact integer. */
@@ -259,11 +258,11 @@ export function parseBlockingTimeout(
 
   const whole = wholeMilliseconds(ms, profile.has('timeout.ceil-ms'))
   // Out of the long long range, the x87 cast gives LLONG_MIN.
-  if (whole < 0n || whole > LLONG_MAX) {
+  if (whole < 0n || whole > INT64_MAX) {
     throw errors.timeoutNegative()
   }
   if (whole === 0n) return 0
-  if (whole > LLONG_MAX - BigInt(Date.now())) {
+  if (whole > INT64_MAX - BigInt(Date.now())) {
     if (overflowCheck) throw errors.timeoutOutOfRange()
     return 1
   }

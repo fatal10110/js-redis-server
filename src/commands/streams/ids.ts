@@ -1,7 +1,7 @@
-import { isIntegerToken } from '../../core/command-schema'
 import { RedisCommandError, errors } from '../../core/redis-error'
 import type { StreamId } from '../../state/data-types'
 import { MIN_ID } from '../../state/stream-ids'
+import { parseInt64Token } from '../helpers'
 
 // StreamId arithmetic now lives in the state layer; re-export it here so the
 // streams command modules keep importing it from a single place.
@@ -83,20 +83,9 @@ export function exclusiveAware(
   return exclusive ? cmp < 0 : cmp <= 0
 }
 
-const INT64_MIN = -(1n << 63n)
-const INT64_MAX = (1n << 63n) - 1n
-
-/**
- * Redis' `getLongLongFromObjectOrReply` with a custom message: a strict
- * `string2ll` int64 (no sign `+`, no leading zeros), or `ERR <message>`.
- */
+/** An int64 argument whose command answers `ERR <message>` for a bad token. */
 export function parseLongLong(token: Buffer, message: string): bigint {
-  const raw = token.toString()
-  if (isIntegerToken(raw)) {
-    const value = BigInt(raw)
-    if (value >= INT64_MIN && value <= INT64_MAX) return value
-  }
-  throw new RedisCommandError(message)
+  return parseInt64Token(token, () => new RedisCommandError(message))
 }
 
 // Redis' streamIncrID: the next id, or null past the maximum.
@@ -104,33 +93,4 @@ export function incrementStreamId(id: StreamId): StreamId | null {
   if (id.seq < MAX_UINT64) return { ms: id.ms, seq: id.seq + 1n }
   if (id.ms < MAX_UINT64) return { ms: id.ms + 1n, seq: 0n }
   return null
-}
-
-export function parseNonNegativeInteger(token: Buffer): number {
-  const raw = token.toString()
-  if (!/^\d+$/.test(raw)) {
-    throw errors.expectedInteger()
-  }
-
-  const value = Number(raw)
-  if (!Number.isSafeInteger(value)) {
-    throw errors.expectedInteger()
-  }
-
-  return value
-}
-
-// parseNonNegativeInteger for a counter real Redis keeps as an int64 (XSETID
-// ENTRIESADDED): any value up to 2^63 - 1.
-export function parseNonNegativeInt64(token: Buffer): bigint {
-  const raw = token.toString()
-  if (!/^\d+$/.test(raw)) {
-    throw errors.expectedInteger()
-  }
-
-  const value = BigInt(raw)
-  if (value > INT64_MAX) {
-    throw errors.expectedInteger()
-  }
-  return value
 }

@@ -1,6 +1,7 @@
 import { asciiUpperCase } from '../../core/ascii-case'
 import { defineCommand } from '../../core/command-definition'
 import { t, type ParseContext } from '../../core/command-schema'
+import { exactInt64, type Int64 } from '../../core/int64'
 import {
   RedisCommandError,
   WrongNumberOfArgumentsError,
@@ -25,7 +26,7 @@ type XclaimOptions = {
   minIdleMs: number
   ids: StreamId[]
   deliveryTime: number | null
-  retryCount: number | null
+  retryCount: Int64 | null
   force: boolean
   justId: boolean
   lastId: StreamId | null
@@ -116,7 +117,7 @@ function parseXclaimOptions(
         'Invalid RETRYCOUNT option argument for XCLAIM',
       )
       // A negative count means "not given", as in real Redis.
-      options.retryCount = retryCount < 0n ? null : Number(retryCount)
+      options.retryCount = retryCount < 0n ? null : exactInt64(retryCount)
       cursor++
     } else if (option === 'LASTID' && value) {
       options.lastId = parseExactId(value.toString())

@@ -7,12 +7,9 @@ import {
   type CommandKeySpec,
   type KeyWithFlags,
 } from './command-definition'
-import {
-  isIntegerToken,
-  schemaKeyRange,
-  type CommandSchema,
-} from './command-schema'
+import { schemaKeyRange, type CommandSchema } from './command-schema'
 import type { CompatibilityProfile } from './compatibility'
+import { isIntegerToken } from './int64'
 
 export type { KeyWithFlags }
 

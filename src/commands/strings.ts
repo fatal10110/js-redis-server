@@ -12,6 +12,7 @@ import {
   type LongDouble,
 } from '../core/long-double-token'
 import { formatIncrByFloatResult } from '../core/double-format'
+import type { Int64 } from '../core/int64'
 import type { RedisDatabase } from '../state'
 import {
   WrongTypeRedisError,
@@ -719,7 +720,7 @@ type ExpireOption = {
 function resolveExpireAt(
   { unit, token, command }: ExpireOption,
   profile: CompatibilityProfile,
-): number {
+): Int64 {
   return stringExpireDeadlineMs(token, unit, command, profile)
 }
 

@@ -1,5 +1,6 @@
 import { defineCommand } from '../../core/command-definition'
 import { t } from '../../core/command-schema'
+import { INT64_MIN, clampInt64 } from '../../core/int64'
 import { errors } from '../../core/redis-error'
 import { RedisValue } from '../../core/redis-value'
 import { array, bulk, integer, ok, parseInt64Token } from '../helpers'
@@ -22,8 +23,8 @@ export const lrangeCommand = defineCommand({
   name: 'lrange',
   schema: t.object({
     key: t.key(),
-    start: t.integer(),
-    stop: t.integer(),
+    start: t.clampedInteger(),
+    stop: t.clampedInteger(),
   }),
   flags: ['readonly'],
   keys: args => [args.key],
@@ -68,7 +69,8 @@ export const lsetCommand = defineCommand({
   name: 'lset',
   schema: t.object({
     key: t.key(),
-    index: t.integer(),
+    // Parsed in execute, after the key lookup, as LINDEX does.
+    index: t.bulk(),
     value: t.bulk(),
   }),
   flags: ['write'],
@@ -77,7 +79,13 @@ export const lsetCommand = defineCommand({
     const list = ctx.db.getList(args.key)
     if (!list) throw errors.noSuchKey()
 
-    const idx = resolveIndex(args.index, list.values.length)
+    const index = parseInt64Token(args.index)
+    const idx = resolveIndex(
+      ctx.server.profile.has('lset.int-index')
+        ? Number(BigInt.asIntN(32, index))
+        : clampInt64(index),
+      list.values.length,
+    )
     if (idx < 0 || idx >= list.values.length) throw errors.indexOutOfRange()
 
     ctx.db.updateList(args.key, list => {
@@ -91,17 +99,25 @@ export const lremCommand = defineCommand({
   name: 'lrem',
   schema: t.object({
     key: t.key(),
-    count: t.integer(),
+    count: t.bigInteger(),
     element: t.bulk(),
   }),
   flags: ['write'],
   keys: args => [args.key],
   execute: (args, ctx) => {
+    if (
+      args.count === INT64_MIN &&
+      ctx.server.profile.has('lrem.count-range-check')
+    ) {
+      throw errors.longMinOutOfRange()
+    }
+
     const list = ctx.db.getList(args.key)
     if (!list) return integer(0)
 
+    const count = clampInt64(args.count)
     const result = ctx.db.updateList(args.key, list => {
-      const removed = list.removeMatching(args.count, args.element)
+      const removed = list.removeMatching(count, args.element)
       return { removed, empty: list.length === 0 }
     })
     if (result.empty) ctx.db.delete(args.key)
@@ -113,8 +129,8 @@ export const ltrimCommand = defineCommand({
   name: 'ltrim',
   schema: t.object({
     key: t.key(),
-    start: t.integer(),
-    stop: t.integer(),
+    start: t.clampedInteger(),
+    stop: t.clampedInteger(),
   }),
   flags: ['write'],
   keys: args => [args.key],

@@ -24,6 +24,44 @@ so the PR body is not a durable home for a breaking-change note.
 
 ## [Unreleased]
 
+### Fixed
+
+- Integer arguments take the whole int64 range, as every Redis and Valkey
+  version does ([#704]). Values past ±(2^53 - 1), such as a client's
+  `Long.MAX_VALUE` for "to the end", used to be refused or rounded by LRANGE,
+  LTRIM, LSET, LREM, ZRANGE / ZREVRANGE / ZRANGESTORE by index,
+  ZREMRANGEBYRANK, LMPOP / BLMPOP / ZMPOP / BZMPOP, SINTERCARD, ZINTERCARD,
+  the ZUNION family's `numkeys`, SRANDMEMBER, ZRANDMEMBER, HRANDFIELD,
+  BITCOUNT, BITPOS, BITFIELD `#` offsets, GEOSEARCH / GEORADIUS `COUNT`, the
+  SCAN family's `COUNT`, XPENDING and HELLO. Spellings Redis refuses (`007`,
+  `1.0`, `1e2`) no longer pass in SINTERCARD, ZINTERCARD, ZRANGE by index,
+  ZRANDMEMBER, SCAN, XRANGE, XPENDING, XSETID and XTRIM.
+- Key deadlines and stream delivery counters keep int64 precision ([#704]):
+  PTTL after `EXPIRE k 99999999999999`, `PEXPIRETIME`, and XPENDING / XINFO
+  after `XCLAIM ... RETRYCOUNT 9007199254740993` are exact.
+- LSET looks the key up before it reads the index, and from Redis 7.2 (and on
+  every Valkey) truncates the index to a C int: `LSET l 4294967296 x` sets
+  element 0 ([#704]). New `FeatureId` member `lset.int-index`.
+- A count of -9223372036854775808 is out of range for SRANDMEMBER,
+  ZRANDMEMBER and HRANDFIELD, and for LREM from Redis 7.4 / Valkey 8.0
+  ([#704]); ZRANDMEMBER WITHSCORES and HRANDFIELD WITHVALUES refuse counts
+  past ±4611686018427387903. New `FeatureId` member
+  `lrem.count-range-check`.
+- XRANGE and XREVRANGE answer a null array for a `COUNT` of 0 or less on an
+  existing stream, XPENDING an empty array, and XPENDING takes a negative
+  `IDLE`; `XSETID ... ENTRIESADDED -1` answers `entries_added must be
+  positive` ([#704]).
+
+### Changed
+
+- **BREAKING (`/core`)** A key's `expiresAt` (`RedisDatabase.set()`,
+  `expire()`, `getExpiration()`, `entriesSnapshot()` and the `write`,
+  `expire` and `propagate` mutation events) and a pending stream entry's
+  `deliveryCount` are typed `number | bigint`: a `bigint` only past
+  ±(2^53 - 1), a `number` as before otherwise ([#704]). `t.bigInteger()`
+  without bounds now refuses values outside int64. New `t.clampedInteger()`
+  reads any int64 clamped to the safe integer range.
+
 ## [0.5.0] - 2026-11-01
 
 ### Fixed
@@ -2542,6 +2580,7 @@ requests they contain.
 [#252]: https://github.com/fatal10110/js-redis-server/issues/252
 [#85]: https://github.com/fatal10110/js-redis-server/issues/85
 [#616]: https://github.com/fatal10110/js-redis-server/issues/616
+[#704]: https://github.com/fatal10110/js-redis-server/issues/704
 [unreleased]: https://github.com/fatal10110/js-redis-server/compare/v0.5.0...HEAD
 [0.5.0]: https://github.com/fatal10110/js-redis-server/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/fatal10110/js-redis-server/compare/v0.3.0...v0.4.0

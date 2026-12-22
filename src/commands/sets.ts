@@ -2,7 +2,17 @@ import { asciiUpperCase } from '../core/ascii-case'
 import { defineCommand } from '../core/command-definition'
 import { numkeysGetKeys } from '../core/key-specs'
 import { t } from '../core/command-schema'
-import { integer, bulk, array, setReply } from './helpers'
+import { INT64_MAX, clampInt64 } from '../core/int64'
+import {
+  integer,
+  bulk,
+  array,
+  clampRandomCount,
+  parseInt64InRange,
+  parseRandomCount,
+  repeatedPicks,
+  setReply,
+} from './helpers'
 import { RedisValue } from '../core/redis-value'
 import {
   WrongNumberOfArgumentsError,
@@ -173,21 +183,15 @@ function setMembers(members: Iterable<Buffer>) {
 }
 
 function parseSintercardCount(token: Buffer): number {
-  const count = Number(token.toString())
-  if (!Number.isSafeInteger(count) || count <= 0) {
-    throw errors.numKeysGreaterThanZero()
-  }
-
-  return count
+  return clampInt64(
+    parseInt64InRange(token, 1n, INT64_MAX, errors.numKeysGreaterThanZero),
+  )
 }
 
 function parseSintercardLimit(token: Buffer): number {
-  const limit = Number(token.toString())
-  if (!Number.isSafeInteger(limit) || limit < 0) {
-    throw errors.limitCantBeNegative()
-  }
-
-  return limit
+  return clampInt64(
+    parseInt64InRange(token, 0n, INT64_MAX, errors.limitCantBeNegative),
+  )
 }
 
 const sintercardSchema = t.custom<{
@@ -435,13 +439,16 @@ export const spopCommand = defineCommand({
 
 export const srandmemberCommand = defineCommand({
   name: 'srandmember',
-  schema: t.object({ key: t.key(), count: t.optional(t.integer()) }),
+  schema: t.object({ key: t.key(), count: t.optional(t.bulk()) }),
   flags: ['readonly', 'random'],
   keys: args => [args.key],
   execute: (args, ctx) => {
+    // The count is checked before the key is looked up.
+    const count =
+      args.count && clampRandomCount(parseRandomCount(args.count), false)
     const set = ctx.db.getSet(args.key)
 
-    if (args.count === undefined) {
+    if (count === undefined) {
       if (!set || set.members.size === 0) return bulk(null)
       const values = Array.from(set.members.values())
       return bulk(values[Math.floor(Math.random() * values.length)])
@@ -450,8 +457,6 @@ export const srandmemberCommand = defineCommand({
     if (!set || set.members.size === 0) return array([])
 
     const values = Array.from(set.members.values())
-    const count = args.count
-
     if (count >= 0) {
       // Distinct members, up to count. Asking for at least the whole set
       // returns it in storage order, as Redis iterates it.
@@ -462,8 +467,9 @@ export const srandmemberCommand = defineCommand({
     }
 
     // With repetition, |count| members in random order.
+    const picks = repeatedPicks(count)
     const result: Buffer[] = []
-    for (let i = 0; i < -count; i++) {
+    for (let i = 0; i < picks; i++) {
       result.push(values[Math.floor(Math.random() * values.length)])
     }
     return bulkMembers(result)

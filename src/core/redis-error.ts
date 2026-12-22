@@ -288,6 +288,8 @@ export const errors = Object.freeze({
   minMaxNotFloat: () => new RedisCommandError('min or max is not a float'),
   positiveCount: () =>
     new RedisCommandError('value is out of range, must be positive'),
+  /** ZRANDMEMBER / HRANDFIELD: a count whose pairs do not fit a long. */
+  valueOutOfRange: () => new RedisCommandError('value is out of range'),
   offsetOutOfRange: () => new RedisCommandError('offset is out of range'),
   hashValueNotInteger: () =>
     new RedisCommandError('hash value is not an integer'),
@@ -307,8 +309,8 @@ export const errors = Object.freeze({
     new RedisCommandError('timeout is not a float or out of range'),
   timeoutNegative: () => new RedisCommandError('timeout is negative'),
   timeoutOutOfRange: () => new RedisCommandError('timeout is out of range'),
-  /** `getRangeLongFromObjectOrReply(-LONG_MAX, LONG_MAX)`, Redis 7.2+. */
-  lposRankOutOfRange: () =>
+  /** `getRangeLongFromObjectOrReply(-LONG_MAX, LONG_MAX)` on LONG_MIN. */
+  longMinOutOfRange: () =>
     new RedisCommandError(
       'value is out of range, value must between -9223372036854775807 and 9223372036854775807',
     ),

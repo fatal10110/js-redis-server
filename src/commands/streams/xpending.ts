@@ -3,7 +3,7 @@ import { defineCommand } from '../../core/command-definition'
 import { t, type ParseContext } from '../../core/command-schema'
 import { WrongNumberOfArgumentsError } from '../../core/redis-error'
 import { RedisValue } from '../../core/redis-value'
-import { array } from '../helpers'
+import { array, parseClampedInt64Token } from '../helpers'
 import {
   consumerPendingCount,
   pendingEntriesSorted,
@@ -13,7 +13,6 @@ import {
   bufferId,
   compareStreamId,
   exclusiveAware,
-  parseNonNegativeInteger,
   parseRangeId,
   type RangeBound,
 } from './ids'
@@ -52,7 +51,7 @@ function createXpendingSchema() {
       if (asciiUpperToken(input[cursor]) === 'IDLE') {
         const raw = input[cursor + 1]
         if (!raw) throw new WrongNumberOfArgumentsError(ctx.commandName)
-        minIdleMs = parseNonNegativeInteger(raw)
+        minIdleMs = parseClampedInt64Token(raw)
         cursor += 2
       }
 
@@ -77,7 +76,7 @@ function createXpendingSchema() {
           minIdleMs,
           start: parseRangeId(startToken, true),
           end: parseRangeId(endToken, false),
-          count: parseNonNegativeInteger(rawCount),
+          count: parseClampedInt64Token(rawCount),
           consumer,
         },
         nextIndex: input.length,
@@ -130,6 +129,8 @@ export const xpendingCommand = defineCommand({
         ),
       ])
     }
+
+    if (command.count <= 0) return array([])
 
     const now = Date.now()
     const consumerId = command.consumer ? bufferId(command.consumer) : null
