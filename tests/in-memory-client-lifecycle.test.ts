@@ -250,6 +250,24 @@ describe('InMemoryRedisClient lifecycle and errors (#710)', () => {
       assert.strictEqual(await other.command('EXISTS', 'k'), 0)
     })
 
+    for (const compatibility of ['redis-6.2', 'redis-8.0'] as const) {
+      test(`POST is dropped without a reply on ${compatibility} (#718)`, async () => {
+        const dropped = await createInMemoryClient({ compatibility })
+        await assert.rejects(dropped.command('POST', 'x'), CLOSED)
+        await assert.rejects(dropped.command('PING'), CLOSED)
+        dropped.close()
+      })
+    }
+
+    test('an EXEC that runs POST is dropped too on redis-6.2 (#718)', async () => {
+      const dropped = await createInMemoryClient({ compatibility: 'redis-6.2' })
+      await dropped.command('MULTI')
+      assert.strictEqual(await dropped.command('POST', 'x'), 'QUEUED')
+      await assert.rejects(dropped.command('EXEC'), CLOSED)
+      await assert.rejects(dropped.command('PING'), CLOSED)
+      dropped.close()
+    })
+
     test('close() after QUIT still tears an owned instance down', async () => {
       const owned = await createInMemoryClient()
       assert.strictEqual(await owned.command('QUIT'), 'OK')

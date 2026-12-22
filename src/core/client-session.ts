@@ -516,6 +516,7 @@ export class ClientSession implements RedisClientSession {
     const heldPushes: RedisResult[] = []
     const afterReplies: (() => void)[] = []
     let disconnect = false
+    let dropOutput = false
     const pushesAfterReply = this.server.profile.has(
       'pubsub.resp3-publish-reply-first',
     )
@@ -573,6 +574,12 @@ export class ClientSession implements RedisClientSession {
         afterReplies.push(result.options.afterReply)
       }
       disconnect ||= closesConnection(result)
+      dropOutput ||= Boolean(result.options?.dropOutput)
+    }
+
+    // The rest of the queue has run, but nothing is left to answer.
+    if (dropOutput) {
+      return RedisResult.dropConnection()
     }
 
     const value = RedisValue.array(values)

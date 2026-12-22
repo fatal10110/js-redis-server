@@ -1,5 +1,6 @@
 import { asciiLowerCase, equalsAscii } from '../core/ascii-case'
 import { defineCommand } from '../core/command-definition'
+import { CROSS_PROTOCOL_NAMES } from '../core/command-executor'
 import { parseClampedLongToken, t } from '../core/command-schema'
 import { INT64_MAX, isIntegerToken, parseInt64 } from '../core/int64'
 import type {
@@ -1049,6 +1050,23 @@ export const quitCommand = defineCommand({
     RedisResult.create(RedisValue.simpleString('OK'), { close: true }),
 })
 
+/**
+ * Redis 6.2's cross-protocol guard: `POST` and `Host:` are commands that drop
+ * the connection (`securityWarningCommand`), so a browser made to send an HTTP
+ * request gets nowhere. From 7.0 the two names have no entry and a failed
+ * lookup checks for them (see `CommandExecutor.executeRaw`).
+ */
+export const crossProtocolCommands = [...CROSS_PROTOCOL_NAMES].map(name =>
+  defineCommand({
+    name,
+    until: { redis: '7.0.0', valkey: '7.2.0' },
+    schema: t.object({ ignored: t.variadic(t.bulk()) }),
+    flags: ['readonly'],
+    keys: () => [],
+    execute: () => RedisResult.dropConnection(),
+  }),
+)
+
 export const selectCommand = defineCommand({
   name: 'select',
   schema: t.object({
@@ -1789,6 +1807,7 @@ export const connectionCommands = [
   pingCommand,
   echoCommand,
   quitCommand,
+  ...crossProtocolCommands,
   selectCommand,
   infoCommand,
   clientCommand,

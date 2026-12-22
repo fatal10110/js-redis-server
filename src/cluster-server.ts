@@ -46,7 +46,11 @@ export class RedisCluster {
     this.replicationLinks = [...replicationLinks]
   }
 
+  /** Start every node. After {@link close} it starts them again. */
   async listen(): Promise<void> {
+    for (const link of this.replicationLinks) {
+      link.reopen()
+    }
     this.binding = this.bindNodes().finally(() => {
       this.binding = undefined
     })
