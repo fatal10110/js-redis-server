@@ -1,8 +1,22 @@
+---
+name: redis-review
+description: >
+  Review a fatal10110/js-redis-server PR against real Redis / Valkey servers and the acceptance of
+  the issues it closes: re-probe every profile, check the gates against the server sources, prove
+  the tests fail on the base, and post one GitHub review with inline, evidence-backed findings.
+  Followed by lanewright's review agents; also for a single PR ("review PR 123"). Not for
+  addressing review comments (use redis-review-comments).
+---
+
 # Reviewing a js-redis-server PR
 
 You review one PR that claims to fix one or more issues. The question is not "does the code look
 fine" but "does the mock now answer exactly like the real server of every profile, for
 everything the issues ask, without breaking anything else". Every finding carries evidence.
+
+Tools (`scripts/agent-tools/`; a lanewright lane calls them by the absolute path its prompt gives):
+`probe.py` (exact replies of real servers), `look.py` (batched code and server-source lookups),
+`heavy.sh` (one heavy local command at a time).
 
 ## Round 1 (full review)
 
@@ -27,9 +41,9 @@ everything the issues ask, without breaking anything else". Every finding carrie
    `git checkout <base> -- <changed src files>`, run the test (it must fail), then
    `git checkout <head> -- <same files>`. Never use `git stash` (the stash is shared by every
    worktree). Run each new integration file against real servers of the profiles it covers
-   (`probe.py up` + `TEST_BACKEND=real REDIS_COMPAT=... REDIS_STANDALONE_PORT=...`; remove any
-   one-off container you start with the `probe.py down` line it prints). Expectations
-   that encode mock behavior rather than probed real behavior are a [blocker]. Check the tier
+   (`probe.py up` + `TEST_BACKEND=real REDIS_STANDALONE_ONLY=1 REDIS_COMPAT=...
+   REDIS_STANDALONE_PORT=...`; remove any one-off container you start with the `probe.py down`
+   line it prints). Expectations that encode mock behavior rather than probed real behavior are a [blocker]. Check the tier
    (typed client method > raw-tcp > `.call`), key isolation (`randomKey()`), and that fixed
    entries left `socketless/known-gaps.ts`.
 5. Docs. CHANGELOG `[Unreleased]` entry, `docs/COMMANDS.md` for commands, ARCHITECTURE for
@@ -52,8 +66,8 @@ link in the review.
 Submit one GitHub review with inline comments (each with its evidence: probe output, source
 lines, a failing command). Use `gh api repos/fatal10110/js-redis-server/pulls/<n>/reviews` with a
 JSON body `{"commit_id": "<head>", "event": "COMMENT", "body": "...", "comments": [{"path", "line",
-"side": "RIGHT", "body"}]}` (pass it with `--input <file>`). The review body ends with a
-**Bottom line**: "clean, ready to merge" or "N items need action".
+"side": "RIGHT", "body"}]}` (pass it with `--input <file>`). The review body starts
+with the **Bottom line**: "clean, ready to merge" or "N items need action".
 
 ## Later rounds (delta re-review)
 

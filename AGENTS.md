@@ -279,6 +279,24 @@ When implementing commands that operate on keys:
 5. Replicas never "own" a slot for routing — a keyed command sent directly to a replica is redirected to its master
 6. A slot open for resharding (`CLUSTER SETSLOT ... MIGRATING|IMPORTING`, per node in `RedisClusterTopology`) is decided by which keys the node holds: `RedisAskError` (`-ASK`) / `RedisTryAgainError` (`-TRYAGAIN`) on the source, served after `ASKING` (or for an `asking`-flagged command) on the target
 
+## Shipping Many Issues with lanewright
+
+Multi-PR work runs on the [lanewright](https://github.com/fatal10110/lanewright) plugin: its `plan` skill groups issues into lanes (one PR each), its `run` skill implements, reviews and merges them. Everything project-specific is in this repo:
+
+- [.lanewright/profile.json](.lanewright/profile.json) and [.lanewright/prompts/](.lanewright/prompts/): required CI checks, worktree setup, helpers, and the rules every lane agent gets
+- [.claude/skills/](.claude/skills/) `redis-implement`, `redis-review`, `redis-review-comments`: the procedures lanes follow (also usable for a single issue or PR); [.claude/agents/redis-researcher.md](.claude/agents/redis-researcher.md): the real-behavior helper
+- [scripts/agent-tools/](scripts/agent-tools/): `probe.py` (exact replies of real servers per profile, needs docker), `look.py` (batched code and server-source lookups), `heavy.sh` (one heavy local run at a time). After changing them, run `python3 -m unittest scripts/agent-tools/test_agent_tools.py`
+
+After changing the profile or a prompt, resolve it with `node <plugin>/cli/lw.mjs profile --file .lanewright/profile.json`; it reports any error.
+
+### Planning lanes
+
+- Order the backlog: (1) existing behavior that diverges from real Redis/Valkey; (2) only then new commands or features; (3) production-only concerns (memory retention, throughput, hardening) last or left out, unless they make test runs hang or blow up.
+- Leave out issues that need an owner decision, are blocked on another repo (lua-redis-wasm engine issues), or are epics/trackers: put them in the plan's `exclusions` and list them for the user. Later comments often re-scope an issue or say it was fixed: read them.
+- Nearly every lane edits `CHANGELOG.md` and `src/core/compatibility/feature-gates.ts`, and conflicts there are mechanical. Keep both out of `touches` and `hot`, and declare files rather than `src/core/` or `src/core/compatibility/`, or every lane waits for every other one.
+- Label a lane `tests`, `documentation` or `mechanical` only when it changes no behavior: the profile's `laneModels` rule then implements it on a cheaper model. Behavior lanes and every review stay on the session model.
+- After a run, `python3 scripts/agent-tools/probe.py down --all` removes every probe container (`probe.py gc` while another run is still going).
+
 ## grepai - Semantic Code Search
 
 **IMPORTANT: Use grepai as the primary tool for code exploration and semantic search.**

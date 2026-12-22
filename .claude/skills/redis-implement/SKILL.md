@@ -1,8 +1,21 @@
+---
+name: redis-implement
+description: >
+  Implement a fatal10110/js-redis-server issue: pin the real Redis / Valkey behavior per
+  compatibility profile with probes, design the change, write the failing test first, verify in
+  scope, document it and open the PR. Followed by lanewright's implementation agents; also for a
+  single issue ("implement #123", "fix issue 123"). Not for reviewing a PR.
+---
+
 # Implementing a js-redis-server issue
 
 The project goal is a mock that answers exactly like the real server of the selected
 compatibility profile, byte for byte on the wire. Every behavior claim is settled by a real
 server, never by memory of Redis or by what the issue text says.
+
+Tools (`scripts/agent-tools/`; a lanewright lane calls them by the absolute path its prompt gives):
+`probe.py` (exact replies of real servers), `look.py` (batched code and server-source lookups),
+`heavy.sh` (one heavy local command at a time).
 
 Priorities: the library stands in for Redis/Valkey in CI and tests. Functional parity and
 per-version compatibility come first. Memory use, buffer retention, throughput and other
@@ -11,7 +24,8 @@ or blow up, and never trade parity for them.
 
 ## 1. Pin the target behavior
 
-- Read each issue and its comments once (`gh issue view <n> -R fatal10110/js-redis-server --comments`).
+- Read each issue and its comments once (`gh api repos/fatal10110/js-redis-server/issues/<n>` and
+  `.../issues/<n>/comments`), or the lane brief that already holds them.
   Later comments often narrow or re-scope the body ("Still open: ..."); they win.
 - Check the gap still exists on `origin/main`: reproduce it on the mock first (a failing test is
   the reproduction, see 3).
@@ -56,8 +70,10 @@ or blow up, and never trade parity for them.
 - Prove each new integration test both ways: red on the mock before the fix, green on the mock
   after it, and green against the real server of each profile it covers:
   `probe.py up -p <profiles>` prints ports; then
-  `TEST_BACKEND=real REDIS_COMPAT=<profile> REDIS_STANDALONE_PORT=<port> node --import tsx --no-warnings --test-timeout 60000 --test <file>`
-  (standalone/raw-tcp files; cluster suites run against real 8.0 only, in CI).
+  `TEST_BACKEND=real REDIS_STANDALONE_ONLY=1 REDIS_COMPAT=<profile> REDIS_STANDALONE_PORT=<port> node --import tsx --no-warnings --test-timeout 60000 --test <file>`
+  (standalone files; `needsCluster` tests skip, and cluster suites run against real 8.0 only, in
+  CI). An AUTH suite also needs `REDIS_STANDALONE_AUTH_PORT`: the port of a
+  `probe.py up --args '--requirepass testpass'` container.
 - Containers you start, you remove: a `probe.py run/up` with `--args` or `PROFILE@TAG` starts
   one-off containers of your own (owner: your worktree's name) and prints the
   `probe.py down -p ... --args ... --owner ...` line that removes them; run it once you are done
@@ -78,7 +94,9 @@ All through `heavy.sh` (it serializes heavy runs on this box):
   (the compatibility profile loop is `for p in redis-6.2 ... valkey-9.0`);
 - the real-server runs above for your new integration tests.
 Never run the whole `test:integration:*` suites or anything against the shared docker-compose
-stack (`clean:redis`, `test:integration:real*`): CI does that, and the stack is shared.
+stack (`clean:redis`, `test:integration:real*`): CI does that, and the stack is shared. CI's
+`compatibility-real` job runs the compatibility and raw-tcp suites against a real server of every
+profile, so a wrong expectation fails there: find it locally first.
 
 ## 5. Document and open the PR
 
@@ -89,13 +107,14 @@ stack (`clean:redis`, `test:integration:real*`): CI does that, and the stack is 
   docs/TESTING.md / docs/TEST-INTEGRATION.md.
 - Commit message: `fix: <what now matches> (#n, #m)` (or `feat:` / `refactor:` / `test:` /
   `docs:`), a body explaining the behavior per version and how it was verified, then a blank line
-  and the Co-Authored-By trailer your lane instructions name.
-- Push `wf/<slug>`, open ONE ready-for-review PR (`gh pr create -R fatal10110/js-redis-server
-  --base main --head wf/<slug>`). Body sections: Summary (behavior per profile, what changed),
+  and the Co-Authored-By trailer (a lane's instructions name it).
+- Push the branch and open ONE ready-for-review PR into main (`gh api
+  repos/fatal10110/js-redis-server/pulls -f title=... -f head=<branch> -f base=main -F
+  body=@<file>`). Body sections: Summary (behavior per profile, what changed),
   Verification (the probes and real-server runs, with versions; the scoped tests you ran; "full
   suite: CI"), Decisions (where an issue offered options), Follow-ups (filed issues), then one
   `Closes #n` line per fully resolved issue and `Part of #n` for partial ones, and last
   `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. No model names anywhere.
-- Out-of-scope gaps you find: search open issues first (`gh issue list -R fatal10110/js-redis-server
-  --search "<terms>" --state open`), amend a matching one with a comment, else file a new issue with
+- Out-of-scope gaps you find: search open issues first (`gh api -X GET search/issues -f
+  q='repo:fatal10110/js-redis-server is:issue is:open <terms>'`), amend a matching one with a comment, else file a new issue with
   real-server evidence and acceptance criteria, in the style of the existing issues.
