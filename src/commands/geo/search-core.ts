@@ -28,6 +28,7 @@ import {
   metersToUnit,
   unitToMeters,
 } from './helpers'
+import { geoSearchScoreRanges } from './search-cells'
 
 export type GeoCenter = { lon: number; lat: number }
 
@@ -425,7 +426,7 @@ function withinBy(
       point.lat,
       profile,
     )
-    return dist <= by.radiusMeters ? dist : null
+    return dist > by.radiusMeters ? null : dist
   }
 
   const latDist = geoDistanceMeters(
@@ -463,10 +464,12 @@ export function resolveCenterFromMember(
   return decodeGeoScore(entry.score)
 }
 
-// Brute-force scan: decode every member and test it against the search
-// shape. O(n) rather than Redis' neighbor-cell box scan, but the same result
-// set — see issue #326 implementation notes (ponytail: box-scan optimizer
-// only pays off once a test proves brute force is too slow, which it hasn't).
+/**
+ * membersOfAllNeighbors(): the members of each cell the search covers, in
+ * score order, kept when they are within the shape. The cells decide more than
+ * the order: a score outside all of them (a negative one, or the far side of
+ * the antimeridian from longitude 180) is not found, however near it decodes.
+ */
 export function collectMatches(
   zset: RedisSortedSetData | null,
   center: GeoCenter,
@@ -475,36 +478,38 @@ export function collectMatches(
 ): GeoMatch[] {
   if (!zset) return []
   const matches: GeoMatch[] = []
-  for (const entry of getSortedMembers(zset)) {
-    const point = decodeGeoScore(entry.score)
-    const distanceMeters = withinBy(center, point, by, profile)
-    if (distanceMeters === null) continue
-    matches.push({
-      member: entry.member,
-      score: entry.score,
-      distanceMeters,
-      lon: point.lon,
-      lat: point.lat,
-    })
+  const entries = getSortedMembers(zset)
+  for (const { min, max } of geoSearchScoreRanges(center, by)) {
+    for (const entry of entries) {
+      if (entry.score < min || entry.score >= max) continue
+      const point = decodeGeoScore(entry.score)
+      const distanceMeters = withinBy(center, point, by, profile)
+      if (distanceMeters === null) continue
+      matches.push({
+        member: entry.member,
+        score: entry.score,
+        distanceMeters,
+        lon: point.lon,
+        lat: point.lat,
+      })
+    }
   }
   return matches
 }
 
+// Members at the same distance keep the order they were found in, either way.
 function sortByDistance(
   matches: GeoMatch[],
   order: 'ASC' | 'DESC',
 ): GeoMatch[] {
-  const sorted = matches
+  const sign = order === 'DESC' ? -1 : 1
+  return matches
     .slice()
-    .sort((a, b) => a.distanceMeters - b.distanceMeters)
-  return order === 'DESC' ? sorted.reverse() : sorted
+    .sort((a, b) => sign * (a.distanceMeters - b.distanceMeters))
 }
 
-// Ordering matches real Redis' observed behavior: plain COUNT (no ASC/DESC)
-// defaults to nearest-first; COUNT ANY skips the distance sort entirely and
-// takes the first N in zset score order (only sorting that subset if
-// ASC/DESC was also given) — real Redis' ANY doesn't guarantee "closest N"
-// either, so this is not a fixed neighbor-cell traversal order to match.
+// Plain COUNT (no ASC/DESC) defaults to nearest-first; COUNT ANY takes the
+// first N found, cell by cell, and only sorts those if ASC/DESC was given.
 export function orderAndLimit(
   matches: GeoMatch[],
   options: GeoOrderCount,
@@ -543,7 +548,10 @@ export function buildSearchReply(
           ),
         )
       }
-      if (flags.withHash) parts.push(RedisValue.integer(m.score))
+      if (flags.withHash) {
+        // `addReplyLongLong(c, gp->score)`: the cast drops a fraction.
+        parts.push(RedisValue.integer(Math.trunc(m.score)))
+      }
       if (flags.withCoord) {
         parts.push(
           RedisValue.array([

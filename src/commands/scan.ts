@@ -148,6 +148,24 @@ export const sscanCommand = defineCommand({
   },
 })
 
+/**
+ * A listpack score as ZSCAN prints it. From 7.0 a score `double2ll()` accepts,
+ * an integer within ±2^62, is a listpack integer and prints all its digits,
+ * where 7.0's `%.17g` replies turn to `1e+17`.
+ */
+function listpackScoreBuffer(
+  score: number,
+  profile: CompatibilityProfile,
+): Buffer {
+  const storedAsInteger =
+    profile.has('zset.listpack-integer-scores') &&
+    Number.isInteger(score) &&
+    Math.abs(score) <= 2 ** 62
+  return storedAsInteger
+    ? Buffer.from(BigInt(score).toString())
+    : scoreBuffer(score, profile)
+}
+
 export const zscanCommand = defineCommand({
   name: 'zscan',
   schema: createKeyedScanSchema(),
@@ -165,15 +183,15 @@ export const zscanCommand = defineCommand({
       'zscan',
       ctx.server.profile,
     )
-    // A listpack is walked in (score, member) order and spells a score like
-    // any score reply; a skiplist's scanCallback() spells it with
+    // A listpack is walked in (score, member) order and spells a score as it
+    // is stored; a skiplist's scanCallback() spells it with
     // ld2string(…, LD_STR_AUTO), `%.17Lg`, on every version (#512).
     const skiplist = zsetEncoding(zset) === 'skiplist'
     const items: ScanItem[] = []
     for (const entry of zsetScanOrder(zset)) {
       const score = skiplist
         ? Buffer.from(formatLongDoubleAuto(entry.score))
-        : scoreBuffer(entry.score, ctx.server.profile)
+        : listpackScoreBuffer(entry.score, ctx.server.profile)
       items.push({
         matchValue: entry.member,
         values: options.noScores
