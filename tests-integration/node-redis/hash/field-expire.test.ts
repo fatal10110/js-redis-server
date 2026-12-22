@@ -84,23 +84,20 @@ describe(`Hash Commands Integration (node-redis, ${testRunner.getBackendName()})
   test('hExpireTime and hpExpireTime read the expiration back', async () => {
     const key = `{hexpiretime:${randomKey()}}:hash`
     const fields = ['timed', 'plain', 'missing']
-    let directClient: RedisClientType | undefined
 
     try {
-      directClient = await connectToNodeRedisSlotOwner(redisClient, key)
-      await directClient.hSet(key, { timed: '1', plain: '2' })
-      await directClient.hExpireAt(key, 'timed', 9999999999)
+      await redisClient.hSet(key, { timed: '1', plain: '2' })
+      await redisClient.hExpireAt(key, 'timed', 9999999999)
       assert.deepStrictEqual(
-        await directClient.hExpireTime(key, fields),
+        await redisClient.hExpireTime(key, fields),
         [9999999999, -1, -2],
       )
       assert.deepStrictEqual(
-        await directClient.hpExpireTime(key, fields),
+        await redisClient.hpExpireTime(key, fields),
         [9999999999000, -1, -2],
       )
     } finally {
-      await directClient?.del(key)
-      directClient?.destroy()
+      await redisClient.del(key)
     }
   })
 
