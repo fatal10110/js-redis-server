@@ -1,7 +1,10 @@
 import { equalsAscii } from './ascii-case'
 import type { CommandPlan } from './command-definition'
 import type { CompatibilityProfile } from './compatibility'
+import { isHyperLogLogValue } from './hyperloglog-value'
 import type { RedisExecutionContext } from './redis-context'
+import type { RedisDatabase } from '../state/database'
+import type { RedisDataValue } from '../state/data-types'
 
 /**
  * Publish `keymiss` for each key {@link readLookupKeys} names that does not
@@ -18,8 +21,14 @@ export function announceKeyMisses(
     return
   }
   const db = ctx.db
+  const refuses = REFUSES[plan.definition.name]
   for (const key of readLookupKeys(plan, ctx.server.profile)) {
-    if (db.getType(key) !== null) {
+    const type = db.getType(key)
+    if (type !== null) {
+      // The command fails here: it never looks the later keys up.
+      if (refuses?.(type, key, db, plan)) {
+        return
+      }
       continue
     }
     db.announceKeyMiss(key)
@@ -137,6 +146,57 @@ const WRITE_READ_KEYS: Readonly<Record<string, ReadKeys>> = {
   xack: first,
   xclaim: first,
   xautoclaim: first,
+}
+
+type Refuses = (
+  type: RedisDataValue['type'],
+  key: Buffer,
+  db: RedisDatabase,
+  plan: CommandPlan,
+) => boolean
+
+const notSet: Refuses = type => type !== 'set'
+const notZsetOrSet: Refuses = type => type !== 'zset' && type !== 'set'
+const notString: Refuses = type => type !== 'string'
+const notStream: Refuses = type => type !== 'stream'
+const notHyperLogLog: Refuses = (type, key, db) => {
+  const value = type === 'string' ? db.getString(key) : null
+  return value === null || !isHyperLogLogValue(value)
+}
+
+/**
+ * Whether a command that reads several keys fails on this one. Real Redis
+ * checks each key right after looking it up, so the misses before a refused key
+ * are announced and those after it are not (#705). LCS is not here: it looks
+ * both keys up before it checks either. Verified against redis-server 6.2.14,
+ * 7.0.15, 7.2.4, 7.4.4, 8.0.0 and Valkey 8.0.0 / 9.0.0.
+ */
+const REFUSES: Readonly<Record<string, Refuses>> = {
+  sinter: notSet,
+  sunion: notSet,
+  sdiff: notSet,
+  sintercard: notSet,
+  sinterstore: notSet,
+  sunionstore: notSet,
+  sdiffstore: notSet,
+  zunion: notZsetOrSet,
+  zinter: notZsetOrSet,
+  zdiff: notZsetOrSet,
+  zintercard: notZsetOrSet,
+  zunionstore: notZsetOrSet,
+  zinterstore: notZsetOrSet,
+  zdiffstore: notZsetOrSet,
+  bitop: notString,
+  pfcount: notHyperLogLog,
+  pfmerge: notHyperLogLog,
+  xread: notStream,
+  // NOGROUP for a stream without the group.
+  xreadgroup: (type, key, db, plan) => {
+    const { group } = (plan.args as { args: { group: Buffer } }).args
+    return (
+      type !== 'stream' || !db.getStream(key)?.groups.has(group.toString('hex'))
+    )
+  },
 }
 
 /**

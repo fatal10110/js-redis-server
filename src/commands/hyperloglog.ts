@@ -1,6 +1,11 @@
 import { createHash } from 'node:crypto'
 import { defineCommand } from '../core/command-definition'
 import { t } from '../core/command-schema'
+import {
+  HLL_BITS,
+  HLL_REGISTERS,
+  isHyperLogLogValue,
+} from '../core/hyperloglog-value'
 import { errors } from '../core/redis-error'
 import { ensureStringOrMissing, integer, simpleString } from './helpers'
 import type { RedisDatabase } from '../state'
@@ -9,8 +14,6 @@ import type { RedisDatabase } from '../state'
 // each. Not byte-compatible with real Redis's sparse/dense HLL encoding —
 // PFCOUNT is approximate cardinality in both implementations, so exact wire
 // format parity isn't required (no DUMP/RESTORE support for this type yet).
-const HLL_BITS = 14
-const HLL_REGISTERS = 1 << HLL_BITS
 const HLL_INDEX_SHIFT = BigInt(64 - HLL_BITS)
 const HLL_REST_BITS = 64 - HLL_BITS
 // Set in the first register while the cardinality PFCOUNT last computed still
@@ -85,7 +88,7 @@ function getHllOrThrow(db: RedisDatabase, key: Buffer): Hll | null {
   if (!existing) {
     return null
   }
-  if (existing.length !== HLL_REGISTERS) {
+  if (!isHyperLogLogValue(existing)) {
     throw errors.invalidHll()
   }
   const countStored = (existing[0]! & HLL_COUNT_STORED) !== 0

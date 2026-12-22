@@ -807,7 +807,8 @@ Redis 7.0+, so the `redis-6.2` profile rejects it.
       (`incr`/`decr`/`decrby` → `incrby`), `append`, `setrange`, `lpush`/`rpush`
       (`lpushx`/`rpushx` too), `lpop`, `lset`, `linsert`, `hset`
       (`hmset`/`hsetnx` → `hset`), `hdel`, `sadd`, `srem`, `spop`, `zadd`,
-      `zincr` (from `ZINCRBY`), `zrem`, `xadd`, etc.
+      `zincr` (from `ZINCRBY` and `ZADD ... INCR`), `zrem`, `xadd`, `set` from
+      `BITOP`, `setbit` from `BITFIELD`, `pfadd` from `PFMERGE`, etc.
 - [x] `RENAME`/`RENAMENX` emit `rename_from` + `rename_to`; `MOVE` emits
       `move_from` on the source database, then `move_to` on the target; `COPY`
       (including `COPY ... DB`) emits `copy_to` on the destination's database.
@@ -835,7 +836,9 @@ Redis 7.0+, so the `redis-6.2` profile rejects it.
       sources of the `*STORE` commands, `SORT ... STORE`, `COPY` and a
       single-key `PFCOUNT` from 7.0. Write lookups (`DEL`, `EXPIRE`, `LPOP`,
       `LMOVE`, `HSET`, ...) publish nothing. Published as the command runs,
-      before its own events (a queued command at `EXEC`).
+      before its own events (a queued command at `EXEC`). A multi-key command
+      that fails on one key (`WRONGTYPE`, `NOGROUP`) announces only the misses
+      before it; `LCS` looks both keys up first, so it announces every miss.
 - [x] `new` (class `n`, 7.0+): a key added to the database, before the
       command's own event; an overwrite is not new. `RENAME` / `COPY` /
       `MOVE` destinations are new, even over an existing key for `RENAME`
