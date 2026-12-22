@@ -25,7 +25,7 @@ export type RedisHashData = {
 export type RedisHashField = {
   field: Buffer
   value: Buffer
-  expiresAt?: number
+  expiresAt?: Int64
 }
 
 export type RedisListData = {

@@ -116,21 +116,15 @@ describe(`DUMP / RESTORE payloads (${testRunner.getBackendName()}, ${profile})`,
         }
         pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
         if (!hashFieldTtl) return [type, pairs]
-        // HPEXPIRETIME is not in the mock yet (#651): compare the remaining
-        // times, with a margin for the time between the two reads.
         const fields = pairs.map(pair => pair[0])
-        const ttls = (await call(
-          'HPTTL',
+        const times = await call(
+          'HPEXPIRETIME',
           key,
           'FIELDS',
           String(fields.length),
           ...fields,
-        )) as number[]
-        return [
-          type,
-          pairs,
-          ttls.map(ms => (ms < 0 ? ms : Math.round(ms / 1e6))),
-        ]
+        )
+        return [type, pairs, times]
       }
       case 'stream':
         return [

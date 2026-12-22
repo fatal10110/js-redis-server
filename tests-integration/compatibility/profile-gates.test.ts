@@ -64,6 +64,8 @@ const hashFieldExpirationCommands = [
   'HPERSIST',
   'HTTL',
   'HPTTL',
+  'HEXPIRETIME',
+  'HPEXPIRETIME',
 ]
 
 describe(

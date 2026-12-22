@@ -788,6 +788,13 @@ export const REDIS_80: Readonly<Record<string, CommandTableEntry>> = {
       { flags: ['RW', 'update'], beginSearchIndex: 1, lastKey: 0, keyStep: 1 },
     ],
   },
+  hexpiretime: {
+    flags: ['readonly', 'fast'],
+    categories: ['@read', '@hash', '@fast'],
+    keySpecs: [
+      { flags: ['RO', 'access'], beginSearchIndex: 1, lastKey: 0, keyStep: 1 },
+    ],
+  },
   hget: {
     flags: ['readonly', 'fast'],
     categories: ['@read', '@hash', '@fast'],
@@ -898,6 +905,13 @@ export const REDIS_80: Readonly<Record<string, CommandTableEntry>> = {
     categories: ['@write', '@hash', '@fast'],
     keySpecs: [
       { flags: ['RW', 'update'], beginSearchIndex: 1, lastKey: 0, keyStep: 1 },
+    ],
+  },
+  hpexpiretime: {
+    flags: ['readonly', 'fast'],
+    categories: ['@read', '@hash', '@fast'],
+    keySpecs: [
+      { flags: ['RO', 'access'], beginSearchIndex: 1, lastKey: 0, keyStep: 1 },
     ],
   },
   hpttl: {
@@ -2292,9 +2306,11 @@ export const REDIS_74: CommandTableDelta = {
 export const REDIS_72: CommandTableDelta = {
   hexpire: null,
   hexpireat: null,
+  hexpiretime: null,
   hpersist: null,
   hpexpire: null,
   hpexpireat: null,
+  hpexpiretime: null,
   hpttl: null,
   httl: null,
   sinterstore: {
@@ -2609,6 +2625,13 @@ export const VALKEY_90: CommandTableDelta = {
       { flags: ['RW', 'update'], beginSearchIndex: 1, lastKey: 0, keyStep: 1 },
     ],
   },
+  hexpiretime: {
+    flags: ['readonly', 'fast'],
+    categories: ['@read', '@hash', '@fast'],
+    keySpecs: [
+      { flags: ['RO', 'access'], beginSearchIndex: 1, lastKey: 0, keyStep: 1 },
+    ],
+  },
   hgetex: {
     flags: ['write', 'fast'],
     categories: ['@write', '@hash', '@fast'],
@@ -2640,6 +2663,13 @@ export const VALKEY_90: CommandTableDelta = {
     categories: ['@write', '@hash', '@fast'],
     keySpecs: [
       { flags: ['RW', 'update'], beginSearchIndex: 1, lastKey: 0, keyStep: 1 },
+    ],
+  },
+  hpexpiretime: {
+    flags: ['readonly', 'fast'],
+    categories: ['@read', '@hash', '@fast'],
+    keySpecs: [
+      { flags: ['RO', 'access'], beginSearchIndex: 1, lastKey: 0, keyStep: 1 },
     ],
   },
   hpttl: {

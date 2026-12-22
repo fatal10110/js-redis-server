@@ -427,6 +427,8 @@ with `GT` or `LT`.
 - [x] `HPERSIST key FIELDS numfields field [field ...]` - Remove hash-field TTLs
 - [x] `HTTL key FIELDS numfields field [field ...]` - Get hash-field TTLs in seconds
 - [x] `HPTTL key FIELDS numfields field [field ...]` - Get hash-field TTLs in milliseconds
+- [x] `HEXPIRETIME key FIELDS numfields field [field ...]` - Get hash-field expiration timestamps in seconds
+- [x] `HPEXPIRETIME key FIELDS numfields field [field ...]` - Get hash-field expiration timestamps in milliseconds
 - [x] `HEXISTS key field` - Determine if a hash field exists
 - [x] `HKEYS key` - Get all fields in a hash
 - [x] `HVALS key` - Get all values in a hash

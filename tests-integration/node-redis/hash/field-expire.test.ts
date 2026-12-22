@@ -81,6 +81,26 @@ describe(`Hash Commands Integration (node-redis, ${testRunner.getBackendName()})
     }
   })
 
+  test('hExpireTime and hpExpireTime read the expiration back', async () => {
+    const key = `{hexpiretime:${randomKey()}}:hash`
+    const fields = ['timed', 'plain', 'missing']
+
+    try {
+      await redisClient.hSet(key, { timed: '1', plain: '2' })
+      await redisClient.hExpireAt(key, 'timed', 9999999999)
+      assert.deepStrictEqual(
+        await redisClient.hExpireTime(key, fields),
+        [9999999999, -1, -2],
+      )
+      assert.deepStrictEqual(
+        await redisClient.hpExpireTime(key, fields),
+        [9999999999000, -1, -2],
+      )
+    } finally {
+      await redisClient.del(key)
+    }
+  })
+
   test('HSCAN omits expired hash fields', async () => {
     const key = `{hexpire-hscan:${randomKey()}}:hash`
     let directClient: RedisClientType | undefined

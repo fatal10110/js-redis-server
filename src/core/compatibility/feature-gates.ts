@@ -928,6 +928,22 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // 8.0 (redis@8.0.0 server.c:6036) and in no Valkey. Same probes (#714).
   'info.latencystats': { redis: '7.0.0', valkey: '7.2.0' },
   'info.redis8-sections': { redis: '8.0.0' },
+  // Valkey 9.0 has its own hash field TTL commands. A field takes any int64 of
+  // milliseconds, and a time below 0 is `invalid expire time in '...' command`
+  // (valkey@9.0.0 expire.c:717); Redis stops at 2^46 - 1 ms (redis@8.0.0
+  // t_hash.c:29, 2221-2233). Probed on redis-server 7.4.4, 8.0.0 and
+  // valkey-server 9.0.0 (#665).
+  'hash.field-expire-int64': { valkey: '9.0.0' },
+  // HTTL and HEXPIRETIME round to the nearest second, where Redis rounds up,
+  // and they and their millisecond forms read numfields before they look the
+  // key up, whatever stands for FIELDS (valkey@9.0.0 t_hash.c:1826, redis@8.0.0
+  // t_hash.c:3554). Same probes (#651).
+  'hash.field-ttl-nearest-second': { valkey: '9.0.0' },
+  'hash.field-ttl-count-first': { valkey: '9.0.0' },
+  // HSETEX reads its options with the parser of SET (valkey@9.0.0
+  // t_hash.c:1194, server.c:7454): a bad or conflicting one is a syntax error,
+  // and one given twice is taken. Same probes (#651).
+  'hsetex.extended-args': { valkey: '9.0.0' },
   // A client that has not authenticated gets NOAUTH before the lookup errors
   // (unknown command or subcommand, arity) from valkey@9.0.0 server.c:4218;
   // redis@7.0.15 server.c:3709-3760 and valkey 8.0 look the command up first.

@@ -632,6 +632,10 @@ export const errors = Object.freeze({
     new RedisCommandError(
       'The `numfields` parameter must match the number of arguments',
     ),
+  numFieldsInvalid: () =>
+    new RedisCommandError(
+      'numfields should be greater than 0 and match the provided number of fields',
+    ),
   hashFieldExpireOptionConflict: () =>
     new RedisCommandError(
       'Only one of EX, PX, EXAT, PXAT or KEEPTTL arguments can be specified',
