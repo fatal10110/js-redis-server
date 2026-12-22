@@ -42,6 +42,8 @@ import {
   VALKEY_REDIS_COMPAT_VERSION,
   type CompatibilityProfile,
 } from '../core/compatibility/profile'
+import type { FeatureId } from '../core/compatibility'
+import { configuredMaxMemory } from './config'
 import { dbIndexSchema } from './db-index'
 
 const MASTER_REPLID = '0000000000000000000000000000000000000000'
@@ -95,160 +97,227 @@ function verbatimText(text: string): RedisResult {
   return RedisResult.create(RedisValue.verbatim('txt', Buffer.from(text)))
 }
 
-function expectArgCount(
-  commandName: string,
-  args: readonly Buffer[],
-  count: number,
-) {
-  if (args.length !== count) {
-    throw new WrongNumberOfArgumentsError(commandName)
-  }
+/** One INFO section, in {@link infoSections}' order. */
+type InfoSection = {
+  /** The names INFO takes for it. */
+  names: readonly string[]
+  /** Left out of the default selection: only `all`, `everything` or its name. */
+  onRequest?: boolean
+  /** The release that added it; an older profile does not know the name. */
+  since?: FeatureId
+  build: () => string[]
 }
 
-function buildInfo(
-  ctx: RedisExecutionContext,
-  sections: readonly string[] = [],
-): string {
-  const requestedSections =
-    sections.length === 0
-      ? ['default']
-      : sections.map(section => asciiLowerCase(section))
-  const clustered = ctx.server.clusterEnabled
-  const defaultSections = [
-    'server',
-    'clients',
-    'memory',
-    'persistence',
-    'stats',
-    'replication',
-    'cpu',
-    'cluster',
-    'keyspace',
-  ]
-  const sectionBuilders: Record<string, () => string[]> = {
-    server: () => [
-      '# Server',
-      ...serverIdentityLines(ctx),
-      'redis_git_sha1:00000000',
-      'redis_git_dirty:0',
-      `redis_mode:${redisMode(ctx)}`,
-      'os:mocked redis',
-      'arch_bits:64',
-      'multiplexing_api:mock',
-      'process_id:1',
-      'tcp_port:6379',
-      'uptime_in_seconds:0',
-      'uptime_in_days:0',
-    ],
-    clients: () => [
-      '# Clients',
-      'connected_clients:1',
-      'client_recent_max_input_buffer:0',
-      'client_recent_max_output_buffer:0',
-      `blocked_clients:${
-        ctx.server.getConnectedClients().filter(isClientBlocked).length
-      }`,
-    ],
-    memory: () => [
-      '# Memory',
-      'used_memory:0',
-      'used_memory_human:0B',
-      'used_memory_rss:0',
-      'used_memory_peak:0',
-    ],
-    persistence: () => [
-      '# Persistence',
-      'loading:0',
-      'async_loading:0',
-      'rdb_bgsave_in_progress:0',
-      'aof_enabled:0',
-    ],
-    stats: () => [
-      '# Stats',
-      'total_connections_received:1',
-      'total_commands_processed:0',
-      'instantaneous_ops_per_sec:0',
-      'rejected_connections:0',
-      'expired_keys:0',
-      'evicted_keys:0',
-      'keyspace_hits:0',
-      'keyspace_misses:0',
-    ],
-    replication: () => [
-      '# Replication',
-      'role:master',
-      'connected_slaves:0',
-      'master_failover_state:no-failover',
-      `master_replid:${MASTER_REPLID}`,
-      'master_repl_offset:0',
-      'second_repl_offset:-1',
-      'repl_backlog_active:0',
-    ],
-    cpu: () => [
-      '# CPU',
-      'used_cpu_sys:0.00',
-      'used_cpu_user:0.00',
-      'used_cpu_sys_children:0.00',
-      'used_cpu_user_children:0.00',
-    ],
-    // Only `cluster_enabled`, on a cluster node too: the cluster state is
-    // CLUSTER INFO's.
-    cluster: () => ['# Cluster', `cluster_enabled:${clustered ? 1 : 0}`],
-    commandstats: () => ['# Commandstats'],
-    latencystats: () => ['# Latencystats'],
-    errorstats: () => ['# Errorstats'],
-    modules: () => ['# Modules'],
-    sentinel: () => ['# Sentinel'],
-    keyspace: () => {
-      const lines = ['# Keyspace']
-      const profile = ctx.server.profile
-      for (const [index, database] of ctx.server.databases.entries()) {
-        const stats = database.keyspaceStats()
-        if (stats.keys === 0) {
-          continue
-        }
-
-        let line = `db${index}:keys=${stats.keys},expires=${stats.expires},avg_ttl=${stats.avgTtlMs}`
-        if (profile.has('info.keyspace.subexpiry')) {
-          line += `,subexpiry=${stats.hashesWithFieldTtl}`
-        } else if (profile.has('info.keyspace.volatile-items')) {
-          line += `,keys_with_volatile_items=${stats.hashesWithFieldTtl}`
-        }
-        lines.push(line)
-      }
-      return lines
+/**
+ * Every section, in the order `genRedisInfoString` prints them whatever order
+ * they are asked in. The header-only ones have nothing measured behind them.
+ */
+function infoSections(ctx: RedisExecutionContext): InfoSection[] {
+  const { server } = ctx
+  const { profile } = server
+  return [
+    {
+      names: ['server'],
+      build: () => [
+        '# Server',
+        ...serverIdentityLines(ctx),
+        'redis_git_sha1:00000000',
+        'redis_git_dirty:0',
+        `redis_mode:${redisMode(ctx)}`,
+        'os:mocked redis',
+        'arch_bits:64',
+        'multiplexing_api:mock',
+        `process_id:${process.pid}`,
+        `tcp_port:${server.port}`,
+        'uptime_in_seconds:0',
+        'uptime_in_days:0',
+      ],
     },
-  }
+    {
+      names: ['clients'],
+      build: () => {
+        const clients = server.getConnectedClients()
+        return [
+          '# Clients',
+          `connected_clients:${clients.length}`,
+          `maxclients:${server.maxClients}`,
+          'client_recent_max_input_buffer:0',
+          'client_recent_max_output_buffer:0',
+          `blocked_clients:${clients.filter(isClientBlocked).length}`,
+        ]
+      },
+    },
+    {
+      names: ['memory'],
+      build: () => {
+        const { maxMemory, policy } = configuredMaxMemory(server)
+        return [
+          '# Memory',
+          'used_memory:0',
+          'used_memory_human:0B',
+          'used_memory_rss:0',
+          'used_memory_peak:0',
+          `maxmemory:${maxMemory}`,
+          `maxmemory_human:${bytesToHuman(maxMemory)}`,
+          `maxmemory_policy:${policy}`,
+        ]
+      },
+    },
+    {
+      names: ['persistence'],
+      build: () => [
+        '# Persistence',
+        'loading:0',
+        'async_loading:0',
+        'rdb_bgsave_in_progress:0',
+        'aof_enabled:0',
+      ],
+    },
+    {
+      names: ['threads'],
+      since: 'info.redis8-sections',
+      build: () => [
+        '# Threads',
+        `io_thread_0:clients=${server.getConnectedClients().length},reads=0,writes=0`,
+      ],
+    },
+    {
+      names: ['stats'],
+      build: () => [
+        '# Stats',
+        'total_connections_received:1',
+        'total_commands_processed:0',
+        'instantaneous_ops_per_sec:0',
+        `rejected_connections:${server.rejectedConnections}`,
+        'expired_keys:0',
+        'evicted_keys:0',
+        'keyspace_hits:0',
+        'keyspace_misses:0',
+      ],
+    },
+    {
+      names: ['replication'],
+      build: () => [
+        '# Replication',
+        'role:master',
+        'connected_slaves:0',
+        'master_failover_state:no-failover',
+        `master_replid:${MASTER_REPLID}`,
+        'master_repl_offset:0',
+        'second_repl_offset:-1',
+        'repl_backlog_active:0',
+      ],
+    },
+    {
+      names: ['cpu'],
+      build: () => [
+        '# CPU',
+        'used_cpu_sys:0.00',
+        'used_cpu_user:0.00',
+        'used_cpu_sys_children:0.00',
+        'used_cpu_user_children:0.00',
+      ],
+    },
+    {
+      // 7.0's section table lists it as `module_list`, next to `modules`.
+      names: profile.has('info.multi-section')
+        ? ['modules', 'module_list']
+        : ['modules'],
+      build: () => ['# Modules'],
+    },
+    {
+      names: ['commandstats'],
+      onRequest: true,
+      build: () => ['# Commandstats'],
+    },
+    { names: ['errorstats'], build: () => ['# Errorstats'] },
+    {
+      names: ['latencystats'],
+      onRequest: true,
+      since: 'info.latencystats',
+      build: () => ['# Latencystats'],
+    },
+    {
+      // Only `cluster_enabled`, on a cluster node too: the cluster state is
+      // CLUSTER INFO's.
+      names: ['cluster'],
+      build: () => [
+        '# Cluster',
+        `cluster_enabled:${server.clusterEnabled ? 1 : 0}`,
+      ],
+    },
+    { names: ['keyspace'], build: () => infoKeyspaceLines(ctx) },
+    {
+      names: ['keysizes'],
+      since: 'info.redis8-sections',
+      build: () => ['# Keysizes'],
+    },
+  ]
+}
 
-  const selectedSections: string[] = []
-  for (const requestedSection of requestedSections) {
-    if (requestedSection === 'default' || requestedSection === 'all') {
-      selectedSections.push(...defaultSections)
+function infoKeyspaceLines(ctx: RedisExecutionContext): string[] {
+  const lines = ['# Keyspace']
+  const profile = ctx.server.profile
+  for (const [index, database] of ctx.server.databases.entries()) {
+    const stats = database.keyspaceStats()
+    if (stats.keys === 0) {
       continue
     }
 
-    if (requestedSection in sectionBuilders) {
-      selectedSections.push(requestedSection)
+    let line = `db${index}:keys=${stats.keys},expires=${stats.expires},avg_ttl=${stats.avgTtlMs}`
+    if (profile.has('info.keyspace.subexpiry')) {
+      line += `,subexpiry=${stats.hashesWithFieldTtl}`
+    } else if (profile.has('info.keyspace.volatile-items')) {
+      line += `,keys_with_volatile_items=${stats.hashesWithFieldTtl}`
     }
+    lines.push(line)
   }
+  return lines
+}
 
-  const lines: string[] = []
-  for (const selectedSection of selectedSections) {
-    if (lines.length > 0) {
-      lines.push('')
+/** `bytesToHuman` (redis@7.0.15:src/server.c). */
+function bytesToHuman(bytes: bigint): string {
+  const units = ['K', 'M', 'G', 'T', 'P']
+  let scale = 1024n
+  if (bytes < scale) {
+    return `${bytes}B`
+  }
+  for (const unit of units) {
+    if (bytes < scale * 1024n) {
+      return `${(Number(bytes) / Number(scale)).toFixed(2)}${unit}`
     }
-
-    lines.push(...sectionBuilders[selectedSection]())
+    scale *= 1024n
   }
+  return `${bytes}B`
+}
 
-  // Real Redis replies with an empty bulk string for an unrecognized section
-  // name rather than an error (clients like ioredis probe with arbitrary
-  // section names during connection setup).
-  if (lines.length === 0) {
-    return ''
-  }
+/**
+ * The INFO text. `all` and `everything` select every section (they differ only
+ * by the sections modules add). A name asked for twice is printed once, and an
+ * unknown one adds nothing: alone it answers an empty string, not an error
+ * (clients like ioredis probe with arbitrary names during connection setup).
+ */
+function buildInfo(
+  ctx: RedisExecutionContext,
+  requested: readonly string[],
+): string {
+  const names = new Set(requested.map(name => asciiLowerCase(name)))
+  const all = names.has('all') || names.has('everything')
+  const defaults = names.size === 0 || names.has('default')
 
-  return `${lines.join('\r\n')}\r\n`
+  return infoSections(ctx)
+    .filter(
+      section =>
+        section.since === undefined || ctx.server.profile.has(section.since),
+    )
+    .filter(
+      section =>
+        all ||
+        (defaults && !section.onRequest) ||
+        section.names.some(name => names.has(name)),
+    )
+    .map(section => `${section.build().join('\r\n')}\r\n`)
+    .join('\r\n')
 }
 
 /**
@@ -464,9 +533,12 @@ function clientTrackingInfo(
   )
 }
 
-/** The CLIENT KILL filter; an unset field matches every client. */
-type ClientKillFilter = {
-  /** `undefined` matches any id; an empty set (Valkey 9.0 `ID` with no ids) none. */
+/**
+ * The CLIENT KILL filter, and CLIENT LIST's from Valkey 8.1; an unset field
+ * matches every client.
+ */
+type ClientFilter = {
+  /** `undefined` matches any id; an empty set (Valkey 8.1 `ID` with no ids) none. */
   ids?: Set<bigint>
   addr?: string
   laddr?: string
@@ -506,6 +578,19 @@ function clientTypeByName(
     default:
       return undefined
   }
+}
+
+/** The value of a TYPE filter. */
+function parseClientType(
+  value: Buffer,
+  profile: CompatibilityProfile,
+): ClientType {
+  const name = value.toString()
+  const type = clientTypeByName(name, profile)
+  if (type === undefined) {
+    throw new RedisCommandError(`Unknown client type '${name}'`)
+  }
+  return type
 }
 
 function clientPeerAddress(session: RedisClientSession): string {
@@ -589,16 +674,18 @@ function tryParseInt64(token: Buffer): bigint | undefined {
 /**
  * The filter form of CLIENT KILL (`clientKillCommand` in networking.c), the
  * options parsed left to right and the first bad one answered. An option
- * without a value is a syntax error, except Valkey 9.0's `ID`, which takes
+ * without a value is a syntax error, except Valkey 8.1's `ID`, which takes
  * every integer after it (and none) and leaves the first non-integer to be
- * read as the next option. NOT-* and Valkey 9.0's other new filters are not
- * modelled and stay syntax errors.
+ * read as the next option. From that release CLIENT LIST takes the same
+ * filters, with SKIPME off by default ({@link selectListedClients}). NOT-* and
+ * Valkey 9.0's other new filters are not modelled and stay syntax errors.
  */
-function parseClientKillFilter(
+function parseClientFilter(
   args: readonly Buffer[],
   profile: CompatibilityProfile,
-): ClientKillFilter {
-  const filter: ClientKillFilter = { skipMe: true }
+  { skipMe }: { skipMe: boolean },
+): ClientFilter {
+  const filter: ClientFilter = { skipMe }
 
   for (let i = 0; i < args.length; i += 2) {
     const option = asciiLowerCase(args[i].toString())
@@ -653,12 +740,7 @@ function parseClientKillFilter(
     }
 
     if (option === 'type') {
-      const name = value.toString()
-      const type = clientTypeByName(name, profile)
-      if (type === undefined) {
-        throw new RedisCommandError(`Unknown client type '${name}'`)
-      }
-      filter.type = type
+      filter.type = parseClientType(value, profile)
       continue
     }
 
@@ -700,10 +782,10 @@ function parseClientKillFilter(
   return filter
 }
 
-function matchesClientKillFilter(
+function matchesClientFilter(
   session: RedisClientSession,
   currentSession: RedisClientSession,
-  filter: ClientKillFilter,
+  filter: ClientFilter,
 ): boolean {
   if (filter.addr !== undefined && clientPeerAddress(session) !== filter.addr) {
     return false
@@ -733,6 +815,55 @@ function matchesClientKillFilter(
     return false
   }
   return true
+}
+
+/**
+ * The clients CLIENT LIST prints. Up to Valkey 8.0 it takes TYPE with one
+ * value or ID with a list, never both (redis@7.0.15:src/networking.c:2998-3033):
+ * the ids are answered in argument order, a repeated one repeatedly. Valkey 8.1
+ * parses the CLIENT KILL filters instead. One argument is a syntax error in
+ * both.
+ */
+function selectListedClients(
+  args: readonly Buffer[],
+  ctx: RedisExecutionContext,
+): readonly RedisClientSession[] {
+  const { profile } = ctx.server
+  const clients = ctx.server.getConnectedClients()
+  if (args.length === 0) {
+    return clients
+  }
+  if (args.length === 1) {
+    throw errors.syntax()
+  }
+
+  if (profile.has('client.list.kill-filters')) {
+    const filter = parseClientFilter(args, profile, { skipMe: false })
+    return clients.filter(session =>
+      matchesClientFilter(session, ctx.session, filter),
+    )
+  }
+
+  const option = asciiLowerCase(args[0].toString())
+  if (option === 'type' && args.length === 2) {
+    const type = parseClientType(args[1], profile)
+    return clients.filter(session => clientType(session) === type)
+  }
+  if (option === 'id') {
+    const listed: RedisClientSession[] = []
+    for (const token of args.slice(1)) {
+      const id = tryParseInt64(token)
+      if (id === undefined) {
+        throw new RedisCommandError('Invalid client ID')
+      }
+      const client = findClientById(clients, Number(id))
+      if (client !== undefined) {
+        listed.push(client)
+      }
+    }
+    return listed
+  }
+  throw errors.syntax()
 }
 
 /** `hello.noauth-proto-wording`: 6.2 and 7.0 leave `<proto>` out. */
@@ -1149,14 +1280,12 @@ export const clientCommand = defineCommand({
       // One argument is always the legacy `CLIENT KILL <ip:port>`, which may
       // kill the caller and answers +OK or `No such client`.
       const legacy = killArgs.length === 1
-      const filter: ClientKillFilter = legacy
+      const filter: ClientFilter = legacy
         ? { addr: killArgs[0].toString(), skipMe: false }
-        : parseClientKillFilter(killArgs, ctx.server.profile)
+        : parseClientFilter(killArgs, ctx.server.profile, { skipMe: true })
       const victims = ctx.server
         .getConnectedClients()
-        .filter(session =>
-          matchesClientKillFilter(session, ctx.session, filter),
-        )
+        .filter(session => matchesClientFilter(session, ctx.session, filter))
 
       if (legacy && victims.length === 0) {
         throw new RedisCommandError('No such client')
@@ -1212,16 +1341,13 @@ export const clientCommand = defineCommand({
     }
 
     if (subcommand === 'list') {
-      expectArgCount('client|list', args.args, 0)
-      const lines = ctx.server
-        .getConnectedClients()
-        .map(session =>
-          formatClientLine(
-            session,
-            ctx.server.profile,
-            ctx.server.clientTracking,
-          ),
-        )
+      const lines = selectListedClients(args.args, ctx).map(session =>
+        formatClientLine(
+          session,
+          ctx.server.profile,
+          ctx.server.clientTracking,
+        ),
+      )
       return verbatimText(lines.join(''))
     }
 
