@@ -13,6 +13,13 @@ const HLL_BITS = 14
 const HLL_REGISTERS = 1 << HLL_BITS
 const HLL_INDEX_SHIFT = BigInt(64 - HLL_BITS)
 const HLL_REST_BITS = 64 - HLL_BITS
+// Set in the first register while the cardinality PFCOUNT last computed still
+// holds, so a second PFCOUNT writes nothing. Real Redis keeps the same flag in
+// the value's header (`HLL_VALID_CACHE`), so it travels with the value (COPY,
+// RENAME, replication). A register never exceeds 51: the bit is free.
+const HLL_COUNT_STORED = 0x80
+
+type Hll = { registers: Buffer; countStored: boolean }
 
 function hash64(value: Buffer): bigint {
   return createHash('sha1').update(value).digest().readBigUInt64BE(0)
@@ -69,10 +76,11 @@ function mergeInto(dest: Buffer, source: Buffer): void {
   }
 }
 
-// Fetches a key as HLL registers. Returns null for a missing key (treated as
+// Fetches a key as a copy of its HLL registers, HLL_COUNT_STORED taken out:
+// writing the copy back drops the stored count. Returns null for a missing key (treated as
 // an empty/all-zero HLL by callers). Throws WRONGTYPE for a non-string key,
 // or the HLL-specific WRONGTYPE for a string that isn't a valid HLL buffer.
-function getHllOrThrow(db: RedisDatabase, key: Buffer): Buffer | null {
+function getHllOrThrow(db: RedisDatabase, key: Buffer): Hll | null {
   const existing = ensureStringOrMissing(db, key)
   if (!existing) {
     return null
@@ -80,7 +88,9 @@ function getHllOrThrow(db: RedisDatabase, key: Buffer): Buffer | null {
   if (existing.length !== HLL_REGISTERS) {
     throw errors.invalidHll()
   }
-  return existing
+  const countStored = (existing[0]! & HLL_COUNT_STORED) !== 0
+  existing[0]! &= ~HLL_COUNT_STORED
+  return { registers: existing, countStored }
 }
 
 // --- PFADD -------------------------------------------------------------
@@ -93,9 +103,7 @@ export const pfaddCommand = defineCommand({
   execute: (args, ctx) => {
     const existing = getHllOrThrow(ctx.db, args.key)
     const created = existing === null
-    const registers = existing
-      ? Buffer.from(existing)
-      : Buffer.alloc(HLL_REGISTERS)
+    const registers = existing?.registers ?? Buffer.alloc(HLL_REGISTERS)
 
     let altered = created
     for (const element of args.elements) {
@@ -120,15 +128,27 @@ export const pfcountCommand = defineCommand({
   keys: args => args.keys,
   execute: (args, ctx) => {
     if (args.keys.length === 1) {
-      const registers = getHllOrThrow(ctx.db, args.keys[0]!)
-      return integer(registers ? hllCount(registers) : 0)
+      const key = args.keys[0]!
+      const hll = getHllOrThrow(ctx.db, key)
+      if (!hll) {
+        return integer(0)
+      }
+
+      const count = hllCount(hll.registers)
+      if (!hll.countStored) {
+        // Storing the count modifies the key: it dirties a WATCH and
+        // invalidates tracking clients, but publishes no notification.
+        hll.registers[0]! |= HLL_COUNT_STORED
+        ctx.db.setString(key, hll.registers, { keepTtl: true })
+      }
+      return integer(count)
     }
 
     const merged = Buffer.alloc(HLL_REGISTERS)
     for (const key of args.keys) {
-      const registers = getHllOrThrow(ctx.db, key)
-      if (registers) {
-        mergeInto(merged, registers)
+      const source = getHllOrThrow(ctx.db, key)
+      if (source) {
+        mergeInto(merged, source.registers)
       }
     }
     return integer(hllCount(merged))
@@ -147,14 +167,12 @@ export const pfmergeCommand = defineCommand({
   keys: args => [args.destKey, ...args.sourceKeys],
   execute: (args, ctx) => {
     const destExisting = getHllOrThrow(ctx.db, args.destKey)
-    const merged = destExisting
-      ? Buffer.from(destExisting)
-      : Buffer.alloc(HLL_REGISTERS)
+    const merged = destExisting?.registers ?? Buffer.alloc(HLL_REGISTERS)
 
     for (const key of args.sourceKeys) {
-      const registers = getHllOrThrow(ctx.db, key)
-      if (registers) {
-        mergeInto(merged, registers)
+      const source = getHllOrThrow(ctx.db, key)
+      if (source) {
+        mergeInto(merged, source.registers)
       }
     }
 

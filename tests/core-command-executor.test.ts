@@ -40,6 +40,7 @@ function createContext(executor?: CommandExecutor): RedisExecutionContext {
       watch: () => {},
       unwatch: () => {},
       isWatchDirty: () => false,
+      hasExpiredWatch: () => false,
     } as unknown as RedisExecutionContext['session'],
     executor: contextExecutor,
     signal: new AbortController().signal,

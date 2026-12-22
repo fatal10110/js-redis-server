@@ -158,6 +158,17 @@ so the PR body is not a durable home for a breaking-change note.
   isn't allowed for a DENY BLOCKING client` instead of subscribing.
 - A client blocked in BLPOP and the like no longer makes every write to its keys
   copy the whole value ([#691]).
+- WATCH follows key expiry as real servers do ([#699]). A watched key that
+  expires before EXEC aborts it even when nothing has removed the key yet; it
+  used to depend on the 100 ms expiry sweep. From Redis 7.0 and on every Valkey,
+  a key that had already expired when WATCH ran no longer aborts EXEC when it is
+  removed; 6.2 still aborts. New `FeatureId` member `watch.ignores-expired-key`.
+- FLUSHDB and FLUSHALL abort an EXEC only when a watched key existed ([#699]).
+  A `RedisDatabase.subscribeKey()` listener likewise hears a `flush` only when
+  it removed the key.
+- A single-key PFCOUNT that computes the cardinality anew stores it, so it dirties
+  a WATCH and invalidates tracking clients; the next PFCOUNT reads the stored
+  count and does neither ([#699]).
 
 ### Added
 
@@ -2715,6 +2726,7 @@ requests they contain.
 [#718]: https://github.com/fatal10110/js-redis-server/issues/718
 [#691]: https://github.com/fatal10110/js-redis-server/issues/691
 [#708]: https://github.com/fatal10110/js-redis-server/issues/708
+[#699]: https://github.com/fatal10110/js-redis-server/issues/699
 [unreleased]: https://github.com/fatal10110/js-redis-server/compare/v0.5.0...HEAD
 [0.5.0]: https://github.com/fatal10110/js-redis-server/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/fatal10110/js-redis-server/compare/v0.3.0...v0.4.0

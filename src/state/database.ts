@@ -542,12 +542,10 @@ export class RedisDatabase {
   }
 
   flush(): void {
+    const flushed = new Set(this.entries.keys())
     this.entries.clear()
     this.hashFieldExpiry.clear()
-    this.emit({
-      type: 'flush',
-      database: this.id,
-    })
+    this.emit({ type: 'flush', database: this.id }, flushed)
   }
 
   size(): number {
@@ -615,10 +613,16 @@ export class RedisDatabase {
    */
   peekExists(key: Buffer, now = Date.now()): boolean {
     const entry = this.entries.get(keyId(key))
-    return (
-      entry !== undefined &&
-      (entry.expiresAt === undefined || entry.expiresAt > now)
-    )
+    return entry !== undefined && !isPastDeadline(entry, now)
+  }
+
+  /**
+   * Whether `key` is past its deadline but not removed yet (real Redis'
+   * `keyIsExpired`). Leaves the key in place; false for a missing key.
+   */
+  isExpired(key: Buffer, now = Date.now()): boolean {
+    const entry = this.entries.get(keyId(key))
+    return entry !== undefined && isPastDeadline(entry, now)
   }
 
   /** Every key, after an active-expiry sweep, in insertion order. */
@@ -710,7 +714,7 @@ export class RedisDatabase {
   }
 
   private evictIfExpired(entry: KeyspaceEntry, now = Date.now()): boolean {
-    if (entry.expiresAt === undefined || entry.expiresAt > now) {
+    if (!isPastDeadline(entry, now)) {
       return false
     }
 
@@ -746,7 +750,10 @@ export class RedisDatabase {
     })
   }
 
-  private emit(event: RedisMutationEvent): void {
+  private emit(
+    event: RedisMutationEvent,
+    flushedKeys?: ReadonlySet<string>,
+  ): void {
     this.mutations.emit(
       this.origin === undefined
         ? event
@@ -756,6 +763,7 @@ export class RedisDatabase {
             client: this.originClient,
             ...(this.originViaScript ? { viaScript: true } : {}),
           },
+      flushedKeys,
     )
   }
 
@@ -782,6 +790,10 @@ export class RedisDatabase {
 
 function keyId(key: Buffer): string {
   return key.toString('hex')
+}
+
+function isPastDeadline(entry: KeyspaceEntry, now: number): boolean {
+  return entry.expiresAt !== undefined && entry.expiresAt <= now
 }
 
 // A collection-typed value is "empty" when it holds no elements; such keys are

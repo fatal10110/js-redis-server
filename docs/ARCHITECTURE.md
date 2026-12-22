@@ -297,6 +297,10 @@ command aborts with `EXECABORT` regardless of WATCH state — then
 `isWatchDirty()`, which replies `*-1` only when the queue is otherwise clean
 (matching real Redis `CLIENT_DIRTY_EXEC` over `CLIENT_DIRTY_CAS` precedence;
 see [State & data model](#state--data-model) for how mutation events propagate).
+`hasExpiredWatch()` gives the same `*-1` for a watched key past its deadline that
+nothing has removed yet. From 7.0 a registration also remembers that its key had
+already expired when `WATCH` ran, and ignores that key's removal
+(`watch.ignores-expired-key`).
 
 ### Cluster routing
 
@@ -432,6 +436,7 @@ the master's replicated deletion. `getLiveEntry` still calls
 [`evictIfExpired`](../src/state/database.ts) on reads that encounter an
 expired key before the next sweep. Either path deletes the entry and emits an
 `evict` mutation event so `WATCH` observes expiry exactly like a real delete.
+A `flush` reaches the per-key listeners of the keys it removed only.
 Every mutation (`write`/`delete`/`expire`/`persist`/`evict`/`flush`/`notify`/`propagate`)
 flows through [`RedisMutationBus.emit`](../src/state/mutation-events.ts#L102),
 which gives each subscriber its own copy of the event — a `write`'s value is

@@ -626,7 +626,7 @@ anyway and return an empty scan, the last `TYPE` winning.
 - [x] `MULTI` - Mark the start of a transaction block
 - [x] `EXEC` - Execute all commands issued after MULTI
 - [x] `DISCARD` - Discard all commands issued after MULTI
-- [x] `WATCH key [key ...]` - Watch keys for conditional execution of a MULTI/EXEC block
+- [x] `WATCH key [key ...]` - Watch keys for conditional execution of a MULTI/EXEC block. A watched key that expires aborts `EXEC`; from 7.0 the removal of one already expired at `WATCH` does not
 - [x] `UNWATCH` - Forget all watched keys
 
 Parsing and key extraction (and therefore early `CROSSSLOT`/`MOVED` errors in
@@ -879,7 +879,7 @@ rather than Redis's sparse/dense HLL format — not byte-compatible, so
 (and vice versa) until the real format lands ([#664](https://github.com/fatal10110/js-redis-server/issues/664)).
 
 - [x] `PFADD key [element ...]` - Add elements to the HyperLogLog
-- [x] `PFCOUNT key [key ...]` - Return the approximated cardinality
+- [x] `PFCOUNT key [key ...]` - Return the approximated cardinality. With one key, a count computed anew is stored in the value, which dirties `WATCH`
 - [x] `PFMERGE destkey [sourcekey ...]` - Merge multiple HyperLogLogs into one
 - [ ] `PFDEBUG subcommand key` - Internal debug subcommand
 - [ ] `PFSELFTEST` - Run an internal self-test

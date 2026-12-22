@@ -149,6 +149,7 @@ export type FeatureId =
   | 'pubsub.unsubscribe-nosub-dropped'
   | 'transaction.refusal-empties-queue'
   | 'transaction.watch-dirty-stops-queue'
+  | 'watch.ignores-expired-key'
   | 'timeout.ceil-ms'
   | 'lpos.rank-range-check'
   | 'geo.unit-case-folding'
