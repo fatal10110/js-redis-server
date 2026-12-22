@@ -103,6 +103,8 @@ export type FeatureId =
   | 'hash.encoding-size-hint'
   | 'hash.write-length-check'
   | 'hash.field-ttl-hashtable'
+  | 'bitmap.range-before-lookup'
+  | 'bitmap.noop-write-unsignalled'
   | 'zset.listpack-integer-scores'
   | 'zset.add-size-hint'
   | 'zset.add-longest-member-hint'

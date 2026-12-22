@@ -39,6 +39,14 @@ export type SetOptions = {
    * announced it already ({@link RedisDatabase.announceNew}).
    */
   announceNew?: boolean
+  /**
+   * Store the value without a `write` mutation: no WATCH is dirtied, no event
+   * published and nothing replicated, though a created key still announces
+   * `new`. For the one write real Redis makes this way, a string BITFIELD
+   * creates or grows for operations that all FAIL (no `signalModifiedKey`,
+   * `server.dirty` unchanged).
+   */
+  unsignalled?: boolean
 }
 
 export type KeyspaceMutationTracker = {

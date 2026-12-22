@@ -1,12 +1,9 @@
 import { asciiUpperCase } from '../core/ascii-case'
 import { defineCommand } from '../core/command-definition'
+import type { CompatibilityProfile } from '../core/compatibility'
 import { bitfieldGetKeys } from '../core/key-specs'
 import type { RedisExecutionContext } from '../core/redis-context'
-import {
-  t,
-  type CommandSchema,
-  type ParseContext,
-} from '../core/command-schema'
+import { t, type CommandSchema } from '../core/command-schema'
 import { parseInt64 } from '../core/int64'
 import { WrongNumberOfArgumentsError, errors } from '../core/redis-error'
 import { RedisResult } from '../core/redis-result'
@@ -127,9 +124,6 @@ function resolveRange(
   end: bigint,
   size: number,
 ): [first: number, last: number] | null {
-  if (start < 0n && end < 0n && start > end) {
-    return null
-  }
   const length = BigInt(size)
   if (start < 0n) start += length
   if (end < 0n) end += length
@@ -142,15 +136,48 @@ function resolveRange(
   return [Number(start), Number(end)]
 }
 
-// Count set bits within the inclusive bit range [firstBit, lastBit].
-// ponytail: naive per-bit scan, O(bits). A byte-wise popcount table would be
-// faster for multi-MB bitmaps, but this mock isn't sized for those.
-function countBits(buf: Buffer, firstBit: number, lastBit: number): number {
+const POPCOUNT = Uint8Array.from({ length: 256 }, (_, byte) => {
   let count = 0
-  for (let i = firstBit; i <= lastBit; i++) {
-    count += getBit(buf, i)
+  for (let rest = byte; rest !== 0; rest >>= 1) {
+    count += rest & 1
   }
   return count
+})
+
+// Count set bits within the inclusive bit range [firstBit, lastBit], which
+// lies inside `buf`.
+function countBits(buf: Buffer, firstBit: number, lastBit: number): number {
+  const first = byteIndexOf(firstBit)
+  const last = byteIndexOf(lastBit)
+  let count = 0
+  for (let i = first; i <= last; i++) {
+    count += POPCOUNT[buf[i]!]!
+  }
+  // Take back the bits of the two edge bytes that are outside the range.
+  const before = buf[first]! & ~(0xff >> (firstBit & 7))
+  const after = buf[last]! & (0xff >> ((lastBit & 7) + 1))
+  return count - POPCOUNT[before]! - POPCOUNT[after]!
+}
+
+// The first bit equal to `bit` within the inclusive bit range [firstBit,
+// lastBit], which lies inside `buf`; -1 when there is none.
+function findBit(
+  buf: Buffer,
+  bit: number,
+  firstBit: number,
+  lastBit: number,
+): number {
+  const byteWithout = bit === 1 ? 0x00 : 0xff
+  const last = byteIndexOf(lastBit)
+  for (let byte = byteIndexOf(firstBit); byte <= last; byte++) {
+    if (buf[byte] === byteWithout) continue
+    const from = Math.max(firstBit, byte * 8)
+    const to = Math.min(lastBit, byte * 8 + 7)
+    for (let i = from; i <= to; i++) {
+      if (getBit(buf, i) === bit) return i
+    }
+  }
+  return -1
 }
 
 // --- SETBIT / GETBIT -------------------------------------------------------
@@ -201,11 +228,10 @@ export const setbitCommand = defineCommand({
 
     const current = existing ?? EMPTY
     const requiredSize = byteIndex + 1
-    const target =
-      requiredSize > current.length
-        ? allocateBitmapBuffer(requiredSize)
-        : current
-    if (target !== current) {
+    // A missing key counts as grown: at least one byte is needed.
+    const grown = requiredSize > current.length
+    const target = grown ? allocateBitmapBuffer(requiredSize) : current
+    if (grown) {
       current.copy(target, 0)
     }
 
@@ -216,7 +242,13 @@ export const setbitCommand = defineCommand({
       target[byteIndex]! &= ~bitMask
     }
 
-    ctx.db.setString(args.key, target, { keepTtl: true })
+    if (
+      grown ||
+      oldBit !== value ||
+      !ctx.server.profile.has('bitmap.noop-write-unsignalled')
+    ) {
+      ctx.db.setString(args.key, target, { keepTtl: true })
+    }
     return integer(oldBit)
   },
 })
@@ -255,9 +287,62 @@ export const getbitCommand = defineCommand({
 
 // --- BITCOUNT --------------------------------------------------------------
 
-// `end` is absent for Valkey 8's `BITCOUNT key start`: the last byte.
+// `end` is absent for Valkey 8's `BITCOUNT key start` and for BITPOS without
+// an end: the last byte.
 type BitRange = { start: bigint; end?: bigint; bit: boolean }
-type BitCountArgs = { key: Buffer; range?: BitRange }
+
+/**
+ * The arguments after the key (and BITPOS' bit) stay raw tokens, because when
+ * they are read depends on the profile. From Redis 7.4 / Valkey 8.0 a bad one
+ * is reported before the key is looked up, so the schema already runs the
+ * range parser for its errors. Before that Redis looks the key up first: a
+ * missing or wrong-type key answers whatever the range says, and `execute`
+ * alone parses it.
+ */
+type BitCountArgs = { key: Buffer; range: readonly Buffer[] }
+
+function parseBitCountRange(
+  tokens: readonly Buffer[],
+  profile: CompatibilityProfile,
+): BitRange | undefined {
+  if (tokens.length === 0) {
+    return undefined
+  }
+  const valkeyOrder = profile.has('bitcount.start-only')
+  if (tokens.length === 1 && valkeyOrder) {
+    return { start: parseInt64Token(tokens[0]!), bit: false }
+  }
+  if (tokens.length !== 2 && tokens.length !== 3) {
+    throw errors.syntax()
+  }
+  // Without BYTE|BIT (Redis 6.2) a fourth argument is a syntax error
+  // before either index is read.
+  if (tokens.length === 3 && !profile.has('bit.byte-bit-range')) {
+    throw errors.syntax()
+  }
+  const start = parseInt64Token(tokens[0]!)
+  // Valkey 8 reads the unit before the end; Redis reads the end first.
+  if (valkeyOrder) {
+    const bit = parseRangeUnit(tokens[2])
+    return { start, end: parseInt64Token(tokens[1]!), bit }
+  }
+  const end = parseInt64Token(tokens[1]!)
+  // Redis 7.0 / 7.2 answer 0 for this range before they read the unit
+  // (redis@7.2.4 bitops.c:819-831).
+  if (
+    isReversedNegativeRange(start, end) &&
+    !profile.has('bitmap.range-before-lookup')
+  ) {
+    return { start, end, bit: false }
+  }
+  return { start, end, bit: parseRangeUnit(tokens[2]) }
+}
+
+// BITCOUNT answers 0 for such a range as given. BITPOS has no such check: it
+// clamps both indexes first, which may leave the first byte in range.
+function isReversedNegativeRange(start: bigint, end: bigint): boolean {
+  return start < 0n && end < 0n && start > end
+}
 
 export const bitcountCommand = defineCommand({
   name: 'bitcount',
@@ -268,74 +353,54 @@ export const bitcountCommand = defineCommand({
       if (!key) {
         throw new WrongNumberOfArgumentsError(ctx.commandName)
       }
-      const extra = input.length - index - 1
-      if (extra === 0) {
-        return { value: { key }, nextIndex: input.length }
+      const range = input.slice(index + 1)
+      if (ctx.profile.has('bitmap.range-before-lookup')) {
+        parseBitCountRange(range, ctx.profile)
       }
-      const valkeyOrder = ctx.profile.has('bitcount.start-only')
-      if (extra === 1 && valkeyOrder) {
-        const start = parseInt64Token(input[index + 1]!)
-        return {
-          value: { key, range: { start, bit: false } },
-          nextIndex: input.length,
-        }
-      }
-      if (extra !== 2 && extra !== 3) {
-        throw errors.syntax()
-      }
-      // Without BYTE|BIT (Redis 6.2) a fourth argument is a syntax error
-      // before either index is read.
-      if (extra === 3 && !ctx.profile.has('bit.byte-bit-range')) {
-        throw errors.syntax()
-      }
-      const start = parseInt64Token(input[index + 1]!)
-      // Valkey 8 reads the unit before the end; Redis reads the end first.
-      let bit = valkeyOrder
-        ? parseRangeUnit(input[index + 3], extra === 3, ctx)
-        : false
-      const end = parseInt64Token(input[index + 2]!)
-      if (!valkeyOrder) {
-        bit = parseRangeUnit(input[index + 3], extra === 3, ctx)
-      }
-      return {
-        value: { key, range: { start, end, bit } },
-        nextIndex: input.length,
-      }
+      return { value: { key, range }, nextIndex: input.length }
     },
   ),
   flags: ['readonly'],
   keys: args => [args.key],
   execute: (args, ctx) => {
     const existing = ensureStringOrMissing(ctx.db, args.key)
-    if (!existing || existing.length === 0) {
+    if (!existing) {
       return integer(0)
-    }
-    if (!args.range) {
-      return integer(countBits(existing, 0, existing.length * 8 - 1))
     }
 
-    const { start, bit } = args.range
-    const size = bit ? existing.length * 8 : existing.length
-    const resolved = resolveRange(start, args.range.end ?? -1n, size)
-    if (!resolved) {
+    const range = parseBitCountRange(args.range, ctx.server.profile)
+    const { start, end, bit } = range ?? { start: 0n, end: -1n, bit: false }
+    if (isReversedNegativeRange(start, end ?? -1n)) {
       return integer(0)
     }
-    const [first, last] = resolved
-    const firstBit = bit ? first : first * 8
-    const lastBit = bit ? last : last * 8 + 7
-    return integer(countBits(existing, firstBit, lastBit))
+    const bits = resolveBitRange(existing, start, end ?? -1n, bit)
+    if (!bits) {
+      return integer(0)
+    }
+    return integer(countBits(existing, bits[0], bits[1]))
   },
 })
 
 // --- BITPOS ----------------------------------------------------------------
 
-type BitPosArgs = {
-  key: Buffer
-  bit: number
-  start?: bigint
-  end?: bigint
-  endGiven: boolean
-  bitMode: boolean
+/** `range` is raw for the same reason as in {@link BitCountArgs}. */
+type BitPosArgs = { key: Buffer; bit: number; range: readonly Buffer[] }
+
+function parseBitPosRange(
+  tokens: readonly Buffer[],
+  profile: CompatibilityProfile,
+): BitRange {
+  // Without BYTE|BIT (Redis 6.2) the unit is one argument too many.
+  const max = profile.has('bit.byte-bit-range') ? 3 : 2
+  if (tokens.length > max) {
+    throw errors.syntax()
+  }
+  const [startToken, endToken, unitToken] = tokens
+  const start = startToken ? parseInt64Token(startToken) : 0n
+  // Unlike Redis' BITCOUNT, the unit is read before the end.
+  const bit = parseRangeUnit(unitToken)
+  const end = endToken ? parseInt64Token(endToken) : undefined
+  return { start, end, bit }
 }
 
 export const bitposCommand = defineCommand({
@@ -348,88 +413,69 @@ export const bitposCommand = defineCommand({
       if (!key || !bitToken) {
         throw new WrongNumberOfArgumentsError(ctx.commandName)
       }
-      const bitRaw = bitToken.toString()
-      if (bitRaw !== '0' && bitRaw !== '1') {
+      // The bit is read before the lookup on every version.
+      const bit = parseInt64Token(bitToken)
+      if (bit !== 0n && bit !== 1n) {
         throw errors.bitPosBit()
       }
-      const extra = input.length - index - 2
-      if (extra > 3) {
-        throw errors.syntax()
+      const range = input.slice(index + 2)
+      if (ctx.profile.has('bitmap.range-before-lookup')) {
+        parseBitPosRange(range, ctx.profile)
       }
-      const args: BitPosArgs = {
-        key,
-        bit: Number(bitRaw),
-        endGiven: extra >= 2,
-        bitMode: false,
+      return {
+        value: { key, bit: Number(bit), range },
+        nextIndex: input.length,
       }
-      if (extra >= 1) {
-        args.start = parseInt64Token(input[index + 2]!)
-      }
-      if (extra >= 2) {
-        args.end = parseInt64Token(input[index + 3]!)
-      }
-      args.bitMode = parseRangeUnit(input[index + 4], extra === 3, ctx)
-      return { value: args, nextIndex: input.length }
     },
   ),
   flags: ['readonly'],
   keys: args => [args.key],
   execute: (args, ctx) => {
     const existing = ensureStringOrMissing(ctx.db, args.key)
-    if (!existing || existing.length === 0) {
-      // Missing/empty key reads as all-zero: a clear bit is at position 0, a
-      // set bit is never found.
+    if (!existing) {
+      // A missing key reads as endless zero bits. An existing empty string
+      // does not: it has no bits, so neither value is found.
       return integer(args.bit === 0 ? 0 : -1)
     }
 
-    const totalBits = existing.length * 8
-    let firstBit: number
-    let lastBit: number
-    if (args.start === undefined) {
-      firstBit = 0
-      lastBit = totalBits - 1
-    } else {
-      const size = args.bitMode ? totalBits : existing.length
-      const end = args.end ?? -1n
-      const resolved = resolveRange(args.start, end, size)
-      if (!resolved) {
-        return integer(-1)
-      }
-      const [first, last] = resolved
-      firstBit = args.bitMode ? first : first * 8
-      lastBit = args.bitMode ? last : last * 8 + 7
+    const { start, end, bit } = parseBitPosRange(args.range, ctx.server.profile)
+    const bits = resolveBitRange(existing, start, end ?? -1n, bit)
+    if (!bits) {
+      return integer(-1)
     }
-
-    for (let i = firstBit; i <= lastBit; i++) {
-      if (getBit(existing, i) === args.bit) {
-        return integer(i)
-      }
-    }
+    const position = findBit(existing, args.bit, bits[0], bits[1])
     // Not found. When looking for a clear bit without an explicit end, the
     // string is treated as zero-padded on the right, so the answer is the
     // first bit past the searched range.
-    if (args.bit === 0 && !args.endGiven) {
-      return integer(lastBit + 1)
+    if (position === -1 && args.bit === 0 && end === undefined) {
+      return integer(bits[1] + 1)
     }
-    return integer(-1)
+    return integer(position)
   },
 })
 
+// Resolve a BYTE or BIT range against `buf`, to bit positions.
+function resolveBitRange(
+  buf: Buffer,
+  start: bigint,
+  end: bigint,
+  bit: boolean,
+): [firstBit: number, lastBit: number] | null {
+  if (bit) {
+    return resolveRange(start, end, buf.length * 8)
+  }
+  const bytes = resolveRange(start, end, buf.length)
+  return bytes && [bytes[0] * 8, bytes[1] * 8 + 7]
+}
+
 // Parse the optional BYTE|BIT modifier shared by BITCOUNT/BITPOS. Returns true
-// for BIT mode, false for BYTE mode. The modifier is gated to Redis 7.0+; on
-// older profiles an unrecognized trailing token is a plain syntax error.
-function parseRangeUnit(
-  token: Buffer | undefined,
-  present: boolean,
-  ctx: ParseContext,
-): boolean {
-  if (!present) {
+// for BIT mode, false for BYTE mode (the default). Callers refuse the extra
+// argument themselves where the profile has no modifier (Redis 6.2).
+function parseRangeUnit(token: Buffer | undefined): boolean {
+  if (!token) {
     return false
   }
-  if (!ctx.profile.has('bit.byte-bit-range')) {
-    throw errors.syntax()
-  }
-  const unit = asciiUpperCase(token!.toString())
+  const unit = asciiUpperCase(token.toString())
   if (unit === 'BYTE') return false
   if (unit === 'BIT') return true
   throw errors.syntax()
@@ -545,7 +591,7 @@ function parseFieldType(token: Buffer | undefined): FieldType {
   if (!token) {
     throw errors.syntax()
   }
-  const match = /^([iu])(\d+)$/.exec(token.toString())
+  const match = /^([iu])([1-9]\d*)$/.exec(token.toString())
   if (!match) {
     throw errors.bitfieldType()
   }
@@ -742,13 +788,15 @@ function executeBitField(
     const need = Math.ceil((op.offset + op.type.bits) / 8)
     if (need > maxBytes) maxBytes = need
   }
-  if (maxBytes > buf.length) {
+  const resized = maxBytes > buf.length
+  if (resized) {
     const grown = allocateBitmapBuffer(maxBytes)
     buf.copy(grown, 0)
     buf = grown
   }
 
   const results: RedisValue[] = []
+  let changed = false
   for (const op of ops) {
     if (op.kind === 'GET') {
       results.push(RedisValue.integer(readField(buf, op.offset, op.type)))
@@ -756,12 +804,19 @@ function executeBitField(
     }
     if (op.kind === 'SET') {
       const old = readField(buf, op.offset, op.type)
-      const next = applyOverflow(op.operand, op.type, op.overflow)
+      // An unsigned field takes the operand as a uint64, so a negative one is
+      // past the maximum and SAT stores that, not 0 (redis@7.0.15
+      // bitops.c:1196-1198).
+      const operand = op.type.signed
+        ? op.operand
+        : BigInt.asUintN(64, op.operand)
+      const next = applyOverflow(operand, op.type, op.overflow)
       if (next === null) {
         results.push(RedisValue.null())
         continue
       }
       writeField(buf, op.offset, op.type, next)
+      changed ||= resized || old !== next
       results.push(RedisValue.integer(old))
     } else {
       const current = readField(buf, op.offset, op.type)
@@ -771,12 +826,21 @@ function executeBitField(
         continue
       }
       writeField(buf, op.offset, op.type, next)
+      changed ||= resized || current !== next
       results.push(RedisValue.integer(next))
     }
   }
 
-  if (hasWrite) {
-    ctx.db.setString(args.key, buf, { keepTtl: true })
+  const signalled =
+    changed ||
+    (hasWrite && !ctx.server.profile.has('bitmap.noop-write-unsignalled'))
+  if (signalled || resized) {
+    // Every op FAILed but the string was created or grown for them: from
+    // Redis 7.0 it is stored all the same, without a modified-key signal.
+    ctx.db.setString(args.key, buf, {
+      keepTtl: true,
+      unsignalled: !signalled,
+    })
   }
   return RedisResult.create(RedisValue.array(results))
 }

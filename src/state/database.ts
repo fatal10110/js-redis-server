@@ -147,6 +147,9 @@ export class RedisDatabase {
     if (options?.announceNew ?? !existing) {
       this.announceNew(entry.key)
     }
+    if (options?.unsignalled) {
+      return
+    }
     this.emitWrite(entry)
     // No liveness check: a deadline already past is still announced, then
     // the key expires on its next access, exactly as in real Redis.
