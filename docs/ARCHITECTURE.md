@@ -495,8 +495,9 @@ replica's own bus, so the replica publishes it under its own
 `notify-keyspace-events` (#752). Real Redis names it after the command the
 master propagated, so where that is another one (`INCRBYFLOAT` as `SET`, `SPOP`
 as `SREM`s) the event carries `replicaEvents` (`announceOnReplica` in an
-`update*` mutator); an expiry becomes a `del`. An `unpropagated` event is not
-replicated at all. The
+`update*` mutator); an expiry becomes a `del`. The first event of a command
+that is propagated as it is carries `missedKeys`, the read lookups the replica
+misses too (`keymiss`). An `unpropagated` event is not replicated at all. The
 [`KeyspaceNotifier`](../src/state/keyspace-notifier.ts) subscribes to this
 bus and republishes mutations as Redis keyspace/keyevent notifications through
 the `RedisPubSubBroker` when `notify-keyspace-events` is enabled. Lifecycle

@@ -34,6 +34,10 @@ import { cloneRedisDataValue, type RedisDataValue } from './data-types'
  * (INCRBYFLOAT as SET, SPOP as SREMs): one event per propagated command, none
  * for an empty list. See `RedisDatabase.applyReplicated`.
  *
+ * `missedKeys`, on the first event of a command that is propagated as it is,
+ * are the keys it looked up for reading and did not find: a replica runs the
+ * command too, so it publishes their `keymiss` before the event.
+ *
  * `unpropagated` marks a change real Redis does not propagate at all: the
  * replicas neither apply nor publish it.
  */
@@ -124,6 +128,7 @@ export type RedisMutationEvent = (
   client?: object
   viaScript?: boolean
   replicaEvents?: readonly string[]
+  missedKeys?: readonly Buffer[]
   unpropagated?: boolean
 }
 

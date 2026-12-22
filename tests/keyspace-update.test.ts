@@ -378,6 +378,7 @@ describe('RedisDatabase.withOrigin — a prototype-linked view (#444)', () => {
       'originClient',
       'originViaScript',
       'originUnpropagated',
+      'missedKeys',
     ])
     assert.strictEqual(db.origin, undefined)
     assert.strictEqual(db.size(), 0)

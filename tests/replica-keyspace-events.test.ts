@@ -307,6 +307,104 @@ for (const profile of PROFILES) {
       })
     })
 
+    test('XGROUP DELCONSUMER is silent for a consumer not propagated', async () => {
+      await withShard(profile, async shard => {
+        await assertRows(shard, profile, [
+          ['XADD _x 1-1 f v', SAME],
+          ['XGROUP CREATE _x g 0', SAME],
+          ['XREADGROUP GROUP g idle STREAMS _x 0', ''],
+        ])
+        await shard.master.run('XGROUP', 'DELCONSUMER', '{r}x', 'g', 'idle')
+        assert.strictEqual(shard.master.events(), 'xgroup-delconsumer(x)')
+        // 6.2 publishes it whether the consumer exists or not.
+        assert.strictEqual(
+          shard.replica.events(),
+          from70 ? '' : 'xgroup-delconsumer(x)',
+        )
+        await assertRows(shard, profile, [
+          [
+            'XREADGROUP GROUP g c NOACK STREAMS _x 0',
+            'xgroup-createconsumer(x)',
+          ],
+          ['XGROUP DELCONSUMER _x g c', 'xgroup-delconsumer(x)'],
+        ])
+      })
+    })
+
+    test('keymiss comes with a command that is propagated', async () => {
+      // 6.2 looks the sources of these up for writing.
+      const store = from70 ? 'keymiss(none) ' : ''
+      await withShard(profile, async shard => {
+        // No active expiry: the BITOP below is what finds `e` expired.
+        shard.master.state.close()
+        await assertRows(shard, profile, [
+          ['SET _b1 abc', SAME],
+          ['SADD _s1 a', SAME],
+          ['ZADD _z 1 a', SAME],
+          ['PFADD _p1 a', SAME],
+          [
+            'BITOP OR _k _none _b1 _none2',
+            'keymiss(none) keymiss(none2) new(k) set(k)',
+          ],
+          ['BITOP OR _k _none _none2', 'keymiss(none) keymiss(none2) del(k)'],
+          // Nothing changed, so nothing is propagated.
+          ['BITOP OR _k _none _none2', ''],
+          ['PFMERGE _p2 _p1', 'keymiss(p2) new(p2) pfadd(p2)'],
+          ['PFMERGE _p2 _none _p1', 'keymiss(none) pfadd(p2)'],
+          ['SUNIONSTORE _k _none _s1', `${store}new(k) sunionstore(k)`],
+          ['SDIFFSTORE _k _s1 _none', `${store}sdiffstore(k)`],
+          ['SINTERSTORE _k _none _s1', `${store}del(k)`],
+          ['SINTERSTORE _k _none _s1', ''],
+          ['ZUNIONSTORE _k 2 _z _none', `${store}new(k) zunionstore(k)`],
+          ['ZINTERSTORE _k 2 _z _none', `${store}del(k)`],
+          ['ZRANGESTORE _k _z 0 -1', SAME],
+          ['ZRANGESTORE _k _none 0 -1', `${store}del(k)`],
+          ['SET _k v', SAME],
+          ['ZDIFFSTORE _k 2 _none _z', `${store}del(k)`],
+          ['SET _k v', SAME],
+          ['GEORADIUS _none 1 1 10 km STORE _k', 'keymiss(none) del(k)'],
+          ['SET _k v', SAME],
+          [
+            'GEOSEARCHSTORE _k _none FROMLONLAT 1 1 BYRADIUS 1 m',
+            'keymiss(none) del(k)',
+          ],
+          ['SET _k v', SAME],
+          ['SORT _none STORE _k', `${store}del(k)`],
+          // Propagated as a plain SET.
+          ['SET _n1 v GET', 'new(n1) set(n1)'],
+          ['GETSET _n2 v', 'new(n2) set(n2)'],
+          ['GETDEL _none', ''],
+          [
+            "EVAL redis.call('get','{r}none')redis.call('bitop','or',KEYS[1],'{r}none','{r}b1')redis.call('set',KEYS[1],1) 1 _k",
+            'keymiss(none) new(k) set(k) set(k)',
+          ],
+          ['SET _e v PX 1', SAME],
+        ])
+        await sleep(20)
+        // The expired key's DEL comes ahead of the command.
+        await assertRows(shard, profile, [
+          [
+            'BITOP OR _k _none _e _b1',
+            'del(e) keymiss(none) keymiss(e) set(k)',
+          ],
+        ])
+        assert.strictEqual(await shard.replica.run('GET', '{r}k'), 'abc')
+      })
+    })
+
+    test("a replica's keymiss needs its own flag only", async () => {
+      await withShard(
+        profile,
+        async ({ master, replica }) => {
+          await master.run('SET', '{r}b1', 'abc')
+          await master.run('BITOP', 'OR', '{r}k', '{r}none', '{r}b1')
+          assert.strictEqual(master.events(), 'set(b1) set(k)')
+          assert.strictEqual(replica.events(), 'keymiss(none)')
+        },
+        { flags: ['EA', 'Em'] },
+      )
+    })
+
     test('an expired key is deleted by the master only', async () => {
       await withShard(profile, async ({ master, replica }) => {
         // Stop the active expiry of the master: only its reads expire a key.

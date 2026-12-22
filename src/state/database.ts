@@ -70,6 +70,12 @@ export class RedisDatabase {
    * {@link unpropagated} view.
    */
   readonly originUnpropagated: boolean = false
+  /**
+   * The keys this handle's command missed ({@link announceKeyMiss}) and has
+   * not put on an event yet ({@link RedisMutationEvent.missedKeys}); set only
+   * on a {@link withOrigin} view, one list per command.
+   */
+  private readonly missedKeys: Buffer[] | undefined = undefined
   private readonly entries = new Map<string, KeyspaceEntry>()
   /**
    * For each hash key that may hold a field with a TTL: a lower bound on its
@@ -144,6 +150,8 @@ export class RedisDatabase {
         enumerable: true,
       },
       originUnpropagated: { value: false, enumerable: true },
+      // A view by event name is one more handle of the same command.
+      missedKeys: { value: byName ? this.missedKeys : [], enumerable: true },
     }) as RedisDatabase
   }
 
@@ -263,12 +271,16 @@ export class RedisDatabase {
    * Apply a change of the master to this replica's database and publish what
    * real Redis' replica does: the events of the command the master propagated
    * ({@link RedisMutationEvent.replicaEvents}), under the replica's own
-   * `notify-keyspace-events`. An expired key arrives as a DEL, and a missed
-   * lookup is not propagated. Like the master's link of a real replica, it
-   * sees keys past their deadline.
+   * `notify-keyspace-events`. An expired key arrives as a DEL. A missed lookup
+   * is published only when its command is propagated, with that command's first
+   * event ({@link RedisMutationEvent.missedKeys}). Like the master's link of a
+   * real replica, it sees keys past their deadline.
    */
   applyReplicated(event: RedisMutationEvent): void {
     if (event.unpropagated) return
+    for (const key of event.missedKeys ?? []) {
+      this.mutations.emit({ type: 'keymiss', database: this.id, key })
+    }
     if (event.type === 'flush') {
       this.flush()
       return
@@ -357,9 +369,11 @@ export class RedisDatabase {
   /**
    * Announce a read lookup of `key` that found nothing (`keymiss`, real
    * Redis' `lookupKeyRead` miss). The executor calls it for the keys a
-   * command reads (see `readLookupKeys`).
+   * command reads (see `readLookupKeys`). `replayed`: the replicas miss it
+   * too if the command is propagated ({@link RedisMutationEvent.missedKeys}).
    */
-  announceKeyMiss(key: Buffer): void {
+  announceKeyMiss(key: Buffer, replayed = false): void {
+    if (replayed) this.missedKeys?.push(Buffer.from(key))
     this.emit({ type: 'keymiss', database: this.id, key: Buffer.from(key) })
   }
 
@@ -1040,8 +1054,25 @@ export class RedisDatabase {
             ...(this.originUnpropagated && event.type !== 'evict'
               ? { unpropagated: true }
               : {}),
+            ...(this.missedKeys?.length && this.isOwnChange(event)
+              ? { missedKeys: this.missedKeys.splice(0) }
+              : {}),
           },
       flushedKeys,
+    )
+  }
+
+  /**
+   * Whether `event` is propagated as this handle's command itself: not a
+   * lookup, nor what the command found expired, whose deletion the replicas
+   * get ahead of the command.
+   */
+  private isOwnChange(event: RedisMutationEvent): boolean {
+    return (
+      event.type !== 'keymiss' &&
+      event.type !== 'evict' &&
+      this.origin !== 'hexpired' &&
+      !this.originUnpropagated
     )
   }
 

@@ -85,7 +85,10 @@ describe(suite, needsCluster, () => {
    * gets in its first full sync it does not announce.
    */
   async function syncedShard(key: string) {
-    const { master, replicas } = await rawShard(ports, key)
+    // The nodes of a new cluster take a moment to learn who is a replica.
+    const { master, replicas } = await eventually(() => rawShard(ports, key), {
+      retries: 200,
+    })
     const writer = await connect(master)
     const reader = await connect(replicas[0])
     const probe = `{${key}}sync`
@@ -141,6 +144,40 @@ describe(suite, needsCluster, () => {
       }
       assert.deepStrictEqual(received, expected, command.join(' '))
     }
+  })
+
+  test('a replica announces what the propagated command finds there', async () => {
+    const key = `events:${randomKey()}`
+    const source = `{${key}}source`
+    const { replica, writer } = await syncedShard(key)
+    await setFlags(replica, 'KAm')
+    const nextEvent = await listen(replica, key)
+
+    await send(writer, ['GET', key])
+    await send(writer, ['PFADD', source, 'a'])
+    // The GET is not propagated; the PFMERGE is, and misses its destination.
+    await send(writer, ['PFMERGE', key, source])
+    await send(writer, ['DEL', key, source])
+    await send(writer, ['XGROUP', 'CREATE', key, 'g', '0', 'MKSTREAM'])
+    // The replica never learns of this consumer; 6.2 announces it anyway.
+    const read = ['XREADGROUP', 'GROUP', 'g', 'idle', 'STREAMS', key, '0']
+    await send(writer, read)
+    await send(writer, ['XGROUP', 'DELCONSUMER', key, 'g', 'idle'])
+    await send(writer, ['DEL', key])
+
+    const expected = [
+      'keymiss',
+      'pfadd',
+      'del',
+      'xgroup-create',
+      ...(legacy ? ['xgroup-delconsumer'] : []),
+      'del',
+    ]
+    const received: string[] = []
+    while (received.length < expected.length) {
+      received.push(await nextEvent())
+    }
+    assert.deepStrictEqual(received, expected)
   })
 
   test('neither a silent replica nor another shard announces them', async () => {
