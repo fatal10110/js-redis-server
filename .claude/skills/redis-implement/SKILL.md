@@ -100,9 +100,9 @@ profile, so a wrong expectation fails there: find it locally first.
 
 ## 5. Document and open the PR
 
-- `CHANGELOG.md` `[Unreleased]`: one entry per user-visible change, in the section that fits
-  (Fixed / Added / Changed), in the project's voice (what now matches real Redis, per version).
-  BREAKING changes to `js-redis-server/core` are marked as AGENTS.md says. New commands also go in
+- Never edit `CHANGELOG.md`, whatever its introduction says: only the release PR does, from the
+  merged PRs. The PR's Summary is its source, so name every user-visible change there (what now
+  matches real Redis, per version) and mark breaking ones as CONTRIBUTING.md says. New commands go in
   `docs/COMMANDS.md`; structural changes in docs/ARCHITECTURE.md; test-harness changes in
   docs/TESTING.md / docs/TEST-INTEGRATION.md.
 - Commit message: `fix: <what now matches> (#n, #m)` (or `feat:` / `refactor:` / `test:` /
