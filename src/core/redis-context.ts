@@ -68,6 +68,7 @@ export interface RedisClientSession {
   watch(keys: readonly Buffer[]): void
   unwatch(): void
   isWatchDirty(): boolean
+  hasExpiredWatch(): boolean
   readonly pubsubChannelCount: number
   readonly pubsubShardChannelCount: number
   readonly pubsubPatternCount: number

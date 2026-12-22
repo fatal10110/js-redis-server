@@ -51,8 +51,13 @@ type TurnAccess = {
 }
 
 type WatchRegistration = {
-  database: number
+  db: RedisDatabase
   key: Buffer
+  /**
+   * The key was past its deadline, but not removed yet, when WATCH ran.
+   * Cleared once it is removed.
+   */
+  expiredAtWatch: boolean
   unsubscribe: Unsubscribe
 }
 
@@ -627,11 +632,16 @@ export class ClientSession implements RedisClientSession {
    * keyspace; any mutation flips its entry into {@link dirtyWatches}, which a
    * subsequent EXEC checks via {@link isWatchDirty}. Already-watched keys are
    * skipped so re-WATCHing is idempotent.
+   *
+   * From 7.0 the removal of a key that had already expired when WATCH ran is
+   * no change (`wk->expired`, `watch.ignores-expired-key`): it was logically
+   * missing all along. A write to it removes it first, then dirties.
    */
   watch(keys: readonly Buffer[]): void {
     this.multiStateAllocated = true
     const database = this.selectedDatabaseId
     const db = this.db
+    const ignoresExpired = this.server.profile.has('watch.ignores-expired-key')
 
     for (const key of keys) {
       const id = watchId(database, key)
@@ -639,15 +649,22 @@ export class ClientSession implements RedisClientSession {
         continue
       }
 
-      const unsubscribe = db.subscribeKey(key, () => {
-        this.dirtyWatches.add(id)
-      })
-
-      this.watches.set(id, {
-        database,
+      const watch: WatchRegistration = {
+        db,
         key: Buffer.from(key),
-        unsubscribe,
-      })
+        expiredAtWatch: ignoresExpired && db.isExpired(key),
+        unsubscribe: db.subscribeKey(key, event => {
+          if (
+            watch.expiredAtWatch &&
+            (event.type === 'evict' || event.type === 'flush')
+          ) {
+            watch.expiredAtWatch = false
+            return
+          }
+          this.dirtyWatches.add(id)
+        }),
+      }
+      this.watches.set(id, watch)
     }
   }
 
@@ -664,6 +681,22 @@ export class ClientSession implements RedisClientSession {
   /** True if any watched key was mutated since WATCH — EXEC must return nil. */
   isWatchDirty(): boolean {
     return this.dirtyWatches.size > 0
+  }
+
+  /**
+   * True if a watched key has expired since WATCH but is not removed yet, so
+   * no mutation has dirtied the watch — EXEC must return nil all the same.
+   * Only EXEC asks (real Redis' `isWatchedKeyExpired`): until then the session
+   * is not dirty.
+   */
+  hasExpiredWatch(): boolean {
+    for (const watch of this.watches.values()) {
+      if (!watch.expiredAtWatch && watch.db.isExpired(watch.key)) {
+        return true
+      }
+    }
+
+    return false
   }
 
   /**

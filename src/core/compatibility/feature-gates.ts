@@ -877,4 +877,10 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
     redis: ['6.2.16', '7.2.6', '7.4.1'],
     valkey: ['7.2.7', '8.0.1'],
   },
+  // WATCH remembers a key already past its deadline, so its removal does not
+  // abort EXEC (`wk->expired`, redis@7.0.0 multi.c:295, 339, 364-373, valkey@7.2.4
+  // multi.c:325); 6.2 aborts (absent from redis@6.2.24). Checked against
+  // redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey-server 8.0.0,
+  // 9.0.0 (#699).
+  'watch.ignores-expired-key': { redis: '7.0.0', valkey: '7.2.0' },
 }
