@@ -216,11 +216,16 @@ Two execution paths share this same plan:
 ## Execution policies
 
 An [`ExecutionPolicy`](../src/core/execution-policies/index.ts#L7) guards every
-command with a single optional hook:
+command with two optional hooks:
 
 ```ts
 beforeExecute(plan, ctx) // can short-circuit with a RedisResult (queue, redirect, reject)
+onLookupError(definition, ctx) // can answer its own refusal instead of the lookup error
 ```
+
+`onLookupError` runs when the lookup refuses a client's command (unknown command
+or subcommand, wrong arity), so there is no plan for `beforeExecute`;
+`definition` is `undefined` for an unknown command.
 
 [`createRedisCommandExecutor`](../src/commands/index.ts#L41) always prepends
 [`AuthPolicy`](../src/core/execution-policies/auth-policy.ts) first and appends
