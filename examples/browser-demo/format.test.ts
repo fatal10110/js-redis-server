@@ -38,6 +38,13 @@ describe('tokenize', () => {
 })
 
 describe('formatReply', () => {
+  test('shows an error inside a list in its place', () => {
+    assert.strictEqual(
+      formatReply(['OK', new Error('WRONGTYPE Operation')]),
+      '1) "OK"\n2) (error) WRONGTYPE Operation',
+    )
+  })
+
   test('integer', () => {
     assert.strictEqual(formatReply(2), '(integer) 2')
   })

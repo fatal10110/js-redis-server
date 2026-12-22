@@ -1175,7 +1175,10 @@ export const clientCommand = defineCommand({
         return RedisResult.create(reply)
       }
 
+      // `disconnect` keeps what the client had already pipelined from
+      // running; inside EXEC only `afterReply` reaches the connection.
       return RedisResult.create(reply, {
+        disconnect: true,
         afterReply: () => ctx.session.disconnect('client kill'),
       })
     }

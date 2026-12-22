@@ -159,14 +159,15 @@ async function outcome(run: () => Promise<unknown>): Promise<Outcome> {
 
 /**
  * `createInMemoryRedis()` is not node-redis-shaped for errors: it throws its
- * own documented `RedisCommandError` (node-redis throws `SimpleError`). So an
- * error must carry node-redis' message in that class; a reply must be equal.
+ * own documented `RedisCommandError` classes (node-redis throws `SimpleError`).
+ * So an error must carry node-redis' message in the class for that reply (every
+ * case here is a WRONGTYPE); a reply must be equal.
  */
 function assertInMemoryParity(mem: Outcome, ref: Outcome): void {
   if ('error' in ref) {
     assert.deepStrictEqual(mem, {
       error: ref.error,
-      errorClass: 'RedisCommandError',
+      errorClass: 'WrongTypeRedisError',
     })
     return
   }

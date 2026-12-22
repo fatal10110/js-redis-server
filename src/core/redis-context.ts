@@ -269,7 +269,7 @@ export function createNonBlockingParkHandler(): ParkHandler {
  * default abort. No message is matched on anywhere; `name === 'AbortError'` is
  * the only assertion in the tree.
  */
-function createAbortError(): Error {
+export function createAbortError(): Error {
   const err = new Error('The operation was aborted')
   err.name = 'AbortError'
   return err

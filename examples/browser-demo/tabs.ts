@@ -227,8 +227,9 @@ class Tab {
       this.term.writeln(formatReply(res.reply as Reply))
       this.startStreaming()
       return
-    } else {
-      this.term.writeln(formatReply(res.reply as Reply))
+    } else if (res.reply !== undefined) {
+      // No reply at all (CLIENT REPLY OFF / SKIP): redis-cli prints nothing.
+      this.term.writeln(formatReply(res.reply))
     }
     this.prompt()
   }
