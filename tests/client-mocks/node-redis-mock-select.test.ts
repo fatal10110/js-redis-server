@@ -72,10 +72,11 @@ for (const RESP of [2, 3] as const) {
       const errors: Error[] = []
       client.on('error', err => errors.push(err))
       const connecting = client.connect()
-      const queued = client.get('k')
+      // A queued blocking command must not hold the close up.
+      const blocked = client.sendCommand(['BLPOP', 'empty', '0'])
       await Promise.all([
         assert.rejects(connecting, OUT_OF_RANGE),
-        assert.rejects(queued, OUT_OF_RANGE),
+        assert.rejects(blocked, OUT_OF_RANGE),
       ])
       assert.deepStrictEqual(
         errors.map(err => err.message),

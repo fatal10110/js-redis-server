@@ -42,8 +42,9 @@ import {
  *    are the mock's synthetic `host:port`s, reachable only over its virtual
  *    transport (see {@link openSocketlessStream}), and a setup that has to
  *    hand a test a real port (raw-tcp standalone, requirepass servers) throws
- *    {@link SocketlessUnsupportedError}. `REDIS_COMPAT` is ignored — the
- *    socketless factories take no profile. Divergences are listed in
+ *    {@link SocketlessUnsupportedError}. `REDIS_COMPAT` is ignored: this
+ *    harness does not pass it to the factories' `compatibility` option, so
+ *    they run at the default profile. Divergences are listed in
  *    `tests-integration/socketless/known-gaps.ts` (#412).
  */
 export type TestBackend = 'mock' | 'real' | 'socketless'

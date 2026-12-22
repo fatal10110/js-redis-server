@@ -960,7 +960,10 @@ export class NodeRedisMockClient extends CommandRunner {
    *
    * When the server refuses the handshake, connect() rejects and the client is
    * closed, as node-redis' with `reconnectStrategy: false` (by default the real
-   * client retries for ever).
+   * client retries for ever). One difference: commands issued while that
+   * connect() runs all reject with its error here. The real client writes them
+   * in one batch with the handshake, so the server still answers those that do
+   * not block.
    */
   async connect(): Promise<this> {
     if (!this.closed) {
@@ -999,7 +1002,10 @@ export class NodeRedisMockClient extends CommandRunner {
     }
   }
 
-  /** Close after a refused handshake; what was issued meanwhile rejects with it. */
+  /**
+   * Close after a refused handshake; what was issued meanwhile rejects with it
+   * (for non-blocking commands a divergence, see {@link connect}).
+   */
   private async failReopen(err: Error): Promise<void> {
     this.closed = true
     this.closeCount += 1
