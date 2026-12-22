@@ -84,6 +84,11 @@ export type RedisStreamConsumer = {
   name: Buffer
   seenAt: number
   activeAt: number | null
+  /**
+   * Created by a read or claim that gave it no entry, which real Redis does
+   * not propagate: the replicas learn of it with its first entry.
+   */
+  unpropagated?: boolean
 }
 
 export type RedisStreamPendingEntry = {
@@ -243,6 +248,7 @@ export function cloneRedisDataValue(
                     name: Buffer.from(consumer.name),
                     seenAt: consumer.seenAt,
                     activeAt: consumer.activeAt,
+                    ...(consumer.unpropagated && { unpropagated: true }),
                   },
                 ]),
               ),

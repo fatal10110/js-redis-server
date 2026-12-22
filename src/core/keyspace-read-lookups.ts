@@ -11,18 +11,24 @@ import type { RedisDataValue } from '../state/data-types'
  * exist, when `notify-keyspace-events` enables the class. Runs as the
  * command is called, after the policies: a command queued by MULTI
  * announces its misses when EXEC runs it.
+ *
+ * A write command that is propagated misses the same keys on the replicas,
+ * which publish them under their own flags; so its misses are recorded
+ * whatever this server's flags are.
  */
 export function announceKeyMisses(
   plan: CommandPlan,
   ctx: RedisExecutionContext,
 ): void {
   const flags = ctx.server.notifyKeyspaceEvents
-  if (!flags.has('m') || (!flags.has('K') && !flags.has('E'))) {
+  const { name } = plan.definition
+  const replayed = name in WRITE_READ_KEYS && !PROPAGATED_AS_SET.has(name)
+  if (!replayed && (!flags.has('m') || (!flags.has('K') && !flags.has('E')))) {
     return
   }
   const db = ctx.db
   const profile = ctx.server.profile
-  const refuses = REFUSES[plan.definition.name]
+  const refuses = REFUSES[name]
   for (const key of readLookupKeys(plan, profile)) {
     const type = db.getType(key)
     if (type !== null) {
@@ -32,9 +38,9 @@ export function announceKeyMisses(
       }
       continue
     }
-    db.announceKeyMiss(key)
+    db.announceKeyMiss(key, replayed)
     // XREADGROUP answers NOGROUP at the first stream that is missing.
-    if (plan.definition.name === 'xreadgroup') {
+    if (name === 'xreadgroup') {
       return
     }
   }
@@ -167,6 +173,9 @@ const WRITE_READ_KEYS: Readonly<Record<string, ReadKeys>> = {
   xclaim: first,
   xautoclaim: first,
 }
+
+/** Propagated as a plain SET, which looks nothing up for reading. */
+const PROPAGATED_AS_SET: ReadonlySet<string> = new Set(['set', 'getset'])
 
 type Refuses = (
   type: RedisDataValue['type'],

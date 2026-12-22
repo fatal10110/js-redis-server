@@ -285,7 +285,11 @@ export const incrbyfloatCommand = defineCommand({
 
     // ld2string(…, LD_STR_HUMAN): the reply and the stored value (#543).
     const valueBuf = Buffer.from(formatIncrByFloatResult(next))
-    ctx.db.setString(args.key, valueBuf, { keepTtl: true })
+    ctx.db.setString(args.key, valueBuf, {
+      keepTtl: true,
+      // Propagated as SET.
+      replicaEvents: ['set'],
+    })
     return bulk(valueBuf)
   },
 })

@@ -1009,7 +1009,7 @@ function readSortPattern(
   const { key, field } = expandSortPattern(pattern, wildcard, element)
   const type = db.getType(key)
   if (type === null) {
-    if (announceMiss) db.announceKeyMiss(key)
+    if (announceMiss) db.announceKeyMiss(key, true)
     return null
   }
   if (field) {

@@ -3,6 +3,7 @@ import { errors } from '../../core/redis-error'
 import type { RedisDatabase } from '../../state/database'
 import type { StreamLagRules } from '../../state/stream-groups'
 import type {
+  RedisStreamConsumer,
   RedisStreamConsumerGroup,
   RedisStreamData,
   StoredView,
@@ -91,6 +92,11 @@ export function requireStreamGroup(
  * consumer silently (`stream.implicit-consumer-event`). Like XGROUP
  * CREATECONSUMER it leaves a WATCH on the stream intact. The caller has
  * already validated that the group exists.
+ *
+ * `propagatedAs` is the command that creates the consumer on the replicas:
+ * `xgroup` for XGROUP CREATECONSUMER (a NOACK read), which announces it there
+ * on every version, `xclaim` for the XCLAIM of an entry already claimed. With
+ * `null` they learn of it only once an entry goes to it.
  */
 export function createConsumerIfMissing(
   db: RedisDatabase,
@@ -99,16 +105,24 @@ export function createConsumerIfMissing(
   consumerName: Buffer,
   now: number,
   profile: CompatibilityProfile,
+  propagatedAs: 'xgroup' | 'xclaim' | null,
 ): void {
+  const consumer: RedisStreamConsumer = {
+    name: Buffer.from(consumerName),
+    seenAt: now,
+    activeAt: null,
+    ...(propagatedAs === null && { unpropagated: true }),
+  }
   if (!profile.has('stream.implicit-consumer-event')) {
     db.updateStream(key, stream => {
       const group = streamGroup(stream.value, groupName)
       if (!group) return
-      stream.addConsumerSilently(group, bufferId(consumerName), {
-        name: Buffer.from(consumerName),
-        seenAt: now,
-        activeAt: null,
-      })
+      if (
+        stream.addConsumerSilently(group, bufferId(consumerName), consumer) &&
+        propagatedAs === 'xgroup'
+      ) {
+        stream.announceOnReplica('xgroup-createconsumer')
+      }
     })
     return
   }
@@ -116,11 +130,8 @@ export function createConsumerIfMissing(
   db.withOrigin('xgroup-createconsumer').updateStream(key, stream => {
     const group = streamGroup(stream.value, groupName)
     if (!group) return
-    stream.addConsumer(group, bufferId(consumerName), {
-      name: Buffer.from(consumerName),
-      seenAt: now,
-      activeAt: null,
-    })
+    stream.addConsumer(group, bufferId(consumerName), consumer)
+    if (propagatedAs === null) stream.announceOnReplica()
   })
 }
 

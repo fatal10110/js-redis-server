@@ -356,7 +356,8 @@ any write a script on a replica makes, is refused with `-READONLY`; whether a
 call is a write is
 [`isWriteCommand`](../src/core/write-command.ts), which reads the real command
 table and the flags a script or function declares. Function libraries replicate
-to the replicas like the keyspace does ([`src/cluster.ts`](../src/cluster.ts)). Inside
+to the replicas like the keyspace does ([`src/cluster.ts`](../src/cluster.ts)), and
+on 6.2 so do `SCRIPT LOAD` and `SCRIPT FLUSH`. Inside
 a transaction, the slot of the _first_ keyed command is pinned per-session in a
 `WeakMap` so every subsequent queued command must hash to the same slot.
 
@@ -459,8 +460,9 @@ while the value changes. Stream values store ordered entries plus consumer group
 pending-entry lists, and consumer idle metadata. Key (and hash-field) expiration is handled by
 both an active sweep and a lazy fallback. `RedisServerState` runs a
 background active-expiry pass that sweeps every database under one turn of
-the server's `SerialTurnQueue`; cluster replicas disable their own active sweep and rely on
-the master's replicated deletion. `getLiveEntry` still calls
+the server's `SerialTurnQueue`; a cluster replica's databases (`replica: true`)
+expire nothing: a key or field past its deadline reads as missing there, and
+stays until the master's deletion arrives. On a master, `getLiveEntry` still calls
 [`evictIfExpired`](../src/state/database.ts) on reads that encounter an
 expired key before the next sweep. Either path deletes the entry and emits an
 `evict` mutation event so `WATCH` observes expiry exactly like a real delete.
@@ -488,7 +490,15 @@ and blocked clients use (#379). `propagate` is its replication counterpart
 (real Redis' `alsoPropagate` without `signalModifiedKey` or a notification):
 it carries the key's whole new value, cloned lazily like a `write`'s, goes to
 global listeners only, publishes nothing, and the cluster replication link
-stores it on the replica like a `write` (#495). The
+stores it on the replica like a `write` (#495). A replica applies each event of
+its master with `RedisDatabase.applyReplicated`, which emits it again on the
+replica's own bus, so the replica publishes it under its own
+`notify-keyspace-events` (#752). Real Redis names it after the command the
+master propagated, so where that is another one (`INCRBYFLOAT` as `SET`, `SPOP`
+as `SREM`s) the event carries `replicaEvents` (`announceOnReplica` in an
+`update*` mutator); an expiry becomes a `del`. The first event of a command
+that is propagated as it is carries `missedKeys`, the read lookups the replica
+misses too (`keymiss`). An `unpropagated` event is not replicated at all. The
 [`KeyspaceNotifier`](../src/state/keyspace-notifier.ts) subscribes to this
 bus and republishes mutations as Redis keyspace/keyevent notifications through
 the `RedisPubSubBroker` when `notify-keyspace-events` is enabled. Lifecycle

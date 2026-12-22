@@ -499,7 +499,16 @@ function setexHashFields(
   // existence with expiry, and skipping any mutating call when the condition
   // fails means the framework never persists a hash for a previously-missing
   // key (see keyspace.ts's dirty/committed tracking).
-  const conditionMet = ctx.db.withOrigin('hset').updateHash(args.key, hash => {
+  //
+  // Real Redis propagates a time already past as the HDEL of the fields that
+  // existed: nothing when there were none.
+  const past = plan.kind === 'expireAt' && plan.at <= now
+  const replaced = past ? countLiveFields(args, now, ctx) : 0
+  const db = (event: string) => {
+    const origin = ctx.db.withOrigin(event)
+    return past && replaced === 0 ? origin.unpropagated() : origin
+  }
+  const conditionMet = db('hset').updateHash(args.key, hash => {
     if (args.condition) {
       const met = args.pairs.every(({ field }) => {
         const exists = hash.hasField(field)
@@ -514,6 +523,7 @@ function setexHashFields(
     for (const { field, value } of args.pairs) {
       hash.setField(field, value, options, rules)
     }
+    if (past) hash.announceOnReplica()
     return true
   })
 
@@ -524,18 +534,38 @@ function setexHashFields(
   // Real Redis announces the TTL as its own event after `hset`: `hexpire`,
   // or `hdel` (then `del` if the hash empties) for a time already past.
   if (plan.kind === 'expireAt') {
-    const expired = plan.at <= now
-    ctx.db
-      .withOrigin(expired ? 'hdel' : 'hexpire')
-      .updateHash(args.key, hash => {
-        for (const { field } of args.pairs) {
-          if (expired) hash.deleteField(field)
-          else hash.setFieldExpiration(field, plan.at, rules)
-        }
-      })
+    db(past ? 'hdel' : 'hexpire').updateHash(args.key, hash => {
+      for (const { field } of args.pairs) {
+        if (past) hash.deleteField(field)
+        else hash.setFieldExpiration(field, plan.at, rules)
+      }
+      if (past) announceFieldDeletions(hash, replaced, profile)
+    })
   }
 
   return integer(1)
+}
+
+function countLiveFields(
+  { key, pairs }: HsetexArgs,
+  now: number,
+  ctx: RedisExecutionContext,
+): number {
+  const stored = ctx.db.readHash(key)?.fields
+  const ids = new Set(pairs.map(({ field }) => field.toString('hex')))
+  return Array.from(ids, id => stored?.get(id)).filter(
+    field => field && (field.expiresAt === undefined || field.expiresAt > now),
+  ).length
+}
+
+/** `count` fields were deleted for a time already past: see the gate. */
+function announceFieldDeletions(
+  hash: TrackedHashData,
+  count: number,
+  profile: CompatibilityProfile,
+): void {
+  const deletions = profile.has('hash.expired-fields-one-hdel') ? 1 : count
+  hash.announceOnReplica(...Array<string>(deletions).fill('hdel'))
 }
 
 function persistHashFields(
@@ -727,7 +757,8 @@ function expireHashFields(
   const origin = expiresAt <= now ? 'hdel' : 'hexpire'
   const rules = hashEncodingRules(ctx.server)
   return ctx.db.withOrigin(origin).updateHash(args.key, hash => {
-    return array(
+    let deleted = 0
+    const replies = array(
       parsedArgs.fields.map(field => {
         const entry = hash.getField(field)
         if (!entry) {
@@ -742,6 +773,7 @@ function expireHashFields(
 
         if (expiresAt <= now) {
           hash.deleteField(field)
+          deleted++
           return RedisValue.integer(2)
         }
 
@@ -749,6 +781,8 @@ function expireHashFields(
         return RedisValue.integer(1)
       }),
     )
+    if (deleted > 0) announceFieldDeletions(hash, deleted, ctx.server.profile)
+    return replies
   })
 }
 
@@ -788,6 +822,7 @@ function getexHashFields(
   const values = ctx.db
     .withOrigin(hgetexEvent(plan, now))
     .updateHash(args.key, hash => {
+      let deleted = 0
       const replies: RedisValue[] = []
       for (const field of args.fields) {
         const entry = hash.getField(field)
@@ -802,11 +837,13 @@ function getexHashFields(
         if (plan.kind === 'expireAt') {
           if (plan.at <= now) {
             hash.deleteField(field)
+            deleted++
           } else {
             hash.setFieldExpiration(field, plan.at, rules)
           }
         }
       }
+      if (deleted > 0) announceFieldDeletions(hash, deleted, ctx.server.profile)
       return replies
     })
 
@@ -1367,6 +1404,8 @@ export const hincrbyfloatCommand = defineCommand({
         { forceDirty: true, keepTtl: true },
         rules,
       )
+      // Propagated as HSET.
+      hash.announceOnReplica('hset')
       return valueBuf
     })
     return bulk(result)

@@ -15,7 +15,8 @@ import { cloneRedisDataValue, type RedisDataValue } from './data-types'
  * (see `RedisDatabase.withOrigin`); keyspace notifications name write events
  * after it, unless `notification` (the command's definition) says otherwise.
  * Absent for a mutation made through the database itself rather
- * than a command's handle — active expiry and replication. A command that
+ * than a command's handle — active expiry; on a replica, a replicated write
+ * has the name real Redis' replica gives it. A command that
  * writes into a database other than its own (MOVE, COPY ... DB) tags that one
  * itself with `withOrigin`.
  *
@@ -27,6 +28,18 @@ import { cloneRedisDataValue, type RedisDataValue } from './data-types'
  * `viaScript` marks a change made by a script's `redis.call`: real Redis
  * makes it on the script's own client, so a BCAST NOLOOP caller still hears
  * of it (redis@7.2.4:src/tracking.c `trackingRememberKeyToBroadcast`).
+ *
+ * `replicaEvents` names what a replica publishes for the change instead of the
+ * event's own name, where real Redis propagates it as other commands
+ * (INCRBYFLOAT as SET, SPOP as SREMs): one event per propagated command, none
+ * for an empty list. See `RedisDatabase.applyReplicated`.
+ *
+ * `missedKeys`, on the first event of a command that is propagated as it is,
+ * are the keys it looked up for reading and did not find: a replica runs the
+ * command too, so it publishes their `keymiss` before the event.
+ *
+ * `unpropagated` marks a change real Redis does not propagate at all: the
+ * replicas neither apply nor publish it.
  */
 export type RedisMutationEvent = (
   | {
@@ -114,6 +127,9 @@ export type RedisMutationEvent = (
   notification?: CommandNotification
   client?: object
   viaScript?: boolean
+  replicaEvents?: readonly string[]
+  missedKeys?: readonly Buffer[]
+  unpropagated?: boolean
 }
 
 export type RedisMutationListener = (event: RedisMutationEvent) => void
