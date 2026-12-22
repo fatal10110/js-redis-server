@@ -199,6 +199,7 @@ export type FeatureId =
   | 'xreadgroup.unblocked-error'
   | 'xsetid.max-deleted-check'
   | 'glob.nesting-limit'
+  | 'client.pending-close-ignores-pushes'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

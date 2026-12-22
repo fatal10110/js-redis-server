@@ -1,6 +1,6 @@
 import type { CommandPlan } from './command-definition'
 import { CommandExecutor } from './command-executor'
-import { applyClientReplyMode } from './client-reply'
+import { applyClientReplyMode, dropsReply } from './client-reply'
 import {
   createAbortError,
   createDefaultParkHandler,
@@ -40,7 +40,8 @@ export type ClientSessionOptions = {
   nodeRole?: RedisClusterNodeRole
   signal?: AbortSignal
   park?: ParkHandler
-  closeConnection?: (reason?: string) => void
+  /** `dropOutput`: without the output that is not written yet. */
+  closeConnection?: (reason?: string, dropOutput?: boolean) => void
   /** Receives internal errors; `console.error` does without one. */
   logger?: Pick<Logger, 'error'>
 }
@@ -189,7 +190,7 @@ export class ClientSession implements RedisClientSession {
   private readonly signalSource?: AbortController
   private readonly nodeRole?: RedisClusterNodeRole
   private readonly parkHandler: ParkHandler
-  private readonly closeConnection?: (reason?: string) => void
+  private readonly closeConnection?: ClientSessionOptions['closeConnection']
   private readonly logger?: Pick<Logger, 'error'>
   private selectedDatabaseId: number
   private sessionMode: ClientSessionMode = 'normal'
@@ -245,6 +246,7 @@ export class ClientSession implements RedisClientSession {
    * must not run.
    */
   private closing = false
+  private closeIsPending = false
   private readonly parkListeners = new Set<() => void>()
   /**
    * While EXEC runs its queue: how many commands it holds. Redis keeps the
@@ -283,6 +285,10 @@ export class ClientSession implements RedisClientSession {
 
     this.server.getDatabase(this.selectedDatabaseId)
     this.unregisterClientSession = this.server.registerClientSession(this)
+  }
+
+  get closePending(): boolean {
+    return this.closeIsPending
   }
 
   get selectedDatabase(): number {
@@ -482,6 +488,10 @@ export class ClientSession implements RedisClientSession {
    * older versions write them into the output buffer as they happen, inside
    * the array ahead of the item that produced them. Each item's `afterReply`
    * and `trailingFrames` move to the EXEC reply (#509).
+   *
+   * After a CLIENT KILL of this connection the rest of the queue still runs,
+   * but nothing is added to the output any more (`CLIENT_CLOSE_AFTER_REPLY`):
+   * the array ends there, under a header that counts every command.
    */
   async executeTransaction(
     plans: readonly CommandPlan[],
@@ -516,6 +526,7 @@ export class ClientSession implements RedisClientSession {
     const heldPushes: RedisResult[] = []
     const afterReplies: (() => void)[] = []
     let disconnect = false
+    let incomplete = false
     let dropOutput = false
     const pushesAfterReply = this.server.profile.has(
       'pubsub.resp3-publish-reply-first',
@@ -548,6 +559,16 @@ export class ClientSession implements RedisClientSession {
         this.transactionPushes = null
       }
 
+      if (result.options?.afterReply) {
+        afterReplies.push(result.options.afterReply)
+      }
+      dropOutput ||= Boolean(result.options?.dropOutput)
+      if (disconnect) {
+        incomplete = true
+        continue
+      }
+      disconnect = closesConnection(result)
+
       this.appendTransactionValue(
         result.value,
         values,
@@ -569,11 +590,6 @@ export class ClientSession implements RedisClientSession {
       }
 
       trailingFrames.push(...(result.options?.trailingFrames ?? []))
-      if (result.options?.afterReply) {
-        afterReplies.push(result.options.afterReply)
-      }
-      disconnect ||= closesConnection(result)
-      dropOutput ||= Boolean(result.options?.dropOutput)
     }
 
     // The rest of the queue has run, but nothing is left to answer.
@@ -586,15 +602,18 @@ export class ClientSession implements RedisClientSession {
       trailingFrames,
       heldPushes,
       afterReplies,
-      disconnect,
+      { disconnect, incomplete },
     )
-    if (!preEncode) {
+    if (!preEncode && !incomplete) {
       return RedisResult.create(value, options)
     }
 
     return RedisResult.preEncoded(
       value,
-      encodeTransactionArray(encodedValues.map(encode => encode())),
+      encodeTransactionArray(
+        plans.length,
+        encodedValues.map(encode => encode()),
+      ),
       options,
     )
   }
@@ -603,7 +622,7 @@ export class ClientSession implements RedisClientSession {
     trailingFrames: readonly RedisValue[],
     heldPushes: readonly RedisResult[],
     afterReplies: readonly (() => void)[],
-    disconnect: boolean,
+    { disconnect, incomplete }: { disconnect: boolean; incomplete: boolean },
   ): RedisResultOptions | undefined {
     if (
       trailingFrames.length === 0 &&
@@ -618,6 +637,7 @@ export class ClientSession implements RedisClientSession {
       ...(trailingFrames.length > 0 ? { trailingFrames } : {}),
       // A queued command closes the connection only once EXEC is answered.
       ...(disconnect ? { disconnect } : {}),
+      ...(incomplete ? { incomplete } : {}),
       afterReply: () => {
         for (const push of heldPushes) {
           this.enqueuePush(push)
@@ -870,6 +890,9 @@ export class ClientSession implements RedisClientSession {
     }
 
     const unsubscribe = this.server.monitorFeed.subscribe(event => {
+      if (this.closePending) {
+        return
+      }
       const line = frame(event)
       if (event.clientId === this.id && this.ownMonitorLines) {
         this.ownMonitorLines.push(line)
@@ -914,6 +937,15 @@ export class ClientSession implements RedisClientSession {
 
   enqueuePush(result: RedisResult, beforeReply = false): void {
     if (this.pushQueueClosed || this.signal.aborted) {
+      return
+    }
+
+    // The message is dropped either way. Redis schedules the write all the
+    // same, finds nothing to write and closes.
+    if (this.closePending) {
+      if (!this.server.profile.has('client.pending-close-ignores-pushes')) {
+        this.disconnect('pending close')
+      }
       return
     }
 
@@ -994,6 +1026,11 @@ export class ClientSession implements RedisClientSession {
       turn.release()
       throw createAbortError()
     }
+    // Input after a close still pending is never read: no reply either.
+    if (this.closePending) {
+      turn.release()
+      return RedisResult.create(RedisValue.null(), { omitReply: true })
+    }
     // Call-scoped: re-installed whenever this call gets the turn back, so
     // overlapping calls (one parked, another running) never swap lines.
     const ownLines: RedisResult[] | null = this.monitoring ? [] : null
@@ -1052,11 +1089,13 @@ export class ClientSession implements RedisClientSession {
       this.lastCommandName = commandName
       this.lastInteraction = Date.now()
       const ctx = this.createExecutionContext(turnAccess)
+      const droppedFromStart = dropsReply(this)
       // CLIENT REPLY OFF / SKIP drop the reply of every command processed,
       // refused ones included, as real Redis checks before writing any reply.
       result = applyClientReplyMode(
         this,
         await this.executor.executeRaw(rawCommand, rawArgs, ctx),
+        droppedFromStart,
       )
       // ASKING lasts one command (`resetClient`): any other command clears
       // it once processed, refused or not, unless it leaves the client in
@@ -1071,10 +1110,14 @@ export class ClientSession implements RedisClientSession {
       deliverTracking = this.server.clientTracking.afterCommand(
         this,
         isClientCommand(rawCommand),
+        closesConnection(result),
       )
       // Only an owner that closes on such a reply handed over a way to.
       if (this.closeConnection && closesConnection(result)) {
         this.closing = true
+      }
+      if (result?.options?.closePending) {
+        this.closeIsPending = true
       }
       turn?.release()
       // A throw has no reply to wait for.
@@ -1196,7 +1239,7 @@ export class ClientSession implements RedisClientSession {
       return result
     }
 
-    const deliver = !closesConnection(result)
+    const deliver = !closesConnection(result) && !result.options?.closePending
     const afterReply = result.options?.afterReply
     return new RedisResult(
       result.value,
@@ -1302,6 +1345,13 @@ export class ClientSession implements RedisClientSession {
       return
     }
 
+    this.close()
+  }
+
+  kill(reason = 'client killed'): void {
+    this.closeConnection?.(reason, true)
+    // Not left to the transport's read loop, which ends later: whatever runs
+    // next must not serve this client or see it in CLIENT LIST.
     this.close()
   }
 
@@ -1447,9 +1497,10 @@ function pubsubFrame(name: string, items: RedisValue[]): RedisResult {
   return RedisResult.create(RedisValue.push(name, items))
 }
 
-function encodeTransactionArray(encodedValues: readonly Buffer[]): Buffer {
-  return Buffer.concat([
-    Buffer.from(`*${encodedValues.length}\r\n`),
-    ...encodedValues,
-  ])
+/** `count` is what the header says, more than follow if the array is cut. */
+function encodeTransactionArray(
+  count: number,
+  encodedValues: readonly Buffer[],
+): Buffer {
+  return Buffer.concat([Buffer.from(`*${count}\r\n`), ...encodedValues])
 }

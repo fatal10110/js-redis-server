@@ -171,7 +171,8 @@ export async function blockOnKeys<TResult>(
   const outcomes: Array<{ result: TResult } | { error: unknown }> = []
   const command: BlockedCommand = {
     serve(key) {
-      if (outcomes.length > 0) return
+      // Woken, then killed: a client that is gone takes nothing.
+      if (outcomes.length > 0 || ctx.signal.aborted) return
       if (type !== undefined && db.getType(key) !== type) return
       try {
         const result = attempt(reexecutes ? keys : [key])
