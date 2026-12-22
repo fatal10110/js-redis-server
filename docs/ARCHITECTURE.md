@@ -619,11 +619,17 @@ it before it sleeps. It writes earlier in two cases: at 64KB (Redis'
 `NET_MAX_WRITES_PER_EVENT`), and when the batch does not finish within the
 current turn of the event loop, so a command that blocks never holds back the
 replies before it. A close, whoever asks for it, goes through the adapter and
-sends what is buffered first.
+sends what is buffered first. The one exception is a result with `dropOutput`
+(`RedisResult.dropConnection()`), Redis' cross-protocol guard: a client that
+sends `POST` or `Host:` as a command is dropped with nothing sent, as
+`freeClientAsync` does. The executor returns it when lookup fails (7.0+); 6.2
+registers the two names as commands.
 
 `Resp2Server` binds `127.0.0.1` unless given a `host`, and sets `TCP_NODELAY`
 on accepted sockets. It tracks them, so `close()` destroys every connection and
-settles without waiting for clients to leave.
+settles without waiting for clients to leave. `listen()` after `close()` starts
+the server again on the same state (`RedisServerState.reopen()`); a
+`RedisCluster` resyncs its replicas and follows the masters again.
 
 A command that throws anything but a `RedisCommandError` has hit a bug in this
 server. [`handleInternalError`](../src/core/internal-error.ts) logs it (the

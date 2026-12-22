@@ -2416,6 +2416,10 @@ export const REDIS_62: CommandTableDelta = {
   hello: { flags: ['noscript', 'loading', 'stale', 'fast', 'no_auth'] },
   hgetall: { flags: ['readonly', 'random'] },
   hkeys: { flags: ['readonly', 'sort_for_script'] },
+  'host:': {
+    flags: ['readonly', 'loading', 'stale'],
+    categories: ['@read', '@slow'],
+  },
   hrandfield: { flags: ['readonly', 'random'] },
   hscan: { flags: ['readonly', 'random'] },
   hvals: { flags: ['readonly', 'sort_for_script'] },
@@ -2429,6 +2433,10 @@ export const REDIS_62: CommandTableDelta = {
   pexpiretime: null,
   pfcount: { flags: ['readonly', 'may_replicate'] },
   ping: { flags: ['stale', 'fast'] },
+  post: {
+    flags: ['readonly', 'loading', 'stale'],
+    categories: ['@read', '@slow'],
+  },
   psubscribe: { flags: ['denyoom', 'pubsub', 'noscript', 'loading', 'stale'] },
   pttl: { flags: ['readonly', 'random', 'fast'] },
   publish: { flags: ['pubsub', 'loading', 'stale', 'fast', 'may_replicate'] },

@@ -214,6 +214,8 @@ function validateOptions(options: RedisClusterOptions): void {
 
 export type ReplicationLink = {
   close(): void
+  /** Undo {@link close}: resync the replica, then follow its master again. */
+  reopen(): void
 }
 
 function createClusterNodeStates(
@@ -267,8 +269,8 @@ function createReplicationLinks(
   return [
     ...master.databases.map((masterDb, index) => {
       const replicaDb = replica.getDatabase(index)
-      syncDatabase(masterDb, replicaDb)
       return new StateReplicationLink<RedisMutationEvent>(
+        () => syncDatabase(masterDb, replicaDb),
         listener => masterDb.subscribe(listener),
         event => applyReplicationEvent(replicaDb, event),
         delayMs,
@@ -276,6 +278,7 @@ function createReplicationLinks(
     }),
     // FUNCTION LOAD / DELETE / RESTORE / FLUSH replicate like any write.
     new StateReplicationLink<{ libraries: RedisFunctionLibrary[] }>(
+      () => replica.functionRegistry.replaceAll(functions.list()),
       listener =>
         functions.subscribe(() => listener({ libraries: functions.list() })),
       ({ libraries }) => replica.functionRegistry.replaceAll(libraries),
@@ -293,19 +296,31 @@ function syncDatabase(master: RedisDatabase, replica: RedisDatabase): void {
 
 /** Applies every change of a master's state to a replica, `delayMs` later. */
 class StateReplicationLink<TEvent extends object> implements ReplicationLink {
-  private readonly unsubscribe: Unsubscribe
+  private unsubscribe?: Unsubscribe
   private readonly timers = new Set<ReturnType<typeof setTimeout>>()
 
   constructor(
-    subscribe: (listener: (event: TEvent) => void) => Unsubscribe,
+    private readonly sync: () => void,
+    private readonly subscribe: (
+      listener: (event: TEvent) => void,
+    ) => Unsubscribe,
     private readonly apply: (event: TEvent) => void,
     private readonly delayMs: number,
   ) {
-    this.unsubscribe = subscribe(event => this.replicate(event))
+    this.reopen()
+  }
+
+  reopen(): void {
+    if (this.unsubscribe) {
+      return
+    }
+    this.sync()
+    this.unsubscribe = this.subscribe(event => this.replicate(event))
   }
 
   close(): void {
-    this.unsubscribe()
+    this.unsubscribe?.()
+    this.unsubscribe = undefined
     for (const timer of this.timers) {
       clearTimeout(timer)
     }

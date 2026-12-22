@@ -231,6 +231,9 @@ export class Resp2SessionAdapter {
       result.options?.afterReply?.()
 
       if (result.options?.close || result.options?.disconnect) {
+        if (result.options.dropOutput) {
+          this.takeOutput()
+        }
         await this.writeOutput()
         this.close('command requested close')
       }
@@ -269,19 +272,25 @@ export class Resp2SessionAdapter {
   }
 
   private writeOutput(): Promise<void> | undefined {
+    const output = this.takeOutput()
+    if (output.length === 0) {
+      return undefined
+    }
+
+    const chunk = output.length === 1 ? output[0] : Buffer.concat(output)
+    return Promise.resolve(this.transport.write(chunk))
+  }
+
+  /** Empty the output buffer: what it held, to write out or to drop. */
+  private takeOutput(): Buffer[] {
     if (this.scheduledFlush) {
       clearImmediate(this.scheduledFlush)
       this.scheduledFlush = undefined
     }
-    if (this.output.length === 0) {
-      return undefined
-    }
-
-    const chunk =
-      this.output.length === 1 ? this.output[0] : Buffer.concat(this.output)
+    const output = this.output
     this.output = []
     this.outputBytes = 0
-    return Promise.resolve(this.transport.write(chunk))
+    return output
   }
 
   private logError(err: unknown): void {

@@ -55,6 +55,9 @@ export function parseArgs(args: string[]): CliOptions {
 
     if (arg === '--mode') {
       const value = args[++i]
+      if (!value) {
+        throw new Error('Missing value for --mode')
+      }
       if (value !== 'single' && value !== 'cluster') {
         throw new Error(`Invalid mode "${value}"`)
       }
@@ -110,11 +113,11 @@ function parseInteger(value: string | undefined, name: string): number {
   if (!value) {
     throw new Error(`Missing value for ${name}`)
   }
-  const parsed = Number(value)
-  if (!Number.isInteger(parsed)) {
+  // `Number()` alone also reads `1e3`, `0x1F90` and `' 7777 '`.
+  if (!/^-?\d+$/.test(value)) {
     throw new Error(`Invalid value for ${name}: ${value}`)
   }
-  return parsed
+  return Number(value)
 }
 
 function validatePort(port: number, name: string): void {
@@ -172,7 +175,7 @@ General:
   --host <address>       Address to bind (default 127.0.0.1; 0.0.0.0 accepts
                          connections on every interface)
   --compat <preset>       Compatibility profile (or REDIS_COMPAT env)
-  -d, --debug            Enable debug logging
+  -d, --debug            Enable debug logging and error stack traces
   -h, --help             Show help
 `)
 }
@@ -256,7 +259,9 @@ export async function main(argv = process.argv.slice(2)) {
 // so require.main === module works for `npm link` / global installs too.
 if (require.main === module) {
   main().catch(err => {
-    console.error(err)
+    // A bad option or a taken port is the user's to fix: the message says it.
+    const debug = process.argv.some(arg => arg === '--debug' || arg === '-d')
+    console.error(err instanceof Error && !debug ? err.message : err)
     process.exitCode = 1
   })
 }

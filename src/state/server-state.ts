@@ -354,7 +354,7 @@ export class RedisServerState {
    * built with. Data, scripts and functions survived the close, and the Lua
    * runtime is rebuilt on first use, so nothing else needs restoring. A no-op
    * on an open state. Used when a client facade that owns the state is
-   * re-opened by `connect()`.
+   * re-opened by `connect()`, and by a server that listens again.
    */
   reopen(): void {
     if (!this.closed) {
