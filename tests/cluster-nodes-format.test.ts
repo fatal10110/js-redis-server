@@ -64,8 +64,8 @@ async function clusterNodes(): Promise<string> {
 
   const result = await session.execute('cluster', [Buffer.from('nodes')])
   const value = result.value
-  if (value.kind !== 'bulk-string' || value.value === null) {
-    throw new Error(`expected a non-null bulk string, got ${value.kind}`)
+  if (value.kind !== 'verbatim') {
+    throw new Error(`expected a verbatim string, got ${value.kind}`)
   }
   return value.value.toString()
 }

@@ -258,10 +258,30 @@ so the PR body is not a durable home for a breaking-change note.
   (`WrongTypeRedisError`, `UnknownRedisCommandError`, ...), where all were the
   base `RedisCommandError` ([#710]).
 
+- `createNodeRedisMock()` clients: `select()` rejects with the server's error
+  (`ERR DB index is out of range`) and keeps the selected database ([#712]). It
+  used to resolve and remember the refused database, so the next `connect()`
+  failed and left a client that looked open. A `connect()` whose handshake the
+  server refuses (after a refused `multi().select()`) now rejects with that error,
+  emits `'error'` and leaves the client closed.
+- `createNodeRedisMock()` clients honour the `bufferMode` argument of `subscribe`,
+  `pSubscribe`, `unsubscribe` and `pUnsubscribe` ([#712]): `subscribe(channel,
+  listener, true)` delivers `Buffer`s, where binary payloads used to arrive as
+  damaged strings.
+- `createIoredisMock()`: closing one client no longer closes its `duplicate()`s,
+  standalone or cluster ([#712]). The in-memory server closes with the last open
+  client, so close duplicates too.
+- CLUSTER INFO and CLUSTER NODES are verbatim strings at RESP3, and the metadata
+  of a CLUSTER SLOTS node is an empty map there, as on real servers ([#712]). The
+  `redis-6.2` profile has no such metadata: its node entries are the address, the
+  port and the id.
+
 ### Added
 
 - `host` option on `createRedisServer`, `createRedisMock` (standalone and
   cluster) and `Resp2Server`, and `--host` on the CLI ([#689]).
+- `compatibility` option on `createIoredisMock()` and `createNodeRedisMock()`,
+  standalone and cluster ([#712]). It used to be ignored without a word.
 
 ### Changed
 
@@ -296,6 +316,9 @@ so the PR body is not a durable home for a breaking-change note.
   script's nested error does too. A command the server does not answer (`CLIENT
   REPLY OFF` / `SKIP`) resolves to `undefined`. The type `RedisNativeReply` now
   includes `Error`, and `command()` / `send()` may resolve to `undefined`.
+- Types: `createIoredisMock()` and `createNodeRedisMock()` return the client their
+  options ask for (`Redis` or `Cluster`, `NodeRedisMockClient` or
+  `NodeRedisMockCluster`) instead of a union, so no cast is needed ([#712]).
 
 ## [0.5.0] - 2026-11-01
 
@@ -2840,6 +2863,7 @@ requests they contain.
 [#694]: https://github.com/fatal10110/js-redis-server/issues/694
 [#709]: https://github.com/fatal10110/js-redis-server/issues/709
 [#710]: https://github.com/fatal10110/js-redis-server/issues/710
+[#712]: https://github.com/fatal10110/js-redis-server/issues/712
 [unreleased]: https://github.com/fatal10110/js-redis-server/compare/v0.5.0...HEAD
 [0.5.0]: https://github.com/fatal10110/js-redis-server/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/fatal10110/js-redis-server/compare/v0.3.0...v0.4.0

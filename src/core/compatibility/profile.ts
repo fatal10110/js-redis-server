@@ -90,6 +90,7 @@ export type FeatureId =
   | 'cluster.standalone-readonly-allowed'
   | 'cluster.info-links-buffer-line'
   | 'cluster.info-node-fail-counts'
+  | 'cluster.slots-node-metadata'
   | 'cluster.crossslot-before-unserved'
   | 'cluster.ask-at-exec'
   | 'cluster.migrating-mixed-keys-tryagain'

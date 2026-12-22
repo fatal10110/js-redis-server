@@ -1,5 +1,6 @@
 import { createRedisCommandExecutor } from '../commands'
 import { buildClusterNodes } from '../cluster'
+import type { CompatibilitySpec } from '../core/compatibility'
 import {
   createVirtualConnection,
   type VirtualConnection,
@@ -18,12 +19,24 @@ const DEFAULT_HOST = '127.0.0.1'
 const DEFAULT_DATABASE_COUNT = 16
 const DEFAULT_CLUSTER_BASE_PORT = 7000
 
+type IoredisMockServerOptions = {
+  /** Redis/Valkey version to emulate (defaults to `redis-8.0`). */
+  compatibility?: CompatibilitySpec
+  /** Pre-populate the keyspace before the client connects. */
+  seed?: readonly SeedEntry[]
+}
+
+export type CreateIoredisMockStandaloneOptions = IoredisMockServerOptions & {
+  cluster?: false
+  databaseCount?: number
+}
+
+export type CreateIoredisMockClusterOptions = IoredisMockServerOptions & {
+  cluster: { masters: number; replicasPerMaster?: number }
+}
+
 export type CreateIoredisMockOptions =
-  | { cluster?: false; databaseCount?: number; seed?: readonly SeedEntry[] }
-  | {
-      cluster: { masters: number; replicasPerMaster?: number }
-      seed?: readonly SeedEntry[]
-    }
+  CreateIoredisMockStandaloneOptions | CreateIoredisMockClusterOptions
 
 /**
  * A drop-in, socketless `ioredis` client (standalone or `Cluster`) backed by the
@@ -32,22 +45,32 @@ export type CreateIoredisMockOptions =
  * shaping, pipelines, `multi`, pub/sub, and `scanStream` all work for free — no
  * TCP socket and no port bind.
  *
+ * Each client closes on its own, `duplicate()`s included, as clients of one real
+ * server do; the in-memory server closes with the last of them.
+ *
  * `ioredis` is an optional peer dependency, imported lazily, so the core stays
  * dependency-free.
  */
+export function createIoredisMock(
+  options: CreateIoredisMockClusterOptions,
+): Promise<RedisCluster>
+export function createIoredisMock(
+  options?: CreateIoredisMockStandaloneOptions,
+): Promise<RedisClient>
+export function createIoredisMock(
+  options?: CreateIoredisMockOptions,
+): Promise<RedisClient | RedisCluster>
 export async function createIoredisMock(
   options: CreateIoredisMockOptions = {},
 ): Promise<RedisClient | RedisCluster> {
   const ioredis = await loadIoredis()
 
-  if ('cluster' in options && options.cluster) {
-    return createClusterMock(ioredis, options.cluster, options.seed)
+  if (options.cluster) {
+    return createClusterMock(ioredis, options.cluster, options)
   }
 
-  const databaseCount =
-    ('databaseCount' in options && options.databaseCount) ||
-    DEFAULT_DATABASE_COUNT
-  return createStandaloneMock(ioredis, databaseCount, options.seed)
+  const databaseCount = options.databaseCount || DEFAULT_DATABASE_COUNT
+  return createStandaloneMock(ioredis, databaseCount, options)
 }
 
 /**
@@ -159,10 +182,10 @@ function buildConnectorClass(
 async function createStandaloneMock(
   ioredis: IoredisModule,
   databaseCount: number,
-  seed?: readonly SeedEntry[],
+  { compatibility, seed }: IoredisMockServerOptions,
 ): Promise<RedisClient> {
-  const state = new RedisServerState({ databaseCount })
-  const executor = createRedisCommandExecutor()
+  const state = new RedisServerState({ databaseCount, compatibility })
+  const executor = createRedisCommandExecutor({ compatibility })
 
   if (seed) {
     await seedStandalone(state, seed)
@@ -185,7 +208,7 @@ async function createStandaloneMock(
     maxRetriesPerRequest: 1,
   })
 
-  attachTeardown(redis, () =>
+  closeWithLastClient(redis, () =>
     Promise.all([tracker.closeAll(), Promise.resolve(state.close())]),
   )
   return redis
@@ -194,12 +217,13 @@ async function createStandaloneMock(
 async function createClusterMock(
   ioredis: IoredisModule,
   options: { masters: number; replicasPerMaster?: number },
-  seed?: readonly SeedEntry[],
+  { compatibility, seed }: IoredisMockServerOptions,
 ): Promise<RedisCluster> {
   const built = buildClusterNodes({
     masters: options.masters,
     replicasPerMaster: options.replicasPerMaster ?? 0,
     basePort: DEFAULT_CLUSTER_BASE_PORT,
+    compatibility,
   })
 
   if (seed) {
@@ -245,7 +269,7 @@ async function createClusterMock(
   )
   connectSubscribersInMemory(cluster, Connector)
 
-  attachTeardown(cluster, async () => {
+  closeWithLastClient(cluster, async () => {
     await tracker.closeAll()
     for (const link of built.replicationLinks) {
       link.close()
@@ -317,36 +341,62 @@ function connectSubscribersInMemory(
 }
 
 /**
- * Drain the in-memory pipelines whenever the client is closed. Both `quit()` and
- * `disconnect()` are wrapped so the virtual connections and server state are torn
- * down no matter which path the consumer (or ioredis itself) takes.
+ * Run `teardown` once `client` and every `duplicate()` made from it, directly or
+ * not, are closed. Until then a closing client only ends its own connections,
+ * which ioredis does itself. Both `quit()` and `disconnect()` are wrapped, so
+ * the virtual connections and server state are torn down no matter which path
+ * the consumer (or ioredis itself) takes.
  */
-function attachTeardown(
+function closeWithLastClient(
   client: RedisClient | RedisCluster,
   teardown: () => Promise<unknown>,
 ): void {
-  let torn = false
-  const runTeardown = async () => {
-    if (torn) {
-      return
+  const open = new Set<RedisClient | RedisCluster>()
+
+  const release = async (closed: RedisClient | RedisCluster) => {
+    if (open.delete(closed) && open.size === 0) {
+      await teardown()
     }
-    torn = true
-    await teardown()
   }
 
-  const originalQuit = client.quit.bind(client)
-  const originalDisconnect = client.disconnect.bind(client)
+  const track = (tracked: RedisClient | RedisCluster) => {
+    open.add(tracked)
 
-  client.quit = (async (...args: unknown[]) => {
-    const reply = await (originalQuit as (...a: unknown[]) => Promise<unknown>)(
-      ...args,
-    )
-    await runTeardown()
-    return reply
-  }) as typeof client.quit
+    const originalQuit = tracked.quit.bind(tracked)
+    const originalDisconnect = tracked.disconnect.bind(tracked)
+    const originalConnect = tracked.connect.bind(tracked)
+    const originalDuplicate = tracked.duplicate.bind(tracked) as (
+      ...args: unknown[]
+    ) => RedisClient | RedisCluster
 
-  client.disconnect = ((...args: unknown[]) => {
-    ;(originalDisconnect as (...a: unknown[]) => void)(...args)
-    void runTeardown()
-  }) as typeof client.disconnect
+    tracked.quit = (async (...args: unknown[]) => {
+      try {
+        return await (originalQuit as (...a: unknown[]) => Promise<unknown>)(
+          ...args,
+        )
+      } finally {
+        // Also when it rejects: the connection was already gone.
+        await release(tracked)
+      }
+    }) as typeof tracked.quit
+
+    tracked.disconnect = ((...args: unknown[]) => {
+      ;(originalDisconnect as (...a: unknown[]) => void)(...args)
+      void release(tracked)
+    }) as typeof tracked.disconnect
+
+    // A closed client can be connected again.
+    tracked.connect = ((...args: unknown[]) => {
+      open.add(tracked)
+      return (originalConnect as (...a: unknown[]) => Promise<void>)(...args)
+    }) as typeof tracked.connect
+
+    tracked.duplicate = ((...args: unknown[]) => {
+      const duplicate = originalDuplicate(...args)
+      track(duplicate)
+      return duplicate
+    }) as typeof tracked.duplicate
+  }
+
+  track(client)
 }

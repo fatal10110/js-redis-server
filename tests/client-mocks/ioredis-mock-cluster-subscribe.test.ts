@@ -86,14 +86,15 @@ describe('createIoredisMock — cluster pub/sub without a TCP socket', () => {
     }
   })
 
-  test('a duplicate that outlives the mock does not dial its nodes', async () => {
+  test('a duplicate that outlives the original does not dial its nodes', async () => {
     const duplicate = cluster.duplicate()
     await duplicate.subscribe('news')
     const lost = subscriberConnection(duplicate)
 
+    await cluster.quit()
     // ioredis replaces the subscriber connection as soon as it ends.
     const ended = once(lost, 'end')
-    await cluster.quit()
+    lost.disconnect()
     await ended
 
     assert.strictEqual(await duplicate.quit(), 'OK')

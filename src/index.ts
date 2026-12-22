@@ -27,6 +27,8 @@ export { seedCluster, seedStandalone, type SeedEntry } from './seed'
 export {
   createIoredisMock,
   type CreateIoredisMockOptions,
+  type CreateIoredisMockStandaloneOptions,
+  type CreateIoredisMockClusterOptions,
 } from './client-mocks/ioredis-mock'
 export {
   InMemoryRedis,
@@ -48,6 +50,8 @@ export {
   NodeRedisMockCluster,
   NodeRedisMockMulti,
   type CreateNodeRedisMockOptions,
+  type CreateNodeRedisMockStandaloneOptions,
+  type CreateNodeRedisMockClusterOptions,
   type NodeRedisMockClientOptions,
   type NodeRedisMockClusterOptions,
   type NodeRedisCommandArgument,
