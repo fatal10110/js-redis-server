@@ -170,7 +170,7 @@ function blockingZsetMultiPop(
       keys,
       type: 'zset',
       timeoutMs: blockingTimeoutMs(timeoutMs),
-      attempt: () => tryZsetMultiPop(keys, side, count, ctx.db),
+      attempt: from => tryZsetMultiPop(from, side, count, ctx.db),
     },
     () => RedisResult.create(RedisValue.nullArray()),
   )

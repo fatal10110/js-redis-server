@@ -12,6 +12,7 @@ import {
 import { errors } from '../core/redis-error'
 import type { RedisDataValue } from '../state/data-types'
 import type { RedisMutationEvent } from '../state/mutation-events'
+import type { RedisServerState } from '../state/server-state'
 
 /** `setTimeout` takes at most a signed 32-bit delay. */
 const MAX_TIMER_DELAY_MS = 2 ** 31 - 1
@@ -42,13 +43,77 @@ function markBlocked(session: RedisClientSession): () => void {
   }
 }
 
+/** A command inside {@link blockOnKeys}, as the ready keys see it. */
+type BlockedCommand = {
+  /** Try to serve the command now that `key` is ready. */
+  serve(key: Buffer): void
+}
+
+/**
+ * Real Redis' `server.ready_keys`: the keys signalled since the blocked
+ * clients were last served, in the order they first were, each with the
+ * commands it woke in the order they blocked.
+ *
+ * Serving goes key by key, and client by client within a key
+ * (`handleClientsBlockedOnKeys`), not client by client over all its keys: a
+ * client that blocked first on `k1` gets its element even if a later one,
+ * blocked on `k2` and `k1`, was woken before it by `k2`.
+ */
+class ReadyKeys {
+  private readonly keys = new Map<
+    string,
+    { key: Buffer; commands: Set<BlockedCommand> }
+  >()
+
+  add(id: string, key: Buffer, command: BlockedCommand): void {
+    const ready = this.keys.get(id)
+    if (ready) {
+      ready.commands.add(command)
+      return
+    }
+    this.keys.set(id, { key, commands: new Set([command]) })
+  }
+
+  /** Drop a command that is over, and the keys only it was woken by. */
+  forget(command: BlockedCommand): void {
+    for (const [id, { commands }] of this.keys) {
+      if (commands.delete(command) && commands.size === 0) this.keys.delete(id)
+    }
+  }
+
+  /**
+   * Serve every command woken so far. Serving one can make another key ready
+   * (BLMOVE's push), which is served in the next round.
+   */
+  serve(): void {
+    while (this.keys.size > 0) {
+      const round = Array.from(this.keys.values())
+      this.keys.clear()
+      for (const { key, commands } of round) {
+        for (const command of commands) command.serve(key)
+      }
+    }
+  }
+}
+
+const readyKeysByServer = new WeakMap<RedisServerState, ReadyKeys>()
+
+function readyKeysOf(server: RedisServerState): ReadyKeys {
+  let readyKeys = readyKeysByServer.get(server)
+  if (!readyKeys) {
+    readyKeys = new ReadyKeys()
+    readyKeysByServer.set(server, readyKeys)
+  }
+  return readyKeys
+}
+
 export type BlockOnKeysOptions<TResult> = {
   keys: readonly Buffer[]
   /**
    * Only a write that leaves one of `keys` holding this type wakes the waiter,
-   * as in real Redis (7.2+): a key overwritten with another type (`SET k foo`
-   * on a key a `BLPOP` waits on) keeps the client blocked instead of waking it
-   * into a WRONGTYPE reply.
+   * as in real Redis: a key overwritten with another type (`SET k foo` on a
+   * key a `BLPOP` waits on) keeps the client blocked instead of waking it into
+   * a WRONGTYPE reply. The key must still hold it when the waiter is served.
    *
    * Omit it to wake on every change to the keys: any modified-key event
    * (write, delete, expiry, flush, ...) and any `signalKeyReady` on them.
@@ -66,15 +131,16 @@ export type BlockOnKeysOptions<TResult> = {
   /** `undefined` blocks forever. */
   timeoutMs: number | undefined
   /**
-   * Re-run the command's non-blocking attempt; `null` means nothing is ready
-   * yet and the command keeps waiting. Errors (e.g. WRONGTYPE from another of
-   * the keys) propagate, the same as real Redis re-executing the command.
+   * Re-run the command's non-blocking attempt on `from`; `null` means nothing
+   * is ready yet and the command keeps waiting. Errors (e.g. WRONGTYPE from
+   * another of the keys) propagate, the same as real Redis re-executing the
+   * command.
    *
-   * `readyKeys` are the keys signalled since the last attempt, in the order
-   * they first were: before 7.2 real Redis serves a blocked client from
-   * those, one key at a time, instead of re-executing its command.
+   * `from` is all of `keys` where a ready key makes real Redis re-execute the
+   * command (7.2+, `blocking.reexecute-on-wake`), and only the ready key
+   * before, when the client is served straight from it.
    */
-  attempt: (readyKeys: readonly Buffer[]) => TResult | null
+  attempt: (from: readonly Buffer[]) => TResult | null
 }
 
 /**
@@ -89,7 +155,8 @@ export type BlockOnKeysOptions<TResult> = {
  *
  * The wake is reported synchronously through `onWake`, so a turn-aware park
  * handler queues the command's resume the moment the write happens — ahead of
- * any command queued after it, in the order the waiters blocked.
+ * any command queued after it. The first waiter to resume serves all of them
+ * ({@link ReadyKeys}); the others find their outcome when their turn comes.
  */
 export async function blockOnKeys<TResult>(
   ctx: RedisExecutionContext,
@@ -97,31 +164,49 @@ export async function blockOnKeys<TResult>(
 ): Promise<TResult | null> {
   const { keys, type, wakesOn, timeoutMs, attempt } = options
   const deadline = timeoutMs === undefined ? undefined : Date.now() + timeoutMs
-  // Armed only while parked: writes seen while the command is resuming or
-  // re-checking are already reflected in what `attempt` observes.
-  let wake: (() => void) | undefined
-  const readyKeys = new Map<string, Buffer>()
-  const signal = (key: Buffer) => {
-    const id = key.toString('hex')
-    if (!readyKeys.has(id)) readyKeys.set(id, key)
-    wake?.()
+  const db = ctx.db
+  const reexecutes = ctx.server.profile.has('blocking.reexecute-on-wake')
+  const readyKeys = readyKeysOf(ctx.server)
+  const outcomes: Array<{ result: TResult } | { error: unknown }> = []
+  const command: BlockedCommand = {
+    serve(key) {
+      if (outcomes.length > 0) return
+      if (type !== undefined && db.getType(key) !== type) return
+      try {
+        const result = attempt(reexecutes ? keys : [key])
+        if (result !== null) outcomes.push({ result })
+      } catch (error) {
+        // Whoever serves the ready keys may be another client: the error is
+        // this command's reply.
+        outcomes.push({ error })
+      }
+    },
   }
 
-  const db = ctx.db
-  const unsubs = keys.flatMap(key =>
-    type === undefined
-      ? [
-          db.subscribeKey(key, event => {
-            if (!wakesOn || wakesOn(event)) signal(key)
-          }),
-          db.subscribeKeyReady(key, () => signal(key)),
-        ]
-      : [
-          db.subscribeKey(key, event => {
-            if (event.type === 'write' && event.value.type === type) signal(key)
-          }),
-        ],
-  )
+  // Armed only while parked: a command signalled while it is resuming is
+  // served by the round under way.
+  let wake: (() => void) | undefined
+  const unsubs = keys.flatMap(key => {
+    const id = `${db.id}:${key.toString('hex')}`
+    const signal = () => {
+      readyKeys.add(id, key, command)
+      wake?.()
+    }
+    if (type !== undefined) {
+      return [
+        // `valueType`, never `value`: reading that clones the whole value.
+        db.subscribeKey(key, event => {
+          if (event.type === 'write' && event.valueType === type) signal()
+        }),
+      ]
+    }
+    return [
+      db.subscribeKey(key, event => {
+        if (!wakesOn || wakesOn(event)) signal()
+      }),
+      db.subscribeKeyReady(key, signal),
+    ]
+  })
 
   // Blocked from here until the command finishes: a wake that finds nothing
   // ready re-parks without the client ever leaving the blocked state, and
@@ -163,6 +248,13 @@ export async function blockOnKeys<TResult>(
         wake = undefined
       }
 
+      if (woken !== null) readyKeys.serve()
+      const [outcome] = outcomes
+      if (outcome) {
+        if ('error' in outcome) throw outcome.error
+        return outcome.result
+      }
+
       if (woken === null) {
         if (parkMs === remaining) return null
         // A park that gave up long before its step (the non-blocking park
@@ -170,16 +262,11 @@ export async function blockOnKeys<TResult>(
         if (parkMs !== undefined && Date.now() - parkedAt < parkMs / 2) {
           return null
         }
-        continue
       }
-
-      const ready = Array.from(readyKeys.values())
-      readyKeys.clear()
-      const result = attempt(ready)
-      if (result !== null) return result
     }
   } finally {
     unmarkBlocked()
+    readyKeys.forget(command)
     for (const unsub of unsubs) {
       try {
         unsub()
@@ -259,8 +346,10 @@ function wholeMilliseconds(value: BinaryFloat, roundUp: boolean): bigint {
  * - The milliseconds round up from Redis 7.0.8 (`timeout.ceil-ms`) and are
  *   truncated before, so `-0.001` is no timeout everywhere and `0.001` is
  *   no timeout on 6.2; below that, `timeout is negative`.
- * - From 7.2 an end time past LLONG_MAX is out of range; 6.2 / 7.0 let it wrap
- *   into the past, a timeout that expires at once (1 ms here).
+ * - From 7.2 an end time past LLONG_MAX is out of range. 6.2 / 7.0 let it wrap
+ *   to a negative time, which the timeout table sorts as an unsigned one: it
+ *   never comes, so the client blocks forever (redis@7.0.15:src/timeout.c:98,
+ *   149, 181).
  */
 export function parseBlockingTimeout(
   token: Buffer,
@@ -284,7 +373,7 @@ export function parseBlockingTimeout(
   if (whole === 0n) return 0
   if (whole > INT64_MAX - BigInt(Date.now())) {
     if (overflowCheck) throw errors.timeoutOutOfRange()
-    return 1
+    return 0
   }
   return Number(whole)
 }

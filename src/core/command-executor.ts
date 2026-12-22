@@ -297,12 +297,12 @@ export class CommandExecutor {
     ctx: RedisExecutionContext,
   ): RedisResult {
     // EXEC itself with bad arity (e.g. `EXEC foo`) discards the transaction
-    // immediately and replies EXECABORT, matching Redis' execCommandAbort —
-    // distinct from a *queued* command's arity error, which only dirties the
-    // transaction for a later, well-formed EXEC.
+    // immediately and replies EXECABORT, matching Redis' execCommandAbort, even
+    // without MULTI (the watched keys are dropped too). It is distinct from a
+    // *queued* command's arity error, which only dirties the transaction for a
+    // later, well-formed EXEC.
     if (
       err instanceof WrongNumberOfArgumentsError &&
-      ctx.session.mode === 'transaction' &&
       asciiLowerCase(rawCommand.toString()) === 'exec'
     ) {
       ctx.session.discardTransaction()
