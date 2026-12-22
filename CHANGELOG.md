@@ -394,6 +394,16 @@ so the PR body is not a durable home for a breaking-change note.
   `HPTTL` give Valkey's argument errors there: `syntax error` for a wrong
   `numfields`, and no check of the `FIELDS` keyword ([#651]). On Redis they check
   the key's type before their other arguments.
+- `HRANDFIELD` and `ZRANDMEMBER` with a count that covers the collection reply it
+  in the server's order instead of shuffled ([#706]): a hash in insertion order, a
+  sorted set from the highest rank down. A smaller count replies its sample in
+  storage order (a sorted set from the lowest rank up), as Redis 7.2+ and Valkey
+  do for a small collection.
+- A huge negative count of `SRANDMEMBER`, `HRANDFIELD` or `ZRANDMEMBER` no longer
+  exhausts memory ([#706]): the picks are drawn while the reply is written.
+  `SRANDMEMBER s -60000000` used to kill the process. Counts below -(2^32 - 1)
+  answer picks instead of `value is out of range`, an error Redis never sends for
+  them.
 
 ### Added
 
@@ -2969,6 +2979,7 @@ requests they contain.
 [#701]: https://github.com/fatal10110/js-redis-server/issues/701
 [#704]: https://github.com/fatal10110/js-redis-server/issues/704
 [#705]: https://github.com/fatal10110/js-redis-server/issues/705
+[#706]: https://github.com/fatal10110/js-redis-server/issues/706
 [#685]: https://github.com/fatal10110/js-redis-server/issues/685
 [#657]: https://github.com/fatal10110/js-redis-server/issues/657
 [#658]: https://github.com/fatal10110/js-redis-server/issues/658

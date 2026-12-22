@@ -2,12 +2,16 @@ import { RedisResult } from './redis-result'
 import {
   RedisValue,
   bigNumberBytes,
+  randomIndex,
   simpleStringBytes,
   verbatimFormatBytes,
 } from './redis-value'
 import { formatRedisDouble, type DoubleFormatProfile } from './double-format'
 
 export type RespVersion = 2 | 3
+
+/** The size random picks are encoded in, see {@link encodeRedisResultChunks}. */
+const PICKS_CHUNK_BYTES = 64 * 1024
 
 export type RespEncodeOptions = {
   version?: RespVersion
@@ -30,16 +34,100 @@ export function encodeRedisResult(
   return encodeRedisValue(result.value, options)
 }
 
+/**
+ * The bytes of {@link encodeRedisResult} in parts, each encoded when it is
+ * asked for. Only random picks come in more than one part, on their own or as
+ * replies inside EXEC's: their count has no limit (#706), so a writer that
+ * sends each part before it takes the next never holds the whole reply.
+ */
+export function* encodeRedisResultChunks(
+  result: RedisResult,
+  options?: RespEncodeOptions,
+): Generator<Buffer, void, undefined> {
+  const { value } = result
+  if (result.encoded || !(isRandomPicks(value) || holdsRandomPicks(value))) {
+    yield encodeRedisResult(result, options)
+    return
+  }
+
+  if (isRandomPicks(value)) {
+    yield* encodeRandomPicks(value, options)
+    return
+  }
+
+  yield Buffer.from(`*${value.items.length}\r\n`)
+  for (const item of value.items) {
+    yield* encodeRedisResultChunks(RedisResult.create(item), options)
+  }
+}
+
 export function encodeRedisValue(
   value: RedisValue,
   options?: RespEncodeOptions,
 ): Buffer {
+  if (isRandomPicks(value)) {
+    return Buffer.concat([...encodeRandomPicks(value, options)])
+  }
+
   const version = options?.version ?? 2
   if (version === 3) {
     return encodeResp3(value, options?.profile)
   }
 
   return encodeResp2(value, options?.profile)
+}
+
+type RandomPicksValue = Extract<
+  RedisValue,
+  { kind: 'array' | 'flat-pairs' }
+> & {
+  picks: object
+}
+
+function isRandomPicks(value: RedisValue): value is RandomPicksValue {
+  return (
+    (value.kind === 'array' || value.kind === 'flat-pairs') &&
+    value.picks !== undefined
+  )
+}
+
+function holdsRandomPicks(
+  value: RedisValue,
+): value is Extract<RedisValue, { kind: 'array' }> {
+  return value.kind === 'array' && value.items.some(isRandomPicks)
+}
+
+/** Draws the picks as it goes, and encodes each distinct choice once. */
+function* encodeRandomPicks(
+  value: RandomPicksValue,
+  options: RespEncodeOptions | undefined,
+): Generator<Buffer, void, undefined> {
+  const { count, choices } = value.picks
+  // RESP2 has no pairs: a picked pair is two elements of the array there.
+  const flat = value.kind === 'flat-pairs' && (options?.version ?? 2) === 2
+  yield Buffer.from(`*${flat ? count * 2 : count}\r\n`)
+
+  const encodeChoice = (choice: (typeof choices)[number]): Buffer => {
+    if (!Array.isArray(choice)) return encodeRedisValue(choice, options)
+    if (!flat) return encodeRedisValue(RedisValue.array(choice), options)
+    return Buffer.concat(choice.map(item => encodeRedisValue(item, options)))
+  }
+
+  const encoded: Buffer[] = []
+  let frames: Buffer[] = []
+  let bytes = 0
+  for (let i = 0; i < count; i++) {
+    const index = randomIndex(choices)
+    const frame = (encoded[index] ??= encodeChoice(choices[index]))
+    frames.push(frame)
+    bytes += frame.length
+    if (bytes >= PICKS_CHUNK_BYTES) {
+      yield Buffer.concat(frames)
+      frames = []
+      bytes = 0
+    }
+  }
+  if (frames.length > 0) yield Buffer.concat(frames)
 }
 
 function encodeResp2(

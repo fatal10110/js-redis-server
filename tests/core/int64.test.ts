@@ -13,7 +13,6 @@ import {
   clampRandomCount,
   keyTtlSeconds,
   parseRandomCount,
-  repeatedPicks,
   roundToSeconds,
   ttlMilliseconds,
 } from '../../src/commands/helpers'
@@ -89,7 +88,7 @@ describe('int64 arguments (#704)', () => {
     assert.strictEqual(roundToSeconds(INT64_MAX), 9223372036854776n)
   })
 
-  test('random counts refuse what a reply cannot hold', () => {
+  test('random counts refuse what a long cannot hold', () => {
     const count = (raw: string, pairs = false) =>
       clampRandomCount(parseRandomCount(Buffer.from(raw)), pairs)
     const outOfRange = { message: 'value is out of range' }
@@ -101,12 +100,6 @@ describe('int64 arguments (#704)', () => {
       message:
         'value is out of range, value must between -9223372036854775807 and 9223372036854775807',
     })
-
-    assert.strictEqual(repeatedPicks(-3), 3)
-    // Real Redis streams this many members; the mock refuses to hang on it.
-    assert.throws(
-      () => repeatedPicks(count('-9223372036854775807')),
-      outOfRange,
-    )
+    assert.strictEqual(count('-9223372036854775807'), -(2 ** 53 - 1))
   })
 })

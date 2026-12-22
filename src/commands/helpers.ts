@@ -52,12 +52,14 @@ export function scoreValue(score: number): RedisValue {
 export function scorePairs(
   members: readonly { member: Buffer; score: number }[],
 ): RedisValue {
-  return RedisValue.flatPairs(
-    members.map(entry => [
-      RedisValue.bulkString(entry.member),
-      scoreValue(entry.score),
-    ]),
-  )
+  return RedisValue.flatPairs(members.map(scorePair))
+}
+
+export function scorePair(entry: {
+  member: Buffer
+  score: number
+}): [RedisValue, RedisValue] {
+  return [RedisValue.bulkString(entry.member), scoreValue(entry.score)]
 }
 
 export function simpleString(value: string): RedisResult {
@@ -230,19 +232,29 @@ export function clampRandomCount(count: bigint, withPairs: boolean): number {
   return clampInt64(count)
 }
 
-const MAX_ARRAY_LENGTH = 2 ** 32 - 1
+/**
+ * `count` distinct random positions in `0..size-1`, in ascending order.
+ * Popped and sampled members are replied in storage order: that is the order
+ * Redis replies a listpack's sample in (sets, and from 7.2 hashes and sorted
+ * sets), and for any other encoding, whose sample it replies in random order,
+ * it is one random order among others.
+ */
+export function randomPositions(size: number, count: number): number[] {
+  const pool = Array.from({ length: size }, (_, i) => i)
+  for (let i = 0; i < count; i++) {
+    const j = i + Math.floor(Math.random() * (size - i))
+    ;[pool[i], pool[j]] = [pool[j], pool[i]]
+  }
+  return pool.slice(0, count).sort((a, b) => a - b)
+}
 
 /**
- * How many members a negative random count asks for, repetitions included.
- * Real Redis streams them all; a count no JS array can hold is refused here
- * instead of exhausting the test process.
+ * Up to `count` distinct random `values`, in the order they are given: all of
+ * them when `count` covers them, as Redis then iterates the collection.
  */
-export function repeatedPicks(count: number): number {
-  if (-count > MAX_ARRAY_LENGTH) {
-    throw errors.valueOutOfRange()
-  }
-
-  return -count
+export function randomSample<T>(values: T[], count: number): T[] {
+  if (count >= values.length) return values
+  return randomPositions(values.length, count).map(position => values[position])
 }
 
 export type ExpireUnit = 'EX' | 'PX' | 'EXAT' | 'PXAT'

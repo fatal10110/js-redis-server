@@ -10,9 +10,11 @@ import {
   clampRandomCount,
   parseInt64InRange,
   parseRandomCount,
-  repeatedPicks,
+  randomPositions,
+  randomSample,
   setReply,
 } from './helpers'
+import { RedisResult } from '../core/redis-result'
 import { RedisValue } from '../core/redis-value'
 import {
   WrongNumberOfArgumentsError,
@@ -350,21 +352,6 @@ export const smismemberCommand = defineCommand({
 /** spopWithCountCommand() rebuilds the set when few members survive. */
 const SPOP_MOVE_STRATEGY_MUL = 5
 
-/**
- * `count` distinct random positions in `0..size-1`, in ascending order.
- * Popped and sampled members are replied in storage order: that is the order
- * Redis replies a listpack's sample in, and for an intset or hashtable, whose
- * sample it replies in random order, it is one random order among others.
- */
-function randomPositions(size: number, count: number): number[] {
-  const pool = Array.from({ length: size }, (_, i) => i)
-  for (let i = 0; i < count; i++) {
-    const j = i + Math.floor(Math.random() * (size - i))
-    ;[pool[i], pool[j]] = [pool[j], pool[i]]
-  }
-  return pool.slice(0, count).sort((a, b) => a - b)
-}
-
 export const spopCommand = defineCommand({
   name: 'spop',
   schema: t.object({ key: t.key(), count: t.optionalLast(t.positiveCount()) }),
@@ -447,22 +434,15 @@ export const srandmemberCommand = defineCommand({
     if (!set || set.members.size === 0) return array([])
 
     const values = Array.from(set.members.values())
-    if (count >= 0) {
-      // Distinct members, up to count. Asking for at least the whole set
-      // returns it in storage order, as Redis iterates it.
-      if (count >= values.length) return bulkMembers(values)
-      return bulkMembers(
-        randomPositions(values.length, count).map(position => values[position]),
-      )
-    }
+    if (count >= 0) return bulkMembers(randomSample(values, count))
 
     // With repetition, |count| members in random order.
-    const picks = repeatedPicks(count)
-    const result: Buffer[] = []
-    for (let i = 0; i < picks; i++) {
-      result.push(values[Math.floor(Math.random() * values.length)])
-    }
-    return bulkMembers(result)
+    return RedisResult.create(
+      RedisValue.randomPicks(
+        values.map(member => RedisValue.bulkString(member)),
+        -count,
+      ),
+    )
   },
 })
 

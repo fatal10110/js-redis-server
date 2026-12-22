@@ -3,7 +3,7 @@ import { internalErrorReply } from '../../internal-error'
 import { RedisCommandError } from '../../redis-error'
 import { RedisResult } from '../../redis-result'
 import { RedisValue } from '../../redis-value'
-import { encodeRedisResult } from '../../resp-encoder'
+import { encodeRedisResultChunks } from '../../resp-encoder'
 import type { Logger } from '../../../logger'
 import type { ConnectionTransport } from '../connection-transport'
 import {
@@ -220,12 +220,7 @@ export class Resp2SessionAdapter {
   private chainWrite(result: RedisResult): void {
     const write = async () => {
       if (!result.options?.omitReply) {
-        await this.buffer(
-          encodeRedisResult(result, {
-            version: this.session.protocolVersion,
-            profile: this.session.server.profile,
-          }),
-        )
+        await this.bufferReply(result)
       }
 
       result.options?.afterReply?.()
@@ -240,6 +235,31 @@ export class Resp2SessionAdapter {
     }
 
     this.writeChain = this.writeChain.catch(() => {}).then(write)
+  }
+
+  /**
+   * Encode a reply into the output. One that comes in many chunks (millions of
+   * random picks, #706) goes out as the client takes it: each write is waited
+   * for, and the event loop gets a turn before the next one, which an
+   * in-process wire that takes every write at once would never give it.
+   */
+  private async bufferReply(result: RedisResult): Promise<void> {
+    const chunks = encodeRedisResultChunks(result, {
+      version: this.session.protocolVersion,
+      profile: this.session.server.profile,
+    })
+    let written: Promise<void> | undefined
+    for (const chunk of chunks) {
+      if (written) {
+        await written
+        await new Promise<void>(resolve => setImmediate(resolve))
+      }
+      if (this.transport.signal.aborted) {
+        return
+      }
+      written = this.buffer(chunk)
+    }
+    await written
   }
 
   /**

@@ -24,11 +24,15 @@ export type RedisValue =
    */
   | { kind: 'big-number'; value: bigint; valueBytes?: Buffer }
   | { kind: 'verbatim'; format: string; formatBytes?: Buffer; value: Buffer }
-  | { kind: 'array'; items: RedisValue[] }
+  | { kind: 'array'; items: RedisValue[]; picks?: RandomPicks<RedisValue> }
   | { kind: 'set'; items: RedisValue[] }
   | { kind: 'map'; entries: [RedisValue, RedisValue][] }
   | { kind: 'map-pairs'; entries: [RedisValue, RedisValue][] }
-  | { kind: 'flat-pairs'; entries: [RedisValue, RedisValue][] }
+  | {
+      kind: 'flat-pairs'
+      entries: [RedisValue, RedisValue][]
+      picks?: RandomPicks<[RedisValue, RedisValue]>
+    }
   | { kind: 'push'; name: string; items: RedisValue[] }
   | { kind: 'null' }
   | { kind: 'null-array' }
@@ -39,6 +43,17 @@ export type RedisValue =
       messageBytes?: Buffer
       code?: string
     }
+
+/**
+ * What an array of random picks is drawn from: `count` elements of `choices`,
+ * repeats included. Redis takes any count (#706), so the encoder draws the
+ * picks while it writes them. `items` / `entries` of such a reply hold them all
+ * at once and are built when first read, for a reader that is not the wire.
+ */
+export type RandomPicks<T> = {
+  readonly count: number
+  readonly choices: readonly T[]
+}
 
 export const RedisValue = {
   simpleString: (value: string | Buffer): RedisValue => {
@@ -89,6 +104,33 @@ export const RedisValue = {
     kind: 'flat-pairs',
     entries,
   }),
+  /** An `array` of `count` random picks from `choices`, see {@link RandomPicks}. */
+  randomPicks: (choices: readonly RedisValue[], count: number): RedisValue => {
+    const picks = { count, choices }
+    let items: RedisValue[] | undefined
+    return {
+      kind: 'array',
+      picks,
+      get items() {
+        return (items ??= drawPicks(picks))
+      },
+    }
+  },
+  /** `flatPairs` of `count` random picks from `choices`, see {@link RandomPicks}. */
+  randomPairs: (
+    choices: readonly [RedisValue, RedisValue][],
+    count: number,
+  ): RedisValue => {
+    const picks = { count, choices }
+    let entries: [RedisValue, RedisValue][] | undefined
+    return {
+      kind: 'flat-pairs',
+      picks,
+      get entries() {
+        return (entries ??= drawPicks(picks))
+      },
+    }
+  },
   push: (name: string, items: RedisValue[]): RedisValue => ({
     kind: 'push',
     name,
@@ -105,6 +147,14 @@ export const RedisValue = {
           messageBytes: message,
           code,
         },
+}
+
+function drawPicks<T>({ count, choices }: RandomPicks<T>): T[] {
+  return Array.from({ length: count }, () => choices[randomIndex(choices)])
+}
+
+export function randomIndex(values: readonly unknown[]): number {
+  return Math.floor(Math.random() * values.length)
 }
 
 type ValueOf<K extends RedisValue['kind']> = Extract<RedisValue, { kind: K }>
