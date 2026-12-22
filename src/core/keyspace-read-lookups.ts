@@ -1,7 +1,7 @@
 import { equalsAscii } from './ascii-case'
 import type { CommandPlan } from './command-definition'
 import type { CompatibilityProfile } from './compatibility'
-import { isHyperLogLogValue } from './hyperloglog-value'
+import { hyperLogLogRegisters, isHyperLogLogValue } from './hyperloglog-value'
 import type { RedisExecutionContext } from './redis-context'
 import type { RedisDatabase } from '../state/database'
 import type { RedisDataValue } from '../state/data-types'
@@ -21,12 +21,13 @@ export function announceKeyMisses(
     return
   }
   const db = ctx.db
+  const profile = ctx.server.profile
   const refuses = REFUSES[plan.definition.name]
-  for (const key of readLookupKeys(plan, ctx.server.profile)) {
+  for (const key of readLookupKeys(plan, profile)) {
     const type = db.getType(key)
     if (type !== null) {
       // The command fails here: it never looks the later keys up.
-      if (refuses?.(type, key, db, plan)) {
+      if (refuses?.(type, key, db, plan, profile)) {
         return
       }
       continue
@@ -153,15 +154,21 @@ type Refuses = (
   key: Buffer,
   db: RedisDatabase,
   plan: CommandPlan,
+  profile: CompatibilityProfile,
 ) => boolean
 
 const notSet: Refuses = type => type !== 'set'
 const notZsetOrSet: Refuses = type => type !== 'zset' && type !== 'set'
 const notString: Refuses = type => type !== 'string'
 const notStream: Refuses = type => type !== 'stream'
-const notHyperLogLog: Refuses = (type, key, db) => {
+const notHyperLogLog: Refuses = (type, key, db, _plan, profile) => {
   const value = type === 'string' ? db.getString(key) : null
-  return value === null || !isHyperLogLogValue(value)
+  return (
+    value === null ||
+    !isHyperLogLogValue(value) ||
+    hyperLogLogRegisters(value, profile.has('hyperloglog.overflow-check')) ===
+      null
+  )
 }
 
 /**

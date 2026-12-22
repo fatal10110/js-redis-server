@@ -377,10 +377,10 @@ const MAXMEMORY_POLICIES = [
 /**
  * The parameters the mock knows, with the real servers' defaults and types
  * (redis 6.2.14 .. 8.0.0 and valkey 8.0.0 / 9.0.0 config.c). Only CONFIG GET
- * and CONFIG SET read them; `set-max-intset-entries`, `notify-keyspace-events`,
- * `proto-max-bulk-len` and `maxclients` also drive behavior, and INFO prints
- * the `maxmemory` ones. Names outside the table are unknown, as they would be
- * to a real server without them.
+ * and CONFIG SET read them; `set-max-intset-entries`, `hll-sparse-max-bytes`,
+ * `notify-keyspace-events`, `proto-max-bulk-len` and `maxclients` also drive
+ * behavior, and INFO prints the `maxmemory` ones. Names outside the table are
+ * unknown, as they would be to a real server without them.
  */
 const CONFIG_PARAMS: readonly ConfigParam[] = [
   {
@@ -547,6 +547,11 @@ const CONFIG_PARAMS: readonly ConfigParam[] = [
     defaultValue: '64',
     kind: { type: 'memory', min: 0n, max: INT64_MAX },
   },
+  {
+    name: 'hll-sparse-max-bytes',
+    defaultValue: '3000',
+    kind: { type: 'memory', min: 0n, max: INT64_MAX },
+  },
 ]
 
 interface ConfigName {
@@ -675,6 +680,11 @@ export function configuredEncodingLimits(server: object): EncodingLimits {
       d.zsetMaxListpackValue,
     ),
   }
+}
+
+/** The live `hll-sparse-max-bytes`: the longest sparse HyperLogLog (#664). */
+export function configuredHllSparseMaxBytes(server: object): number {
+  return Number(configStoreFor(server).get('hll-sparse-max-bytes'))
 }
 
 /** The live `maxmemory` (bytes) and `maxmemory-policy`, which INFO reports. */

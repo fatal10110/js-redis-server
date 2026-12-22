@@ -901,11 +901,12 @@ key.
 
 ## 18. HyperLogLog Commands
 
-HyperLogLogs are stored in the String type. Cardinality is approximate, same
-as real Redis, but the on-disk encoding is a dense 16384-byte register array
-rather than Redis's sparse/dense HLL format — not byte-compatible, so
-`DUMP`/`RESTORE` move it as a plain string that real servers cannot PFCOUNT
-(and vice versa) until the real format lands ([#664](https://github.com/fatal10110/js-redis-server/issues/664)).
+HyperLogLogs are stored in the String type, as the string a real server stores:
+the `HYLL` header with the count `PFCOUNT` last computed, then the registers in
+the sparse encoding, or in the dense one past `hll-sparse-max-bytes` (settable
+with `CONFIG SET`, 3000 by default). `GET` and `DUMP` answer the real bytes,
+counts are the real estimates, and a value copied from a real server with `SET`
+or `RESTORE` can be counted, extended and merged.
 
 - [x] `PFADD key [element ...]` - Add elements to the HyperLogLog
 - [x] `PFCOUNT key [key ...]` - Return the approximated cardinality. With one key, a count computed anew is stored in the value, which dirties `WATCH`

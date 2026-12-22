@@ -84,6 +84,19 @@ export const DUMP_CASES: Record<string, DumpCase> = {
     setup: k => [['SET', k, '0123456789abcdefghijklmnopqrstuvwxyz']],
   },
   string_empty: { setup: k => [['SET', k, '']] },
+  // HyperLogLogs are strings; PFCOUNT stores the count in the value (#664).
+  hll_sparse: {
+    setup: k => [
+      ['PFADD', k, 'a', 'b', 'c', 'd'],
+      ['PFCOUNT', k],
+    ],
+  },
+  hll_dense: {
+    setup: k => [
+      ['SET', k, 'HYLL' + '\0'.repeat(12300)],
+      ['PFADD', k, 'a', 'b', 'c', 'd'],
+    ],
+  },
   list: {
     setup: k => [['RPUSH', k, 'a', 'b', '1', '-300', '70000', '5000000000']],
   },

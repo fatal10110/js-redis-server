@@ -163,6 +163,7 @@ export type FeatureId =
   | 'hash.field-ttl-count-first'
   | 'hsetex.extended-args'
   | 'auth.before-command-lookup'
+  | 'hyperloglog.overflow-check'
   | 'timeout.ceil-ms'
   | 'lpos.rank-range-check'
   | 'geo.unit-case-folding'

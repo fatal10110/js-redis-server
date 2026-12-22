@@ -33,7 +33,7 @@ describe('PFCOUNT storing the cardinality', () => {
     for (let i = 0; i < 2; i++) {
       assert.deepStrictEqual(
         await session.execute('pfcount', args('hll')),
-        RedisResult.create(RedisValue.integer(2)),
+        RedisResult.create(RedisValue.integer(2n)),
       )
     }
     assert.deepStrictEqual(events, ['write'])
