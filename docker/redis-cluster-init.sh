@@ -68,6 +68,8 @@ log() {
 # the same ranges; tests/redis-endpoints.test.ts runs this script's `ports`
 # mode beside the harness's parser to hold them to that.
 # Each node's bus port is its client port + 10000 and stays container-internal.
+# docker-compose.test.yml keeps the container's ephemeral ports below 10000 so
+# no other socket can take a bus port first (#756).
 # The ports are fixed for the container's lifetime: the healthcheck's `check`
 # mode sees the same environment as the boot.
 CLUSTER_PORT_RANGE="${CLUSTER_PORT_RANGE:-30000-30005}"
