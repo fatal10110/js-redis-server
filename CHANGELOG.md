@@ -222,6 +222,10 @@ so the PR body is not a durable home for a breaking-change note.
   ([#695]); it reached the publishing node only. The reply still counts the
   receivers of that node, and keyspace notifications, SPUBLISH and the PUBSUB
   counters stay on their node, as on every supported Redis and Valkey version.
+- `subscribe` and `psubscribe` work on `createIoredisMock({ cluster })` and on its
+  duplicates, with ioredis 5 and 6 ([#697]). ioredis' cluster subscriber
+  connection opened a real TCP socket to the node's address, so the call failed or
+  reached whatever listened there.
 
 ### Added
 
@@ -2790,6 +2794,7 @@ requests they contain.
 [#699]: https://github.com/fatal10110/js-redis-server/issues/699
 [#717]: https://github.com/fatal10110/js-redis-server/issues/717
 [#695]: https://github.com/fatal10110/js-redis-server/issues/695
+[#697]: https://github.com/fatal10110/js-redis-server/issues/697
 [unreleased]: https://github.com/fatal10110/js-redis-server/compare/v0.5.0...HEAD
 [0.5.0]: https://github.com/fatal10110/js-redis-server/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/fatal10110/js-redis-server/compare/v0.3.0...v0.4.0
