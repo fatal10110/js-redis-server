@@ -29,6 +29,12 @@ import {
 } from './compatibility/subcommand-gates'
 import { unknownSubcommandError } from './subcommand-errors'
 
+/** The names Redis's cross-protocol guard (`securityWarningCommand`) refuses. */
+export const CROSS_PROTOCOL_NAMES: ReadonlySet<string> = new Set([
+  'post',
+  'host:',
+])
+
 export type CommandExecutorOptions = {
   registry: CommandRegistry
   policies?: readonly ExecutionPolicy[]
@@ -236,6 +242,15 @@ export class CommandExecutor {
       const plan = this.planForQueue(rawCommand, rawArgs)
       return await this.executePlan(plan, ctx)
     } catch (err) {
+      // Checked when lookup fails, so before AUTH and in MULTI too
+      // (processCommand, redis@7.0.15:src/server.c:3692). 6.2 has table
+      // entries for the two names instead (`crossProtocolCommands`).
+      if (
+        err instanceof UnknownRedisCommandError &&
+        CROSS_PROTOCOL_NAMES.has(asciiLowerCase(rawCommand.toString()))
+      ) {
+        return RedisResult.dropConnection()
+      }
       if (err instanceof RedisCommandError) {
         return this.rawCommandErrorResult(err, rawCommand, ctx)
       }

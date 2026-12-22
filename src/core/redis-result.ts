@@ -5,6 +5,11 @@ export type RedisResultOptions = {
   close?: boolean
   disconnect?: boolean
   omitReply?: boolean
+  /**
+   * With `disconnect`: close as Redis's `freeClientAsync` does, dropping the
+   * replies of the same batch that are not written yet.
+   */
+  dropOutput?: boolean
   afterReply?: () => void
   /**
    * Frames `encoded` already carries after `value` — the 2nd..Nth confirmation
@@ -44,6 +49,19 @@ export class RedisResult {
 
   static ok(): RedisResult {
     return new RedisResult(RedisValue.simpleString('OK'))
+  }
+
+  /**
+   * Drop the connection without a word, as Redis's cross-protocol guard does
+   * (`securityWarningCommand`, for `POST` and `Host:`): no reply, and those
+   * of earlier commands still buffered are lost.
+   */
+  static dropConnection(): RedisResult {
+    return new RedisResult(RedisValue.null(), {
+      disconnect: true,
+      omitReply: true,
+      dropOutput: true,
+    })
   }
 
   static error(message: string | Buffer, code?: string): RedisResult {

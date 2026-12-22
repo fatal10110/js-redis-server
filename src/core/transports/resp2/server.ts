@@ -1,4 +1,5 @@
 import { Server, Socket, createServer } from 'net'
+import { inspect } from 'util'
 import type { CommandExecutor } from '../../command-executor'
 import type { Logger } from '../../../logger'
 import type { RedisClusterNodeRole, RedisServerState } from '../../../state'
@@ -51,14 +52,38 @@ export class Resp2Server {
       .on('connection', socket => this.handleConnection(socket))
   }
 
+  /**
+   * Bind `port` (0, the default, lets the OS assign one). After {@link close}
+   * it starts the server again on the same state, data included.
+   */
   listen(port?: number): Promise<void> {
-    this.listening = new Promise<void>((resolve, reject) => {
+    const listening = this.bind(port).finally(() => {
+      if (this.listening === listening) {
+        this.listening = undefined
+      }
+    })
+    this.listening = listening
+    return listening
+  }
+
+  private async bind(port = 0): Promise<void> {
+    // Node takes a string that is not a number for a unix socket path.
+    if (!Number.isInteger(port) || port < 0 || port > 65535) {
+      throw new Error(`Invalid port ${inspect(port)}`)
+    }
+    // The close in progress still has to release the state.
+    if (this.closing) {
+      await this.closing
+    }
+
+    await new Promise<void>((resolve, reject) => {
       const onError = (err: Error) => {
         this.server.removeListener('listening', onListening)
         reject(err)
       }
       const onListening = () => {
         this.server.removeListener('error', onError)
+        this.state.reopen()
         this.state.listenAddress = { host: this.host, port: this.getPort() }
         resolve()
       }
@@ -66,10 +91,7 @@ export class Resp2Server {
       this.server.once('error', onError)
       this.server.once('listening', onListening)
       this.server.listen(port, this.host)
-    }).finally(() => {
-      this.listening = undefined
     })
-    return this.listening
   }
 
   /**
@@ -77,10 +99,19 @@ export class Resp2Server {
    * release the state. Safe to call again, or before {@link listen}.
    */
   close(): Promise<void> {
-    this.closing ??= this.shutDown().finally(() => {
-      this.closing = undefined
+    // A listen in progress may be waiting for the close in progress, which
+    // then does not cover it.
+    if (this.closing && !this.listening) {
+      return this.closing
+    }
+
+    const closing = this.shutDown().finally(() => {
+      if (this.closing === closing) {
+        this.closing = undefined
+      }
     })
-    return this.closing
+    this.closing = closing
+    return closing
   }
 
   private async shutDown(): Promise<void> {

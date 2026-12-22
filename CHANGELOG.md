@@ -322,6 +322,23 @@ so the PR body is not a durable home for a breaking-change note.
   `0.3000000000000001`, and `geoPos` / `geoSearchWith` coordinates have the last
   digits the real client gives. RESP2 replies and `createInMemoryRedis()` are
   unchanged.
+- A client that sends `POST` or `Host:` as a command (an HTTP request sent to
+  the server's port) is dropped without a reply, along with the unsent replies
+  of the same batch, as every Redis and Valkey version does ([#718]). It used to
+  get an unknown-command error and stay connected. On Redis 6.2 the two names
+  are commands, as there: `MULTI` queues them, `COMMAND INFO` lists them, a
+  script calling them gets nil, and an unauthenticated client gets `NOAUTH`.
+- A `port` that is not an integer from 0 to 65535 is refused with `Invalid port
+  ...` by `createRedisServer()`, `createRedisMock()` and `Resp2Server.listen()`
+  ([#718]). A string such as `'abc'` used to open a unix socket of that name and
+  leave it listening. Numeric strings (`'7777'`) are refused too, as `basePort`
+  already did: convert them with `Number()`.
+- `listen()` after `close()` starts the server again on the same state
+  ([#718]): active expiry runs again, and a cluster's replicas resync and follow
+  their masters. It also waits for a `close()` in progress.
+- The CLI takes plain decimal numbers only (`--port 1e3` used to listen on 1000,
+  and `0x1F90` was accepted), says `Missing value for --mode`, and prints an
+  error's message without its stack trace, which `--debug` brings back ([#718]).
 
 ### Added
 

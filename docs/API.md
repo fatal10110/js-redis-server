@@ -103,7 +103,7 @@ General:
   --host <address>       Address to bind (default 127.0.0.1; 0.0.0.0 accepts
                          connections on every interface)
   --compat <preset>       Compatibility profile (or REDIS_COMPAT env)
-  -d, --debug            Enable debug logging
+  -d, --debug            Enable debug logging and error stack traces
   -h, --help             Show help
 ```
 
