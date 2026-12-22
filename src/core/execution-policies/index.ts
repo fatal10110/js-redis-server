@@ -49,4 +49,7 @@ export { createSubscribedModePolicy } from './subscribed-policy'
 export { createMonitorClientPolicy } from './monitor-client-policy'
 export { createClientPausePolicy } from './client-pause-policy'
 export type { ClusterPolicyOptions } from './cluster-policy'
-export { createClusterPolicy } from './cluster-policy'
+export {
+  createClusterCommandPolicy,
+  createClusterPolicy,
+} from './cluster-policy'

@@ -903,7 +903,7 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // ...` instead of `Library names ...` (valkey@8.1.0 functions.c:1028-1037).
   // Same probes (#693).
   'function.names-checked-after-load': { valkey: '8.1.0' },
-  // EXEC of a queue with a shard pub/sub command is routed as one itself, so a
+  // EXEC of a queue with a pub/sub command is routed as a shard one itself, so a
   // replica serves it and its channels are not looked up as keys of a slot
   // open for resharding: `pubsubshard_included` counts the queue from redis
   // 7.4.0 (cluster.c:1009-1014) and valkey 8.0.0 (cluster.c:1019). Redis 7.0 /
@@ -965,4 +965,11 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // invalid sequence number). Probed on redis-server 6.2.14, 7.0.15, 7.2.4,
   // 7.4.4, 8.0.0 and valkey-server 8.0.0, 9.0.0 (#735).
   'xadd.auto-seq-id': { redis: '7.0.0', valkey: '7.2.0' },
+  // EXEC looks up the keys queued ahead of the first command that publishes or
+  // subscribes, as redis finds it while it walks the queue (redis@8.0.0
+  // cluster.c:1135-1208, 7.4.4: 1009-1027): `GET k; PUBLISH c m` on a migrating
+  // slot is ASK, `PUBLISH c m; GET k` served. Valkey reads the flags of the
+  // whole queue first (valkey@8.0.0 cluster.c:1019). Probed on 3-node clusters
+  // of redis 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey 8.0.0, 9.0.0 (#766).
+  'cluster.exec-pubsub-in-queue-order': { redis: '7.4.0' },
 }
