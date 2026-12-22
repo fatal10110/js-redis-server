@@ -13,7 +13,7 @@ lookups you need now as arguments:
   rgl:PATH:PATTERN           files under PATH matching PATTERN, with match counts
   rgg:GLOB:PATH:PATTERN      rg -n restricted to GLOB
 
-Real server sources, fetched once per tag through gh and cached (FLAVOR is redis or
+Real server sources, fetched once per tag from GitHub and cached (FLAVOR is redis or
 valkey, TAG a release tag such as 7.2.4 or 9.0.0, or a branch such as unstable):
   FLAVOR@TAG:PATH:A-B        a line range, e.g. redis@7.2.4:src/t_stream.c:1800-1860
   FLAVOR@TAG:PATH:fn:a,b     C function definitions by name, e.g. valkey@9.0.0:src/networking.c:fn:processInlineBuffer
@@ -32,9 +32,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import wave_mail  # noqa: E402
+import lanes_env  # noqa: E402
 
-SRC_CACHE = Path(wave_mail.DEFAULT_ROOT).parent / ".cache" / "src"
+SRC_CACHE = lanes_env.SRC_CACHE
 SRC_REPOS = {"redis": "redis/redis", "valkey": "valkey-io/valkey"}
 C_DECL = r"^(?:[A-Za-z_][\w\s\*]*?[\s\*])?{name}\s*\([^;]*$"
 
@@ -148,8 +148,10 @@ def fetch_src(flavor, tag, path):
         raise ValueError(f"bad tag or path: {tag} {path}")
     dest = SRC_CACHE / flavor / tag / path
     if not dest.exists():
-        r = subprocess.run(["gh", "api", f"repos/{SRC_REPOS[flavor]}/contents/{path}?ref={tag}",
-                            "-H", "Accept: application/vnd.github.raw"], capture_output=True, timeout=120)
+        # Public repositories, read without credentials: a cloud session's gh reaches only its own.
+        r = subprocess.run(["curl", "-fsSL", "--retry", "2",
+                            f"https://raw.githubusercontent.com/{SRC_REPOS[flavor]}/{tag}/{path}"],
+                           capture_output=True, timeout=120)
         if r.returncode:
             raise ValueError((r.stderr or r.stdout).decode("utf-8", "replace").strip()[-200:])
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -244,7 +246,7 @@ def main(argv=None):
     p.add_argument("--total", type=int, default=600, help="line cap for the whole output")
     a = p.parse_args(argv)
     lines = []
-    stop = wave_mail.stop_banner([a.root] + re.findall(r"(?<![@\w])(/[^:\s]+)", " ".join(a.specs)))
+    stop = lanes_env.stop_banner([a.root] + re.findall(r"(?<![@\w])(/[^:\s]+)", " ".join(a.specs)))
     if stop:
         lines.append(stop)
     for spec in a.specs:

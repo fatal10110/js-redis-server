@@ -54,7 +54,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import wave_mail  # noqa: E402
+import lanes_env  # noqa: E402
 
 # Pinned versions of src/core/compatibility/profile.ts, plus the extra servers issues cite.
 PROFILES = {
@@ -68,7 +68,7 @@ PROFILES = {
 }
 EXTRA = {"valkey-7.2": ("valkey/valkey", "7.2.4"), "valkey-8.1": ("valkey/valkey", "8.1.0")}
 PREFIX = "wave-probe-"
-LOCK = Path(wave_mail.DEFAULT_ROOT).parent / ".tools" / "probe.lock"
+LOCK = lanes_env.TOOLS_DIR / "probe.lock"
 USED = LOCK.parent / "probe-used"  # one file per container; its mtime is the last use
 IDLE = 0.25  # seconds of silence that end a raw read or the pushes after a reply
 
@@ -329,7 +329,7 @@ def probe_one(profile, image, server_args, cmds, a, uid):
 
 
 def cmd_run(a):
-    banner = wave_mail.stop_banner([str(Path.cwd())])
+    banner = lanes_env.stop_banner([str(Path.cwd())])
     if banner:
         print(banner)
     targets = resolve_profiles(a.profiles)

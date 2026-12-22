@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -62,7 +63,7 @@ class LookTest(unittest.TestCase):
         self.root = Path(self.tmp.name)
         (self.root / "src").mkdir()
         (self.root / "src" / "session.ts").write_text(TS)
-        self.env = dict(os.environ, WAVES_ROOT=str(self.root / ".waves"))
+        self.env = dict(os.environ, LANES_ROOT=str(self.root / "lanes"))
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -174,6 +175,63 @@ class ProbeTest(unittest.TestCase):
 """
         self.assertEqual(probe.count_connections(text), 1)
         self.assertEqual(probe.count_connections(""), 0)
+
+
+class StopTest(unittest.TestCase):
+    """The stop signal of a lanewright run, with a stand-in for its CLI."""
+
+    CLI = """\
+const [, , , state, cmd, ...paths] = process.argv
+if (cmd !== 'stopcheck' || !paths.some(p => p.startsWith(state.replace('/.lanewright', '/wf-a')))) process.exit(0)
+console.log('### STOP: run r1 is stopping.')
+process.exit(3)
+"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name).resolve()
+        self.lane, self.other = self.root / "wf-a", self.root / "wf-b"
+        self.run_dir = self.root / ".lanewright" / "r1"
+        for d in (self.lane, self.other, self.run_dir):
+            d.mkdir(parents=True)
+        cli = self.root / "lw.mjs"
+        cli.write_text(self.CLI)
+        (self.root / ".lanewright" / "profile.json").write_text(json.dumps({"cli": str(cli)}))
+        self.env = dict(os.environ, LANES_ROOT=str(self.root))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def heavy(self, cwd):
+        return subprocess.run([str(HERE / "heavy.sh"), "echo", "ran"], cwd=cwd, env=self.env,
+                              capture_output=True, text=True)
+
+    def test_runs_without_a_stop(self):
+        r = self.heavy(self.lane)
+        self.assertEqual((r.returncode, r.stdout), (0, "ran\n"), r.stderr)
+
+    def test_heavy_refuses_in_a_stopping_lane_only(self):
+        (self.run_dir / "STOP").touch()
+        r = self.heavy(self.lane)
+        self.assertEqual(r.returncode, 3)
+        self.assertTrue(r.stdout.startswith("### STOP"), r.stdout)
+        self.assertEqual(self.heavy(self.other).stdout, "ran\n")
+
+    def test_look_prints_the_banner(self):
+        (self.run_dir / "STOP").touch()
+        (self.lane / "a.txt").write_text("one\n")
+        r = subprocess.run([sys.executable, str(HERE / "look.py"), "a.txt:1-1"], cwd=self.lane, env=self.env,
+                           capture_output=True, text=True)
+        self.assertTrue(r.stdout.startswith("### STOP"), r.stdout)
+        self.assertIn("1\tone", r.stdout)
+
+    def test_a_missing_cli_never_blocks_a_tool(self):
+        (self.run_dir / "STOP").touch()
+        (self.root / ".lanewright" / "profile.json").unlink()
+        r = self.heavy(self.lane)
+        self.assertEqual(r.stdout, "ran\n")
+        self.assertIn("stop check skipped", r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

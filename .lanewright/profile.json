@@ -1,0 +1,65 @@
+{
+  "repo": "fatal10110/js-redis-server",
+  "root": ".",
+  "base": "main",
+  "branch": "wf/{slug}",
+  "requiredChecks": [
+    "lint",
+    "unit",
+    "package",
+    "raw-mock",
+    "raw-real",
+    "compatibility-profiles-mock",
+    "profile-suites-mock",
+    "compatibility-real",
+    "ioredis-mock",
+    "ioredis-real",
+    "node-redis-mock",
+    "node-redis-real",
+    "socketless"
+  ],
+  "gates": ["ci"],
+  "worktreeSetup": "npm ci --prefer-offline --no-audit --no-fund",
+  "toolsDir": "scripts/agent-tools",
+  "skills": {
+    "dir": ".claude/skills",
+    "implement": "redis-implement",
+    "review": "redis-review",
+    "fixComments": "redis-review-comments"
+  },
+  "laneModels": [
+    {
+      "when": { "labels": "^(tests|documentation|mechanical)$" },
+      "implModel": "sonnet",
+      "escalate": true
+    }
+  ],
+  "helpers": {
+    "redis-researcher": {
+      "describe": "one batched investigation of real Redis/Valkey behavior across versions (probe sweeps of many commands and profiles, the source lines that produce each reply, the release that changed it). A single probe or source lookup is cheaper inline.",
+      "task": "@prompts/redis-researcher.md",
+      "agentType": "redis-researcher",
+      "effort": "medium",
+      "perLane": 2
+    },
+    "ts-scout": {
+      "describe": "locate TypeScript code in a given worktree (read-only).",
+      "task": "Locate the TypeScript code the question asks about, in the worktree it names, read-only. python3 {{tools}}/look.py --root <worktree> with ts:PATH:Name, rg:PATH:PATTERN and rgl:PATH:PATTERN specs batches several lookups in one call. Report file:line locations with one line each on what is there (at most 40 lines); no file dumps.",
+      "role": "scout"
+    }
+  },
+  "commitTrailer": "Co-Authored-By: Claude <noreply@anthropic.com>",
+  "prFooter": "🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+  "text": {
+    "checks": "@prompts/checks.md",
+    "env": "@prompts/env.md",
+    "brief": "@prompts/brief.md",
+    "implement": "Work test-first. Pin the real behavior per profile with the probe before you change anything (a lane brief may already hold it: probe only what it does not cover).",
+    "review": "Check against real servers (the probe), not only against the diff. Run the PR's new and changed tests in the review worktree, on the mock and on the real servers of the profiles they cover. A [nit] a project rule does not require is \"(optional)\".",
+    "conflict": "CHANGELOG.md and src/core/compatibility/feature-gates.ts conflicts are mechanical: keep both sides; they are not semantic.",
+    "merge": "Title a new flaky-test issue \"Flaky test: <file or test name>\" and give it the run link and the failing lines.",
+    "pr": "Title in the repo's style (`fix: <what now matches> (#n, #m)`, or feat / refactor / test / docs / chore). Never put model names or IDs in commits, PR text or code.",
+    "stopTools": "{{tools}}/look.py and {{tools}}/probe.py print \"### STOP\", and {{tools}}/heavy.sh prints it and refuses to run.",
+    "preflight": "docker ps works (the probe needs a running daemon). Then, from the checkout: python3 scripts/agent-tools/probe.py gc removes probe containers left over from earlier runs, and python3 scripts/agent-tools/probe.py up pulls and starts all seven profiles once, before the agents need them."
+  }
+}
