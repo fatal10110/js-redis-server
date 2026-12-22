@@ -371,6 +371,16 @@ so the PR body is not a durable home for a breaking-change note.
   empties the script cache, on every cluster node ([#716]); `mock.flush()` still
   clears the data only, as `FLUSHALL` does. Both now wait for the running command
   to finish, like `seed()`.
+- Keyspace notifications carry real Redis' event names on every profile
+  ([#705]): `BITOP` publishes `set`, `BITFIELD` `setbit`, `PFMERGE` `pfadd` and
+  `ZADD ... INCR` `zincr`. They were named after the command (`bitop`,
+  `bitfield`, `pfmerge`, `zadd`).
+- A multi-key command that fails on one of its keys publishes `keymiss` only for
+  the missing keys before it, as real Redis stops there ([#705]): `SINTER hash
+  missing` publishes none. This covers the set and sorted set aggregates and
+  their `STORE` forms, `BITOP`, `PFCOUNT`, `PFMERGE`, `XREAD`, and `XREADGROUP`,
+  also when it answers `NOGROUP`. Every missing key used to be announced, and
+  twice by `XREAD`.
 - Valkey 9.0 takes any int64 of milliseconds as a hash field's expire time
   ([#665]): `HEXPIRE` and its family, `HGETEX` and `HSETEX` used to refuse
   anything past Redis' cap of 2^46 - 1 ms. Times past 2^53 are kept and read back
@@ -2968,6 +2978,7 @@ requests they contain.
 [#700]: https://github.com/fatal10110/js-redis-server/issues/700
 [#701]: https://github.com/fatal10110/js-redis-server/issues/701
 [#704]: https://github.com/fatal10110/js-redis-server/issues/704
+[#705]: https://github.com/fatal10110/js-redis-server/issues/705
 [#706]: https://github.com/fatal10110/js-redis-server/issues/706
 [#685]: https://github.com/fatal10110/js-redis-server/issues/685
 [#657]: https://github.com/fatal10110/js-redis-server/issues/657

@@ -206,6 +206,39 @@ describe(`Keyspace notification names (node-redis, ${testRunner.getBackendName()
     ])
   })
 
+  test('BITOP, BITFIELD, PFMERGE and ZADD INCR publish set, setbit, pfadd and zincr (#705)', async () => {
+    const src = randomKey()
+    const bitop = `{${src}}bitop`
+    const bitfield = randomKey()
+    const hll = randomKey()
+    const zset = randomKey()
+    const events = await capture(
+      { src, bitop, bitfield, hll, zset },
+      async actor => {
+        await actor.set(src, 'a')
+        assert.strictEqual(await actor.bitOp('NOT', bitop, src), 1)
+        assert.deepStrictEqual(
+          await actor.bitField(bitfield, [
+            { operation: 'SET', encoding: 'u8', offset: 0, value: 1 },
+          ]),
+          [0],
+        )
+        assert.strictEqual(await actor.pfMerge(hll, []), 'OK')
+        const member = { score: 1, value: 'm' }
+        assert.strictEqual(await actor.zAddIncr(zset, member), 1)
+        assert.strictEqual(await actor.zAdd(zset, { score: 5, value: 'm' }), 0)
+      },
+    )
+    assert.deepStrictEqual(events, [
+      'src:set',
+      'bitop:set',
+      'bitfield:setbit',
+      'hll:pfadd',
+      'zset:zincr',
+      'zset:zadd',
+    ])
+  })
+
   test('SET EX|PX|EXAT / SETEX / PSETEX publish set, then expire (#380)', async () => {
     const ex = randomKey()
     const pxGet = randomKey()

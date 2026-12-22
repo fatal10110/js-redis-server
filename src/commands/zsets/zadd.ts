@@ -105,7 +105,9 @@ export const zaddCommand = defineCommand({
     const rules = zsetEncodingRules(ctx.server)
     if (args.options.incr) {
       const [{ score, member }] = args.pairs
-      const newScore = ctx.db.updateSortedSet(args.key, zset => {
+      // ZADD INCR is ZINCRBY's operation and publishes its event (t_zset.c).
+      const db = ctx.db.withOrigin('zincrby')
+      const newScore = db.updateSortedSet(args.key, zset => {
         zset.prepareForAdd([member], rules)
         const existing = zset.getMember(member)
         // A new member takes the increment as is (zsetAdd), so INCR -0
