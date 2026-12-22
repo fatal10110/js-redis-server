@@ -1,10 +1,11 @@
 .vscode
 .cursor
 # Session worktrees and local settings stay untracked; the shared agent
-# definitions and skills are part of the repo.
+# definitions, skills and project settings are part of the repo.
 .claude/*
 !.claude/agents/
 !.claude/skills/
+!.claude/settings.json
 __pycache__/
 dump.rdb
 .DS_Store

@@ -285,6 +285,7 @@ Multi-PR work runs on the [lanewright](https://github.com/fatal10110/lanewright)
 
 - [.lanewright/profile.json](.lanewright/profile.json) and [.lanewright/prompts/](.lanewright/prompts/): required CI checks, worktree setup, helpers, and the rules every lane agent gets
 - [.claude/skills/](.claude/skills/) `redis-implement`, `redis-review`, `redis-review-comments`: the procedures lanes follow (also usable for a single issue or PR); [.claude/agents/redis-researcher.md](.claude/agents/redis-researcher.md): the real-behavior helper
+- [.claude/settings.json](.claude/settings.json): allows the merge call lanewright's merge agent makes for PRs that passed review and CI
 - [scripts/agent-tools/](scripts/agent-tools/): `probe.py` (exact replies of real servers per profile, needs docker), `look.py` (batched code and server-source lookups), `heavy.sh` (one heavy local run at a time). After changing them, run `python3 -m unittest scripts/agent-tools/test_agent_tools.py`
 
 After changing the profile or a prompt, resolve it with `node <plugin>/cli/lw.mjs profile --file .lanewright/profile.json`; it reports any error.
