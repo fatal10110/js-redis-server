@@ -135,14 +135,34 @@ describe(`Raw TCP INFO sections (${testRunner.getBackendName()}, ${activeProfile
   })
 
   test('connected_clients counts the open connections', async () => {
-    const before = Number(await field('clients', 'connected_clients'))
     const other = await RawRedisConnection.connect('127.0.0.1', port)
-    other.write(commandFrame('PING'))
-    await other.readRawFrame()
-    assert.strictEqual(
-      Number(await field('clients', 'connected_clients')),
-      before + 1,
-    )
-    other.close()
+    try {
+      other.write(commandFrame('PING'))
+      await other.readRawFrame()
+
+      // Other clients come and go on a shared server: take both counts in one
+      // transaction.
+      connection.write(
+        Buffer.concat([
+          commandFrame('MULTI'),
+          commandFrame('INFO', 'clients'),
+          commandFrame('CLIENT', 'LIST'),
+          commandFrame('EXEC'),
+        ]),
+      )
+      for (const expected of ['+OK\r\n', '+QUEUED\r\n', '+QUEUED\r\n']) {
+        const frame = await connection.readRawFrame()
+        assert.strictEqual(frame.toString(), expected)
+      }
+      const exec = (await connection.readRawFrame()).toString()
+      const listed = exec.match(/^id=\d+ /gm)?.length ?? 0
+      assert.ok(listed >= 2, exec)
+      assert.strictEqual(
+        /^connected_clients:(\d+)\r$/m.exec(exec)?.[1],
+        String(listed),
+      )
+    } finally {
+      other.close()
+    }
   })
 })
