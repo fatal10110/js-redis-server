@@ -585,7 +585,7 @@ with `GT` or `LT`.
 
 ## 9. Stream Commands
 
-- [x] `XADD key [NOMKSTREAM] [MAXLEN|MINID [=|~] threshold [LIMIT count]] <ID|*> field value [field value ...]` - Append an entry to a stream
+- [x] `XADD key [NOMKSTREAM] [MAXLEN|MINID [=|~] threshold [LIMIT count]] <ID|*> field value [field value ...]` - Append an entry to a stream; an ID with an automatic sequence (`<ms>-*`) needs a Redis 7.0+ or Valkey profile
 - [x] `XLEN key` - Return the number of entries
 - [x] `XRANGE key start end [COUNT count]` - Return entries in ascending ID order
 - [x] `XREVRANGE key end start [COUNT count]` - Return entries in descending ID order
@@ -845,7 +845,8 @@ Redis 7.0+, so the `redis-6.2` profile rejects it.
       `hexpire`/`hdel`. `SORT ... STORE` → `sortstore`.
 - [x] `keymiss` (class `m`): a read lookup of a missing key, as real Redis'
       `lookupKeyRead` publishes it. Readonly commands read every key they
-      name (`XREAD` twice per stream; not `WATCH`); `GETSET`, `GETDEL`,
+      name (`XREAD` twice per stream, or, like `XREADGROUP`, only up to the
+      first stream whose ID is refused; not `WATCH`); `GETSET`, `GETDEL`,
       `GETEX`, `SET ... GET` and the sources of `BITOP`, `PFMERGE`,
       `GEOSEARCHSTORE` and `GEORADIUS` are read lookups on every profile, the
       sources of the `*STORE` commands, `SORT ... STORE`, `COPY` and a
