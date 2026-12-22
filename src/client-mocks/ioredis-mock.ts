@@ -243,6 +243,7 @@ async function createClusterMock(
       clusterNodeRetryStrategy: () => null,
     },
   )
+  connectSubscribersInMemory(cluster, Connector)
 
   attachTeardown(cluster, async () => {
     await tracker.closeAll()
@@ -254,6 +255,65 @@ async function createClusterMock(
     }
   })
   return cluster
+}
+
+type InMemoryConnectorClass = ReturnType<typeof buildConnectorClass>
+
+/** The ioredis internals (5 and 6) behind a cluster client's subscriptions. */
+type ClusterInternals = {
+  subscriber: { subscriber: SubscriberInternals | null }
+}
+type SubscriberInternals = {
+  options: RedisOptions
+  connector: AbstractConnector
+}
+
+/**
+ * Give a cluster client's subscriber connection the in-memory `Connector`.
+ *
+ * ioredis builds that connection itself (`ClusterSubscriber#selectSubscriber`)
+ * from a few options of a pool node, `Connector` not among them, so it would
+ * dial the node's address over TCP. No option reaches it, hence the accessor:
+ * every subscriber connection is created unconnected (`lazyConnect`) and gets
+ * its connector when it is assigned, before the first command connects it.
+ *
+ * ioredis starts the subscriber asynchronously, so patching right after the
+ * constructor is early enough. `duplicate()` makes a client with a subscriber of
+ * its own, which needs the same treatment.
+ */
+function connectSubscribersInMemory(
+  cluster: RedisCluster,
+  Connector: InMemoryConnectorClass,
+): void {
+  const { subscriber: clusterSubscriber } =
+    cluster as unknown as ClusterInternals
+  let current = clusterSubscriber.subscriber
+  Object.defineProperty(clusterSubscriber, 'subscriber', {
+    configurable: true,
+    enumerable: true,
+    get: () => current,
+    set: (next: SubscriberInternals | null) => {
+      if (next) {
+        next.options.Connector = Connector
+        next.connector = new Connector(next.options)
+      }
+      current = next
+    },
+  })
+
+  const originalDuplicate = cluster.duplicate.bind(cluster)
+  cluster.duplicate = (startupNodes, options) => {
+    const duplicate = originalDuplicate(
+      startupNodes,
+      // ioredis 5 replaces `redisOptions` as a whole, which would drop the
+      // Connector of the node connections too; ioredis 6 merges them.
+      options?.redisOptions
+        ? { ...options, redisOptions: { Connector, ...options.redisOptions } }
+        : options,
+    )
+    connectSubscribersInMemory(duplicate, Connector)
+    return duplicate
+  }
 }
 
 /**

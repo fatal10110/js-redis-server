@@ -87,6 +87,8 @@ export class RedisServerState {
    * allocate past it. Managed via CONFIG GET/SET.
    */
   protoMaxBulkLen = DEFAULT_PROTO_MAX_BULK_LEN
+  /** The other nodes of this server's cluster; none on a standalone server. */
+  private clusterPeers: readonly RedisServerState[] = []
   private readonly clientSessions = new Set<RedisClientSession>()
   private activeExpiryTimer: ReturnType<typeof setTimeout> | null = null
   private closed = false
@@ -142,6 +144,44 @@ export class RedisServerState {
    */
   get clusterEnabled(): boolean {
     return this.clusterTopology.nodes.length > 0
+  }
+
+  /** Join the nodes of a cluster, so {@link publish} reaches all of them. */
+  static connectClusterNodes(nodes: readonly RedisServerState[]): void {
+    for (const node of nodes) {
+      node.clusterPeers = nodes.filter(peer => peer !== node)
+    }
+  }
+
+  /**
+   * PUBLISH: deliver to this server's subscribers and, on a cluster node, to
+   * those of every other node. Returns the receivers of this server only, as
+   * real Redis replies (`pubsubPublishMessageAndPropagateToCluster`,
+   * redis@7.4.4:src/pubsub.c:588-608). What stays on its node, keyspace
+   * notifications and SPUBLISH, goes to {@link pubsubBroker} instead.
+   */
+  publish(channel: Buffer, message: Buffer): number {
+    const receivers = this.pubsubBroker.publish(channel, message)
+    for (const peer of this.clusterPeers) {
+      void peer.receiveClusterPublish(channel, message)
+    }
+    return receivers
+  }
+
+  /**
+   * A message off the cluster bus. Like any other event of a single-threaded
+   * server it is handled between two commands, hence the turn.
+   */
+  private async receiveClusterPublish(
+    channel: Buffer,
+    message: Buffer,
+  ): Promise<void> {
+    const turn = await this.turnQueue.waitTurn()
+    try {
+      this.pubsubBroker.publish(channel, message)
+    } finally {
+      turn.release()
+    }
   }
 
   /**
