@@ -9,6 +9,7 @@ import { RedisResult } from '../core/redis-result'
 import type { RedisDataValue } from '../state'
 import { createDumpPayload, rdbFormatFor } from '../state/rdb/payload'
 import { configuredEncodingLimits } from './config'
+import { redactedMonitorArg } from './connection'
 import { ok, parseInt64Token, simpleString } from './helpers'
 import { MigrateConnection, migrateSocketCache } from './migrate-socket'
 
@@ -93,6 +94,24 @@ const migrateSchema = t.custom<MigrateArgs>(
   },
 )
 
+/**
+ * MONITOR hides the credentials `migrateCommand` read: it redacts each one as
+ * its option loop reaches it (`redactClientCommandArgument`,
+ * redis@7.0.15:src/cluster.c:6271-6287), so what follows KEYS or the option
+ * that is a syntax error stays as sent.
+ */
+function redactMigrateMonitorArgs(rawArgs: readonly Buffer[]): Buffer[] {
+  const args = [...rawArgs]
+  for (let i = 5; i < args.length; i++) {
+    const token = asciiUpperCase(args[i].toString('latin1'))
+    if (token === 'COPY' || token === 'REPLACE') continue
+    const credentials = token === 'AUTH' ? 1 : token === 'AUTH2' ? 2 : 0
+    if (credentials === 0 || i + credentials >= args.length) break
+    for (let n = 0; n < credentials; n++) args[++i] = redactedMonitorArg()
+  }
+  return args
+}
+
 const KEY_FLAGS = ['RW', 'access', 'delete'] as const
 
 /**
@@ -172,6 +191,7 @@ export const migrateCommand = defineCommand({
   name: 'migrate',
   schema: migrateSchema,
   flags: ['write'],
+  monitor: { redactArgs: redactMigrateMonitorArgs },
   rawKeys: migrateGetKeys,
   keys: args => args.keys,
   // Not `async`: everything up to the first byte sent answers synchronously,

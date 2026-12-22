@@ -985,7 +985,7 @@ function redactMonitorArgAt(args: Buffer[], index: number): void {
   }
 }
 
-function redactedMonitorArg(): Buffer {
+export function redactedMonitorArg(): Buffer {
   return Buffer.from('(redacted)')
 }
 

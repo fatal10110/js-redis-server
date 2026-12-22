@@ -311,6 +311,14 @@ so the PR body is not a durable home for a breaking-change note.
 - `PUBSUB NUMPAT` counts a pattern several clients subscribe to once ([#714]).
 - `COMMAND LIST FILTERBY ACLCAT` filters by ACL category on Redis 7.0+ and
   Valkey, where it was a syntax error ([#714]).
+- `MONITOR` shows a blocking command (`BLPOP`, `BLMOVE`, `BZPOPMIN`, `XREAD
+  BLOCK`, ...) when it blocks, before the command that wakes it, as real servers
+  do ([#713]). It used to show it when it finished: after the `RPUSH` that served
+  it, after its timeout, or never if the client disconnected.
+- `MONITOR` shows the `AUTH` and `AUTH2` credentials of `MIGRATE` as `(redacted)`
+  ([#713]).
+- `MONITOR` shows an `EXEC` refused before it runs (`EXEC x`, or `EXEC` on a
+  subscribed RESP2 connection), as real servers do ([#713]).
 
 ### Added
 
@@ -2903,6 +2911,7 @@ requests they contain.
 [#711]: https://github.com/fatal10110/js-redis-server/issues/711
 [#712]: https://github.com/fatal10110/js-redis-server/issues/712
 [#714]: https://github.com/fatal10110/js-redis-server/issues/714
+[#713]: https://github.com/fatal10110/js-redis-server/issues/713
 [unreleased]: https://github.com/fatal10110/js-redis-server/compare/v0.5.0...HEAD
 [0.5.0]: https://github.com/fatal10110/js-redis-server/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/fatal10110/js-redis-server/compare/v0.3.0...v0.4.0
