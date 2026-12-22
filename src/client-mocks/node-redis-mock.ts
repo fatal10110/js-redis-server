@@ -2859,6 +2859,9 @@ async function runEncoded(
   assertSessionOpen(closed)
   const result = await session.execute(name, rest)
   result.options?.afterReply?.()
+  if (result.options?.disconnect) {
+    session.disconnect()
+  }
   return result.value
 }
 

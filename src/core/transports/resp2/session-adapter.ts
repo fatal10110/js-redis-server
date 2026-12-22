@@ -39,6 +39,10 @@ export class Resp2SessionAdapter {
   private inputEnded = false
   private inputError: unknown
   private readingWhileParked = false
+  /** A command of the last read parked, see {@link run}. */
+  private parkedInBatch = false
+  /** What the client still sends is read and dropped, see {@link run}. */
+  private ignoringInput = false
   /** Encoded output not handed to the transport yet, see {@link flush}. */
   private output: Buffer[] = []
   private outputBytes = 0
@@ -71,11 +75,22 @@ export class Resp2SessionAdapter {
     // once. Between commands the loop below reads; while one is parked, this
     // does, and buffers what arrives for the loop to parse afterwards.
     const unsubscribePark = this.session.onPark(() => {
+      this.parkedInBatch = true
       void this.readWhileParked()
     })
 
     try {
       for (;;) {
+        // Real Redis parses nothing more (`CLIENT_CLOSE_AFTER_REPLY`), but
+        // still sees the client hang up.
+        if (this.session.closePending) {
+          this.ignoringInput = true
+          while (!this.inputEnded) {
+            await this.pull()
+          }
+          return
+        }
+
         let frame: Resp2CommandFrame | null
         try {
           // Pulled one at a time so each command has run — and any config it
@@ -104,7 +119,14 @@ export class Resp2SessionAdapter {
         // The batch is answered. Pushes its last command made belong to it.
         this.inBatch = false
         await this.chainWrites()
-        await this.flush()
+        // The reply of a command another client woke leaves with the flush
+        // `buffer` scheduled, once that client's batch is over: Redis writes
+        // to its clients before it sleeps, so a CLIENT KILL later in the same
+        // batch still drops the reply.
+        if (!this.parkedInBatch) {
+          await this.flush()
+        }
+        this.parkedInBatch = false
 
         if (this.inputEnded) {
           if (this.inputError !== undefined) {
@@ -153,6 +175,15 @@ export class Resp2SessionAdapter {
   }
 
   /**
+   * Close the connection as Redis's `freeClient` does, without the output that
+   * is not written yet.
+   */
+  drop(reason: string): void {
+    this.takeOutput()
+    this.transport.close(reason)
+  }
+
+  /**
    * Read the next chunk into the decoder, or note the end of input (which
    * aborts a parked command, see {@link ClientSession.endInput}). Concurrent
    * callers share one read, so every chunk is pushed exactly once.
@@ -162,7 +193,9 @@ export class Resp2SessionAdapter {
       try {
         const next = await this.input!.next()
         if (!next.done) {
-          this.decoder.push(next.value)
+          if (!this.ignoringInput) {
+            this.decoder.push(next.value)
+          }
           return
         }
         this.inputEnded = true
@@ -223,10 +256,23 @@ export class Resp2SessionAdapter {
         await this.bufferReply(result)
       }
 
+      const { close, disconnect, closePending, dropOutput } =
+        result.options ?? {}
+      const closes = close || disconnect
+      if (closes) {
+        // What others pushed since the reply was made is dropped, unlike the
+        // command's own pushes, which `afterReply` queues.
+        this.session.takePushes()
+      }
       result.options?.afterReply?.()
 
-      if (result.options?.close || result.options?.disconnect) {
-        if (result.options.dropOutput) {
+      // A pending close happens once the output is written, so only when
+      // earlier replies of the batch are still in it.
+      if (closes || (closePending && this.output.length > 0)) {
+        for (const push of this.session.takePushes()) {
+          await this.bufferReply(push)
+        }
+        if (dropOutput) {
           this.takeOutput()
         }
         await this.writeOutput()

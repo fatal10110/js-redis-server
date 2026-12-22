@@ -52,16 +52,29 @@ export function resetClientReplyMode(session: RedisClientSession): void {
   }
 }
 
+/** Whether the reply of the command about to run is dropped (OFF or a skip). */
+export function dropsReply(session: RedisClientSession): boolean {
+  const state = replyStates.get(session)
+  return state !== undefined && (state.off || state.skip)
+}
+
 /**
  * Called once per processed command with its result (`resetClient` after
  * every command): drops the reply while OFF or skipping, then arms a skip
  * CLIENT REPLY SKIP asked for. Pushes are delivered regardless
  * (`CLIENT_PUSHING`): the (un)subscribe confirmations, marked `push`, still
  * use up a skip; the others never come through here.
+ *
+ * A command that closes the connection once it is answered (QUIT, CLIENT KILL
+ * of itself) then leaves it open ({@link RedisResultOptions.closePending}),
+ * if `droppedFromStart` ({@link dropsReply}, before it ran). An EXEC whose
+ * queue turned replies off has sent its array header by then, and closes. So
+ * do SHUTDOWN and the cross-protocol guard, which omit the reply themselves.
  */
 export function applyClientReplyMode(
   session: RedisClientSession,
   result: RedisResult,
+  droppedFromStart: boolean,
 ): RedisResult {
   const state = replyStates.get(session)
   if (!state) {
@@ -74,9 +87,13 @@ export function applyClientReplyMode(
   if (!suppress || result.options?.omitReply || result.options?.push) {
     return result
   }
+  const { close, disconnect, ...options } = result.options ?? {}
+  const closes = Boolean(close || disconnect)
   return new RedisResult(
     result.value,
-    { ...result.options, omitReply: true },
+    closes && droppedFromStart
+      ? { ...options, omitReply: true, closePending: true }
+      : { ...result.options, omitReply: true },
     result.encoded,
   )
 }

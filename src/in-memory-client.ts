@@ -162,7 +162,11 @@ export class InMemoryRedisClient {
    * REPLY OFF` / `SKIP`). Rejects once the connection is closed, whether by
    * {@link close}, `QUIT` or `CLIENT KILL`, and then also for a command that
    * was still waiting; one that had not started does not run. A command the
-   * server drops the connection for (`POST`, `Host:`) rejects the same way.
+   * server drops the connection for (`POST`, `Host:`) rejects the same way, as
+   * does an `EXEC` that ran a `CLIENT KILL` of this connection before its last
+   * command. A `QUIT` or `CLIENT KILL` of itself whose reply is dropped leaves
+   * the connection open, and what follows resolves to `undefined` without
+   * running.
    *
    * Push-mode commands (MONITOR / SUBSCRIBE / …) resolve to their *immediate*
    * reply (MONITOR's `OK`, the subscribe confirmation); their server-initiated
@@ -200,7 +204,8 @@ export class InMemoryRedisClient {
     }
     result.options?.afterReply?.()
 
-    const { close, disconnect, omitReply, dropOutput } = result.options ?? {}
+    const { close, disconnect, omitReply, dropOutput, incomplete } =
+      result.options ?? {}
     if (close || disconnect) {
       this.closeSession()
     }
@@ -210,6 +215,10 @@ export class InMemoryRedisClient {
     }
     if (omitReply) {
       return undefined
+    }
+    if (incomplete) {
+      // The connection closed in the middle of the reply.
+      throw closedError()
     }
     return this.decode(result.value)
   }

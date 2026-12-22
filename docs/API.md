@@ -188,6 +188,7 @@ Current profile gates:
 | `COMMAND DOCS` and `COMMAND GETKEYSANDFLAGS` | `redis-7.0+` | `valkey-8.0+` |
 | `COMMAND INFO` entries with tips, key specs and subcommands (10 fields; 6.2 has 7, ending with the ACL categories) | `redis-7.0+` | `valkey-8.0+` |
 | `COMMAND LIST`, a bare `COMMAND INFO` listing every command (6.2: an empty array) and per-subcommand arity errors (6.2 dispatches on the argument count and answers `Unknown subcommand or wrong number of arguments for '<sub>'. Try COMMAND HELP.`) | `redis-7.0+` | `valkey-8.0+` |
+| A push for a connection whose `QUIT` reply `CLIENT REPLY` dropped leaves it open (Redis closes it; the push is lost on both) | never | `valkey-8.0+` |
 | A `QUIT` command-table entry (`COMMAND INFO quit`, `COMMAND GETKEYS QUIT`) | `redis-7.0+` | `valkey-8.0+` |
 | `COMMAND HELP` without "Redis" (`Return details about all commands.`) | never | `valkey-8.0+` |
 | An empty array, not an empty set, for a `COMMAND INFO` entry without subcommands (RESP3 `*0` rather than `~0`), as Valkey 7.2.14, 8.0.11 and 9.0.6 send it; Valkey 8.0.0, 9.0.0 and 9.0.1 still send `~0`, so the `valkey-8.0` / `valkey-9.0` presets (8.0.0 / 9.0.0) differ from those first releases | never | `valkey-8.0+` |
