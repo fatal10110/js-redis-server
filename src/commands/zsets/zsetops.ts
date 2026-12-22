@@ -379,7 +379,8 @@ const zintercardSchema = t.custom<ZintercardArgs>((input, index, ctx) => {
   cursor += numkeys
 
   let limit = 0
-  if (cursor < input.length) {
+  // LIMIT may repeat: each value is validated as it is read, the last wins.
+  while (cursor < input.length) {
     if (asciiUpperCase(input[cursor]!.toString()) !== 'LIMIT') {
       throw errors.syntax()
     }
@@ -390,7 +391,6 @@ const zintercardSchema = t.custom<ZintercardArgs>((input, index, ctx) => {
       parseInt64InRange(limitToken, 0n, INT64_MAX, errors.limitCantBeNegative),
     )
     cursor++
-    if (cursor !== input.length) throw errors.syntax()
   }
 
   return { value: { keys, limit }, nextIndex: input.length }

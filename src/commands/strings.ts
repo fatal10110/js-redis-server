@@ -607,12 +607,14 @@ function createSetSchema(): CommandSchema<SetArgs> {
         value,
       }
 
+      // Only conflicting options exclude each other: an option given again is
+      // accepted, and its last value wins.
       let cursor = index + 2
       while (cursor < input.length) {
         const option = asciiUpperCase(input[cursor]!.toString())
 
         if (option === 'NX' || option === 'XX') {
-          if (args.condition) {
+          if (args.condition && args.condition !== option) {
             throw errors.syntax()
           }
 
@@ -626,17 +628,13 @@ function createSetSchema(): CommandSchema<SetArgs> {
             throw errors.syntax()
           }
 
-          if (args.get) {
-            throw errors.syntax()
-          }
-
           args.get = true
           cursor += 1
           continue
         }
 
         if (option === 'KEEPTTL') {
-          if (args.keepTtl || args.expire) {
+          if (args.expire) {
             throw errors.syntax()
           }
 
@@ -658,7 +656,7 @@ function createSetSchema(): CommandSchema<SetArgs> {
             throw errors.syntax()
           }
 
-          if (args.expire || args.keepTtl) {
+          if (args.keepTtl || conflictingExpire(args.expire, option)) {
             throw errors.syntax()
           }
 
@@ -679,7 +677,7 @@ function createSetSchema(): CommandSchema<SetArgs> {
         throw errors.syntax()
       }
 
-      // The time is checked once every option parsed, before the key is
+      // The (last) time is checked once every option parsed, before the key is
       // read; the deadline itself is computed again when the command runs,
       // so in MULTI it counts from EXEC.
       if (args.expire) {
@@ -722,6 +720,14 @@ function resolveExpireAt(
   profile: CompatibilityProfile,
 ): Int64 {
   return stringExpireDeadlineMs(token, unit, command, profile)
+}
+
+/** Whether an expire option in another unit was already given. */
+function conflictingExpire(
+  previous: ExpireOption | undefined,
+  unit: ExpireUnit,
+): boolean {
+  return previous !== undefined && previous.unit !== unit
 }
 
 function isAbsoluteExpire({ unit }: ExpireOption): boolean {
@@ -848,13 +854,14 @@ function createGetexSchema(): CommandSchema<GetexArgs> {
       }
 
       const args: GetexArgs = { key }
+      // As in SET, an option given again is accepted and the last value wins.
       let cursor = index + 1
 
       while (cursor < input.length) {
         const option = asciiUpperCase(input[cursor]!.toString())
 
         if (option === 'PERSIST') {
-          if (args.persist || args.expire) {
+          if (args.expire) {
             throw errors.syntax()
           }
           args.persist = true
@@ -868,7 +875,7 @@ function createGetexSchema(): CommandSchema<GetexArgs> {
           option === 'EXAT' ||
           option === 'PXAT'
         ) {
-          if (args.expire || args.persist) {
+          if (args.persist || conflictingExpire(args.expire, option)) {
             throw errors.syntax()
           }
 

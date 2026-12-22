@@ -130,6 +130,16 @@ so the PR body is not a durable home for a breaking-change note.
   and `xreadgroup.unblocked-error`.
 - XREADGROUP treats the ID `18446744073709551615-18446744073709551615` as `>`
   ([#701]).
+- Repeated options answer as on real servers ([#702]). SET and GETEX accept an
+  option given twice (`EX 10 EX 20`, `NX NX`, `PERSIST PERSIST`) and use, and
+  validate, only the last value; SINTERCARD, ZINTERCARD, ZRANGEBYLEX and
+  ZREVRANGEBYLEX use the last `LIMIT`. ZRANGE and ZRANGESTORE refuse a repeated
+  `REV`, `BYSCORE` or `BYLEX` with a syntax error.
+- ZREVRANGE reads its options as ZRANGE does ([#702]): `WITHSCORES` may repeat,
+  and other options get ZRANGE's errors instead of `wrong number of arguments`.
+  ZRANGEBYLEX and ZREVRANGEBYLEX name `WITHSCORES` as the unsupported option.
+- SRANDMEMBER with extra arguments ([#702]) and ZINCRBY with a ZADD option word
+  as its increment, such as `ZINCRBY z XX a` ([#718]), answer `syntax error`.
 
 ### Added
 
@@ -2683,6 +2693,8 @@ requests they contain.
 [#657]: https://github.com/fatal10110/js-redis-server/issues/657
 [#658]: https://github.com/fatal10110/js-redis-server/issues/658
 [#703]: https://github.com/fatal10110/js-redis-server/issues/703
+[#702]: https://github.com/fatal10110/js-redis-server/issues/702
+[#718]: https://github.com/fatal10110/js-redis-server/issues/718
 [unreleased]: https://github.com/fatal10110/js-redis-server/compare/v0.5.0...HEAD
 [0.5.0]: https://github.com/fatal10110/js-redis-server/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/fatal10110/js-redis-server/compare/v0.3.0...v0.4.0

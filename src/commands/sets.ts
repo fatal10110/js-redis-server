@@ -214,25 +214,15 @@ const sintercardSchema = t.custom<{
   let cursor = 1 + keyCount
   let limit = 0
 
-  if (cursor >= input.length) {
-    return { value: { keys, limit }, nextIndex: cursor }
-  }
+  // LIMIT may repeat: each value is validated as it is read, the last wins.
+  while (cursor < input.length) {
+    const option = asciiUpperCase(input[cursor].toString())
+    if (option !== 'LIMIT' || cursor + 1 >= input.length) {
+      throw errors.syntax()
+    }
 
-  const option = asciiUpperCase(input[cursor].toString())
-  if (option !== 'LIMIT') {
-    throw errors.syntax()
-  }
-
-  cursor++
-  if (cursor >= input.length) {
-    throw errors.syntax()
-  }
-
-  limit = parseSintercardLimit(input[cursor])
-  cursor++
-
-  if (cursor !== input.length) {
-    throw errors.syntax()
+    limit = parseSintercardLimit(input[cursor + 1])
+    cursor += 2
   }
 
   return { value: { keys, limit }, nextIndex: cursor }
@@ -439,7 +429,7 @@ export const spopCommand = defineCommand({
 
 export const srandmemberCommand = defineCommand({
   name: 'srandmember',
-  schema: t.object({ key: t.key(), count: t.optional(t.bulk()) }),
+  schema: t.object({ key: t.key(), count: t.optionalLast(t.bulk()) }),
   flags: ['readonly', 'random'],
   keys: args => [args.key],
   execute: (args, ctx) => {
