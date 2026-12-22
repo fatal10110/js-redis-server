@@ -15,6 +15,7 @@ shapes; see the gate matrix in [Compatibility Profiles](API.md#compatibility-pro
 - [x] `PING [message]` - Return PONG, or echo `message`
 - [x] `ECHO message` - Return `message` verbatim (binary-safe). Like real Redis, rejected in RESP2 subscribed mode and allowed in RESP3 subscribed mode
 - [x] `QUIT` - Close the connection
+- [x] `POST` / `Host:` - Redis 6.2 only, where the cross-protocol guard is two commands that drop the connection without a reply; on every other profile they are no commands, and the failed lookup drops the connection the same way
 - [x] `SELECT index` - Change the selected database
 - [x] `RESET` - Reset connection state (auth, MULTI/WATCH, RESP version, db, cluster read-only flag, client name) to defaults
 - [x] `HELLO [protover [AUTH username password] [SETNAME clientname]]` - Switch protocol (RESP2/3), optionally authenticate and set the connection name in one round trip; reports the current cluster node role

@@ -79,6 +79,7 @@ describe('CLI argument parsing', () => {
     assert.throws(() => parseArgs(['--compat']), /Missing value/)
     assert.throws(() => parseArgs(['--host']), /Missing value for --host/)
   })
+
   test('a number is plain decimal digits (#718)', () => {
     for (const flag of ['--port', '--base-port', '--masters', '--slaves']) {
       for (const value of ['1e3', '0x1F90', ' 7777 ', '7777.0', '+7777']) {
