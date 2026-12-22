@@ -282,6 +282,8 @@ export {
   hpersistCommand,
   hpttlCommand,
   httlCommand,
+  hexpiretimeCommand,
+  hpexpiretimeCommand,
   hkeysCommand,
   hlenCommand,
   hmgetCommand,

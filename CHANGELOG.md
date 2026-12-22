@@ -381,6 +381,19 @@ so the PR body is not a durable home for a breaking-change note.
   their `STORE` forms, `BITOP`, `PFCOUNT`, `PFMERGE`, `XREAD`, and `XREADGROUP`,
   also when it answers `NOGROUP`. Every missing key used to be announced, and
   twice by `XREAD`.
+- Valkey 9.0 takes any int64 of milliseconds as a hash field's expire time
+  ([#665]): `HEXPIRE` and its family, `HGETEX` and `HSETEX` used to refuse
+  anything past Redis' cap of 2^46 - 1 ms. Times past 2^53 are kept and read back
+  exactly, in `DUMP` too. A negative time is `invalid expire time in '...'
+  command` there. Redis 7.4 and 8.0 keep the cap and their wording.
+- `HSETEX` on Valkey 9.0 answers `syntax error` to `NX`, `XX` and any other
+  unknown or conflicting option, takes a repeated one, and has Valkey's
+  `numfields should be greater than 0 ...` error ([#651]). Redis 8.0 keeps
+  `unknown argument: NX`.
+- `HTTL` on Valkey 9.0 rounds to the nearest second instead of up, and `HTTL` /
+  `HPTTL` give Valkey's argument errors there: `syntax error` for a wrong
+  `numfields`, and no check of the `FIELDS` keyword ([#651]). On Redis they check
+  the key's type before their other arguments.
 
 ### Added
 
@@ -388,6 +401,8 @@ so the PR body is not a durable home for a breaking-change note.
   cluster) and `Resp2Server`, and `--host` on the CLI ([#689]).
 - `compatibility` option on `createIoredisMock()` and `createNodeRedisMock()`,
   standalone and cluster ([#712]). It used to be ignored without a word.
+- `HEXPIRETIME` and `HPEXPIRETIME`, on Redis 7.4+ and Valkey 9.0 ([#651]). They
+  were unknown commands. Redis rounds the seconds up, Valkey to the nearest.
 
 ### Changed
 
@@ -398,6 +413,9 @@ so the PR body is not a durable home for a breaking-change note.
   ±(2^53 - 1), a `number` as before otherwise ([#704]). `t.bigInteger()`
   without bounds now refuses values outside int64. New `t.clampedInteger()`
   reads any int64 clamped to the safe integer range.
+- **BREAKING (`/core`)** A hash field's `expiresAt` (`RedisHashField`, and
+  `setFieldExpiration()` on the handle of `RedisDatabase.updateHash()`) is typed
+  `number | bigint` too: a `bigint` only past 2^53 - 1 ([#665]).
 - **Servers listen on `127.0.0.1` only by default** ([#689]). They used to
   accept connections on every network interface while reporting `127.0.0.1`.
   If clients connect from another machine or container, pass
@@ -2980,6 +2998,8 @@ requests they contain.
 [#636]: https://github.com/fatal10110/js-redis-server/issues/636
 [#640]: https://github.com/fatal10110/js-redis-server/issues/640
 [#713]: https://github.com/fatal10110/js-redis-server/issues/713
+[#665]: https://github.com/fatal10110/js-redis-server/issues/665
+[#651]: https://github.com/fatal10110/js-redis-server/issues/651
 [unreleased]: https://github.com/fatal10110/js-redis-server/compare/v0.5.0...HEAD
 [0.5.0]: https://github.com/fatal10110/js-redis-server/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/fatal10110/js-redis-server/compare/v0.3.0...v0.4.0

@@ -103,6 +103,30 @@ describe(`Hash Commands Integration (${testRunner.getBackendName()})`, () => {
     }
   })
 
+  test('hexpiretime and hpexpiretime read the expiration back', async () => {
+    const key = `{hexpiretime:${randomKey()}}:hash`
+    const fields = ['timed', 'plain', 'missing']
+    let directClient: Redis | undefined
+
+    try {
+      assert.ok(redisClient)
+      directClient = await connectToSlotOwner(redisClient, key)
+      await directClient.hset(key, { timed: '1', plain: '2' })
+      await directClient.hexpireat(key, 9999999999, 'FIELDS', 1, 'timed')
+      assert.deepStrictEqual(
+        await directClient.hexpiretime(key, 'FIELDS', 3, ...fields),
+        [9999999999, -1, -2],
+      )
+      assert.deepStrictEqual(
+        await directClient.hpexpiretime(key, 'FIELDS', 3, ...fields),
+        [9999999999000, -1, -2],
+      )
+    } finally {
+      await directClient?.del(key)
+      directClient?.disconnect()
+    }
+  })
+
   test('HSCAN omits expired hash fields', async () => {
     const key = `{hexpire-hscan:${randomKey()}}:hash`
     let directClient: Redis | undefined

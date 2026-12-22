@@ -175,6 +175,8 @@ const SAMPLES: Record<string, string[]> = {
   hpexpireat: ['k1', '100', 'FIELDS', '1', 'f'],
   httl: ['k1', 'FIELDS', '1', 'f'],
   hpttl: ['k1', 'FIELDS', '1', 'f'],
+  hexpiretime: ['k1', 'FIELDS', '1', 'f'],
+  hpexpiretime: ['k1', 'FIELDS', '1', 'f'],
   hmset: ['k1', 'f', 'v'],
   hmget: ['k1', 'f'],
   hgetall: ['k1'],

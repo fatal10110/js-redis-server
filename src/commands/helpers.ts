@@ -139,13 +139,17 @@ export function roundToSeconds(ms: Int64): Int64 {
     : exactInt64((ms + 500n) / 1000n)
 }
 
-// Hash-field TTL (HTTL): Redis rounds remaining time *up* to the next second
-// ((ms+999)/1000), so any sub-second remainder reports 1, not 0 (#432).
+// Hash-field TTL (HTTL, and HEXPIRETIME with `now` 0): Redis rounds *up* to the
+// next second ((ms+999)/1000), so any sub-second remainder reports 1, not 0
+// (#432). Valkey rounds to the nearest one, as for a key (#651).
 export function hashFieldTtlSeconds(
-  expiresAt: number,
-  now = Date.now(),
-): number {
-  return Math.max(0, Math.ceil((expiresAt - now) / 1000))
+  expiresAt: Int64,
+  now: number,
+  toNearest: boolean,
+): Int64 {
+  const ms = ttlMilliseconds(expiresAt, now)
+  if (toNearest) return roundToSeconds(ms)
+  return exactInt64((BigInt(ms) + 999n) / 1000n)
 }
 
 export function ttlMilliseconds(expiresAt: Int64, now = Date.now()): Int64 {

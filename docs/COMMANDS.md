@@ -427,6 +427,8 @@ with `GT` or `LT`.
 - [x] `HPERSIST key FIELDS numfields field [field ...]` - Remove hash-field TTLs
 - [x] `HTTL key FIELDS numfields field [field ...]` - Get hash-field TTLs in seconds
 - [x] `HPTTL key FIELDS numfields field [field ...]` - Get hash-field TTLs in milliseconds
+- [x] `HEXPIRETIME key FIELDS numfields field [field ...]` - Get hash-field expiration timestamps in seconds
+- [x] `HPEXPIRETIME key FIELDS numfields field [field ...]` - Get hash-field expiration timestamps in milliseconds
 - [x] `HEXISTS key field` - Determine if a hash field exists
 - [x] `HKEYS key` - Get all fields in a hash
 - [x] `HVALS key` - Get all values in a hash
@@ -836,7 +838,7 @@ Redis 7.0+, so the `redis-6.2` profile rejects it.
       `LMOVE`, `HSET`, ...) publish nothing. Published as the command runs,
       before its own events (a queued command at `EXEC`). A multi-key command
       that fails on one key (`WRONGTYPE`, `NOGROUP`) announces only the misses
-      before it.
+      before it; `LCS` looks both keys up first, so it announces every miss.
 - [x] `new` (class `n`, 7.0+): a key added to the database, before the
       command's own event; an overwrite is not new. `RENAME` / `COPY` /
       `MOVE` destinations are new, even over an existing key for `RENAME`
