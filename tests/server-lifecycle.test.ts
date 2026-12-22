@@ -38,6 +38,11 @@ function boundAddress(server: Resp2Server): string {
   return (server.server.address() as AddressInfo).address
 }
 
+/** The socket servers behind a cluster, which its public API does not expose. */
+function clusterServers(cluster: object): Resp2Server[] {
+  return (cluster as { servers: Resp2Server[] }).servers
+}
+
 describe('close() with clients connected (#688)', () => {
   const targets: Record<string, () => Promise<Closable>> = {
     'createRedisServer standalone': () => createRedisServer(),
@@ -110,6 +115,40 @@ describe('close() with clients connected (#688)', () => {
     await listening
     assert.strictEqual(server.server.address(), null)
   })
+
+  test(
+    'cluster: close right after an unawaited listen leaves nothing bound',
+    { timeout: 10_000 },
+    async () => {
+      const cluster = createRedisCluster({ masters: 3, basePort: 0 })
+      const listening = cluster.listen()
+      await cluster.close()
+      await listening
+      // A node bound after close() would show up within a few loop turns.
+      await new Promise(resolve => setTimeout(resolve, 100))
+      assert.deepStrictEqual(
+        clusterServers(cluster).map(server => server.server.address()),
+        [null, null, null],
+      )
+    },
+  )
+
+  test(
+    'cluster: close during a listen that fails settles both',
+    { timeout: 10_000 },
+    async () => {
+      const cluster = createRedisCluster({
+        masters: 2,
+        basePort: 0,
+        host: '192.0.2.1',
+      })
+      const listening = assert.rejects(cluster.listen(), {
+        code: 'EADDRNOTAVAIL',
+      })
+      await cluster.close()
+      await listening
+    },
+  )
 })
 
 describe('bind host (#689)', () => {
@@ -182,7 +221,7 @@ describe('bind host (#689)', () => {
 
   test('cluster nodes bind and announce the host', async () => {
     const boundHosts = (cluster: object) =>
-      (cluster as { servers: Resp2Server[] }).servers.map(boundAddress)
+      clusterServers(cluster).map(boundAddress)
 
     const cases = [
       { host: undefined, bound: '127.0.0.1', announced: '127.0.0.1' },

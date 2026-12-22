@@ -31,6 +31,8 @@ export class RedisCluster {
 
   private readonly servers: Resp2Server[]
   private readonly replicationLinks: ReplicationLink[]
+  /** The nodes being bound by a {@link listen} in progress, if any. */
+  private binding?: Promise<void>
 
   constructor(
     topology: RedisClusterTopology,
@@ -45,13 +47,20 @@ export class RedisCluster {
   }
 
   async listen(): Promise<void> {
+    this.binding = this.bindNodes().finally(() => {
+      this.binding = undefined
+    })
     try {
-      for (let index = 0; index < this.servers.length; index++) {
-        await this.servers[index].listen(this.nodes[index].port)
-      }
+      await this.binding
     } catch (err) {
       await this.close()
       throw err
+    }
+  }
+
+  private async bindNodes(): Promise<void> {
+    for (let index = 0; index < this.servers.length; index++) {
+      await this.servers[index].listen(this.nodes[index].port)
     }
 
     // Backfill actual ports — when basePort is 0 the OS assigns random ports
@@ -68,6 +77,11 @@ export class RedisCluster {
   async close(): Promise<void> {
     for (const link of this.replicationLinks) {
       link.close()
+    }
+    // Nodes bind one after another: closing now would leave the listen in
+    // progress to bind the remaining ones afterwards.
+    if (this.binding) {
+      await this.binding.catch(() => {})
     }
     const results = await Promise.allSettled(
       this.servers.map(server => server.close()),
