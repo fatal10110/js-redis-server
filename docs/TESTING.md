@@ -370,9 +370,13 @@ Redis. The script gaps that still need Lua engine work (6.2's error handler, `re
 [#540](https://github.com/fatal10110/js-redis-server/issues/540).
 
 `createIoredisMock` drives the real `ioredis` you installed, and creates it
-with that client's default protocol options, so it returns the left column:
-`ioredis@5` speaks RESP2, and `ioredis@6` speaks RESP3 but its default
-`replyMapping: 'legacy'` hands replies back in the RESP2 shapes.
+with that client's default protocol options. `ioredis@5` speaks RESP2, so it
+returns the left column. `ioredis@6` speaks RESP3, and its default
+`replyMapping: 'legacy'` hands the replies of its typed methods, in pipelines
+too, back in the RESP2 shapes. Through `call()` three of them differ:
+`ZRANGE … WITHSCORES` and `HRANDFIELD … WITHVALUES` stay nested pairs (the
+score still a string), and `XREAD` is a flat `['s', […]]` list of names and
+entries.
 
 The *curated* methods on the node-redis facade
 are protocol-independent where node-redis' own `transformReply` is: `hGetAll()`

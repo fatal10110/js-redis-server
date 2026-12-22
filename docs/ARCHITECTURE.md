@@ -230,7 +230,7 @@ or subcommand, wrong arity), so there is no plan for `beforeExecute`;
 [`createRedisCommandExecutor`](../src/commands/index.ts) always prepends
 [`AuthPolicy`](../src/core/execution-policies/auth-policy.ts) first and appends
 [`TransactionPolicy`](../src/core/execution-policies/transaction-policy.ts)
-last; [`ClusterPolicy`](../src/core/execution-policies/cluster-policy.ts) is
+last; the [`createClusterPolicy`](../src/core/execution-policies/cluster-policy.ts) policy is
 inserted between them only for cluster nodes (see [`createRedisCluster`](../src/cluster-server.ts)).
 Order matters: `AuthPolicy` rejects unauthenticated clients with `NOAUTH`
 before any routing or queueing happens (only `AUTH`/`HELLO`/`RESET`/`QUIT` pass
@@ -722,7 +722,7 @@ genuinely partitioned) but **sharing** the topology object, registered with:
   These replace the standalone versions every executor registers, which
   answer `This instance has cluster support disabled` the way a real
   `cluster-enabled no` server does, and
-- a [`ClusterPolicy`](../src/core/execution-policies/cluster-policy.ts) bound to
+- a policy from [`createClusterPolicy`](../src/core/execution-policies/cluster-policy.ts) bound to
   that node's id, so each node independently validates ownership and redirects
   with `MOVED`/`CROSSSLOT`/`CLUSTERDOWN` (see [Cluster routing](#cluster-routing)).
 
