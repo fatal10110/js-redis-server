@@ -664,6 +664,14 @@ socketless decoders and the Lua bridge share the same
 [testing guide's "Connecting your client" section](TESTING.md#connecting-your-client)
 for the client-facing view of this negotiation.
 
+A negative `SRANDMEMBER` / `HRANDFIELD` / `ZRANDMEMBER` count asks for any number
+of picks, so `RedisValue.randomPicks` / `randomPairs` hold only the choices and
+the count. `encodeRedisResultChunks` draws and encodes the picks in 64 KB chunks,
+and `Resp2SessionAdapter` waits for each write before it takes the next one, so a
+reply of any size needs little memory. `items` / `entries` of such a value build
+the whole array when first read, for the readers that are not the wire (the Lua
+bridge, the in-memory client).
+
 ### Known limits of the in-process transport
 
 [`SocketConnectionTransport`](../src/core/transports/socket-connection-transport.ts)

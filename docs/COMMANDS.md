@@ -439,6 +439,17 @@ with `GT` or `LT`.
 - [x] `HRANDFIELD key [count [WITHVALUES]]` - Return one or more random hash fields, optionally with values
 - [x] `HSCAN key cursor [MATCH pattern] [COUNT count] [NOVALUES]` - Incrementally iterate hash fields and values (see [Scan Family](#10-scan-family))
 
+#### Notes / gaps vs. real Redis
+
+- `HRANDFIELD` with a count that covers the hash replies all of it in insertion
+  order, as Redis iterates a listpack; a smaller count replies its random
+  sample in that order too (#706). Redis does so from 7.2; the random order of
+  6.2 / 7.0 samples, and of a hash stored as a hashtable, is not modelled.
+- A negative count of `HRANDFIELD`, `SRANDMEMBER` and `ZRANDMEMBER` has no upper
+  limit, as in Redis: the picks are drawn while the reply is written, also from
+  `EXEC`. A Lua script and the in-memory client take the reply as one JavaScript
+  array, so there it has to fit in memory (and in 2^32 - 1 elements).
+
 ## 6. List Commands
 
 - [x] `LPUSH key element [element ...]` - Prepend one or more elements
@@ -564,6 +575,10 @@ with `GT` or `LT`.
 
 #### Notes / gaps vs. real Redis
 
+- `ZRANDMEMBER` with a count that covers the sorted set replies all of it from the
+  highest rank down, as Redis iterates it (#706). A smaller count replies its
+  random sample from the lowest rank up, as Redis does from 7.2 for a listpack;
+  the random order of 6.2 / 7.0 and skiplist samples is not modelled.
 - Score replies from `ZSCORE`, `ZINCRBY`, `ZRANK WITHSCORE`, `ZREVRANK WITHSCORE`, `ZRANGE WITHSCORES`, `ZREVRANGE WITHSCORES`, `ZRANGEBYSCORE WITHSCORES`, `ZREVRANGEBYSCORE WITHSCORES`, `ZPOPMIN`, `ZPOPMAX`, `ZMPOP`, `BZMPOP`, `BZPOPMIN`, `BZPOPMAX`, and `ZSCAN` serialize infinite scores as `inf` / `-inf`.
 - A sorted set is a listpack or a skiplist as on Redis (#512): `ZSCAN` walks a listpack in (score, member) order and spells scores like `ZSCORE`, and pages a skiplist in hash order (undefined on Redis) spelling every score `%.17Lg` (`0.10000000000000001`) on every version. From 7.0 a listpack stores `-0` as `0`; a skiplist keeps it.
 - `ZREVRANGE` is intentionally limited to `key start stop [WITHSCORES]`, matching real Redis: the command was deprecated in 6.2 in favor of `ZRANGE ... REV` and never gained `BYSCORE`/`BYLEX`/`REV`/`LIMIT` itself (verified against live Redis 7.2.5, which also rejects those tokens with `ERR syntax error`). Use `ZRANGE ... REV` for the unified syntax.
