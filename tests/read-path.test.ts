@@ -145,15 +145,20 @@ describe('clone-free reads', () => {
       assert.notDeepStrictEqual(db.readString(b('k')), before, write)
     }
 
-    for (const write of ['pfadd k y', 'pfcount k', 'pfmerge k k2']) {
-      await run('del k k2')
-      await run('pfadd k x')
-      await run('pfadd k2 y')
-      const before = db.readString(b('k'))!
-      const bytes = Buffer.from(before)
-      await run(write)
-      assert.ok(before.equals(bytes), write)
-      assert.ok(!db.readString(b('k'))!.equals(bytes), write)
+    // Sparse, then dense: the two encodings are edited by different code.
+    for (const maxBytes of ['3000', '0']) {
+      await run(`config set hll-sparse-max-bytes ${maxBytes}`)
+      for (const write of ['pfadd k y', 'pfcount k', 'pfmerge k k2']) {
+        await run('del k k2')
+        await run('pfadd k x')
+        await run('pfadd k2 y')
+        const before = db.readString(b('k'))!
+        const bytes = Buffer.from(before)
+        await run(write)
+        const label = `${write}, hll-sparse-max-bytes ${maxBytes}`
+        assert.ok(before.equals(bytes), label)
+        assert.ok(!db.readString(b('k'))!.equals(bytes), label)
+      }
     }
   })
 
