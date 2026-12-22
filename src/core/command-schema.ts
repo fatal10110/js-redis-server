@@ -5,6 +5,7 @@ import {
   WrongNumberOfArgumentsError,
   errors,
 } from './redis-error'
+import { shareClass } from './shared-class'
 import {
   resolveCompatibilityProfile,
   type CompatibilityProfile,
@@ -81,12 +82,20 @@ const FLOAT_TOKEN_PATTERN =
   /^[+-]?(?:(?:\d+(?:\.\d*)?)|(?:\.\d+))(?:[eE][+-]?\d+)?$/
 
 class MissingInputError extends Error {
+  static {
+    shareClass(this, 'MissingInputError')
+  }
+
   constructor() {
     super('missing input')
   }
 }
 
 export class SchemaMismatchError extends Error {
+  static {
+    shareClass(this, 'SchemaMismatchError')
+  }
+
   constructor() {
     super('schema mismatch')
   }

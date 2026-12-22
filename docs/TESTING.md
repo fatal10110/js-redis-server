@@ -640,4 +640,15 @@ resolves to `undefined`.
 It takes the same `seed` array as `createRedisMock().seed()` to pre-populate its
 keyspace before the first command. Need to drive an existing `createRedisMock()`'s
 keyspace instead of an independent one? Construct `InMemoryRedisClient` directly
-with that mock's `state` and an executor from `js-redis-server/core`.
+with that mock's `state` and an executor from `js-redis-server/core`:
+
+```typescript
+import { createRedisMock, InMemoryRedisClient } from 'js-redis-server'
+import { createRedisCommandExecutor } from 'js-redis-server/core'
+
+const mock = await createRedisMock()
+const client = new InMemoryRedisClient({
+  server: mock.state,
+  executor: createRedisCommandExecutor(),
+})
+```
