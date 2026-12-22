@@ -4,7 +4,7 @@
 
 import { Terminal } from '@xterm/xterm'
 import type { DemoBackend, DemoConnection } from './backend'
-import { tokenize, formatReply, type Reply } from './format'
+import { tokenize, formatReply } from './format'
 
 const DIM = (s: string) => `\x1b[2m${s}\x1b[0m`
 const RED = (s: string) => `\x1b[31m${s}\x1b[0m`
@@ -221,14 +221,18 @@ class Tab {
     }
     if (!res.ok) {
       this.term.writeln(RED('(error) ' + res.error))
-    } else if (res.streaming) {
-      // Print the subscribe/psubscribe confirmation reply first, like redis-cli,
-      // then begin streaming pushes.
-      this.term.writeln(formatReply(res.reply as Reply))
+      this.prompt()
+      return
+    }
+    // No reply at all (CLIENT REPLY OFF / SKIP, a repeated MONITOR): redis-cli
+    // prints nothing.
+    if (res.reply !== undefined) {
+      this.term.writeln(formatReply(res.reply))
+    }
+    // A subscribe confirmation comes first, like redis-cli, then the pushes.
+    if (res.streaming) {
       this.startStreaming()
       return
-    } else {
-      this.term.writeln(formatReply(res.reply as Reply))
     }
     this.prompt()
   }

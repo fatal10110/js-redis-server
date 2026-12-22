@@ -604,8 +604,11 @@ await cluster.quit()
 If you don't need to look like any particular client library,
 `createInMemoryClient()` returns an in-process client with its **own** keyspace
 that drives the command pipeline directly — no TCP loopback, no RESP encoding —
-and resolves to native JS replies (throwing `RedisCommandError` on `-ERR`).
-Standalone only.
+and resolves to native JS replies. An `-ERR` reply rejects with a
+`RedisCommandError`, as the exported subclass when there is one
+(`WrongTypeRedisError`, `UnknownRedisCommandError`, ...). An error inside a reply
+stays in its place: `EXEC` with one failing command resolves to
+`['OK', WrongTypeRedisError, 2]`. Standalone only.
 
 ```typescript
 import { createInMemoryClient } from 'js-redis-server'
@@ -623,6 +626,11 @@ await client.command('HGETALL', 'h') // { field: 'value', ... } — RESP3 shape
 
 client.close() // tears down its keyspace
 ```
+
+After `close()`, a `QUIT` or a `CLIENT KILL` of the connection, every command
+rejects with `InMemoryRedisClient is closed`, one still waiting for its reply
+included. A command the server does not answer (`CLIENT REPLY OFF` / `SKIP`)
+resolves to `undefined`.
 
 It takes the same `seed` array as `createRedisMock().seed()` to pre-populate its
 keyspace before the first command. Need to drive an existing `createRedisMock()`'s

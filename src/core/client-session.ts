@@ -2,6 +2,7 @@ import type { CommandPlan } from './command-definition'
 import { CommandExecutor } from './command-executor'
 import { applyClientReplyMode } from './client-reply'
 import {
+  createAbortError,
   createDefaultParkHandler,
   createNonBlockingParkHandler,
   type ClientSessionMode,
@@ -237,6 +238,13 @@ export class ClientSession implements RedisClientSession {
   private readonly inputEnd = new AbortController()
   /** Commands of this session parked right now (see {@link onPark}). */
   private parkedCommands = 0
+  /**
+   * Set when a command's reply asks to close the connection (QUIT), before
+   * its turn is released: Redis reads nothing after
+   * `CLIENT_CLOSE_AFTER_REPLY`, so a command already waiting for its turn
+   * must not run.
+   */
+  private closing = false
   private readonly parkListeners = new Set<() => void>()
   /**
    * While EXEC runs its queue: how many commands it holds. Redis keeps the
@@ -507,6 +515,7 @@ export class ClientSession implements RedisClientSession {
     const trailingFrames: RedisValue[] = []
     const heldPushes: RedisResult[] = []
     const afterReplies: (() => void)[] = []
+    let disconnect = false
     const pushesAfterReply = this.server.profile.has(
       'pubsub.resp3-publish-reply-first',
     )
@@ -563,6 +572,7 @@ export class ClientSession implements RedisClientSession {
       if (result.options?.afterReply) {
         afterReplies.push(result.options.afterReply)
       }
+      disconnect ||= closesConnection(result)
     }
 
     const value = RedisValue.array(values)
@@ -570,6 +580,7 @@ export class ClientSession implements RedisClientSession {
       trailingFrames,
       heldPushes,
       afterReplies,
+      disconnect,
     )
     if (!preEncode) {
       return RedisResult.create(value, options)
@@ -586,17 +597,21 @@ export class ClientSession implements RedisClientSession {
     trailingFrames: readonly RedisValue[],
     heldPushes: readonly RedisResult[],
     afterReplies: readonly (() => void)[],
+    disconnect: boolean,
   ): RedisResultOptions | undefined {
     if (
       trailingFrames.length === 0 &&
       heldPushes.length === 0 &&
-      afterReplies.length === 0
+      afterReplies.length === 0 &&
+      !disconnect
     ) {
       return undefined
     }
 
     return {
       ...(trailingFrames.length > 0 ? { trailingFrames } : {}),
+      // A queued command closes the connection only once EXEC is answered.
+      ...(disconnect ? { disconnect } : {}),
       afterReply: () => {
         for (const push of heldPushes) {
           this.enqueuePush(push)
@@ -966,6 +981,12 @@ export class ClientSession implements RedisClientSession {
 
     let turn: RedisTurnHandle | undefined =
       await this.server.turnQueue.waitTurn()
+    // The connection may have closed while this command waited: Redis never
+    // runs what a closed client still had queued.
+    if (this.closing || this.signal.aborted) {
+      turn.release()
+      throw createAbortError()
+    }
     // Call-scoped: re-installed whenever this call gets the turn back, so
     // overlapping calls (one parked, another running) never swap lines.
     const ownLines: RedisResult[] | null = this.monitoring ? [] : null
@@ -1044,6 +1065,10 @@ export class ClientSession implements RedisClientSession {
         this,
         isClientCommand(rawCommand),
       )
+      // Only an owner that closes on such a reply handed over a way to.
+      if (this.closeConnection && closesConnection(result)) {
+        this.closing = true
+      }
       turn?.release()
       // A throw has no reply to wait for.
       if (!result) {
@@ -1164,7 +1189,7 @@ export class ClientSession implements RedisClientSession {
       return result
     }
 
-    const deliver = !result.options?.close && !result.options?.disconnect
+    const deliver = !closesConnection(result)
     const afterReply = result.options?.afterReply
     return new RedisResult(
       result.value,
@@ -1381,6 +1406,11 @@ export class ClientSession implements RedisClientSession {
       waiter()
     }
   }
+}
+
+/** The connection is closed once this reply is written. */
+function closesConnection(result: RedisResult | undefined): boolean {
+  return Boolean(result?.options?.close || result?.options?.disconnect)
 }
 
 function watchId(database: number, key: Buffer): string {

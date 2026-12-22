@@ -8,6 +8,7 @@ export type Reply =
   | bigint
   | boolean
   | Buffer
+  | Error
   | null
   | Reply[]
   | { [key: string]: Reply }
@@ -81,6 +82,10 @@ export function formatReply(reply: Reply): string {
   }
   if (typeof reply === 'boolean') {
     return reply ? '(true)' : '(false)'
+  }
+  // A failed command inside EXEC's reply.
+  if (reply instanceof Error) {
+    return `(error) ${reply.message}`
   }
   // Checked as Uint8Array (Buffer's base class) so this needs no Buffer global;
   // must precede the map branch below, which would otherwise treat the bytes

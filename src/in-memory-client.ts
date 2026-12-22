@@ -7,8 +7,22 @@ import {
   toRedisArgument,
   type ClientDecodeOptions,
   type NativeRedisReply,
+  type ReturnNestedErrors,
 } from './core/decode-redis-value'
-import { RedisCommandError } from './core/redis-error'
+import {
+  ExecCommandAbortError,
+  NoAuthError,
+  RedisAskError,
+  RedisClusterDownError,
+  RedisCommandError,
+  RedisCrossSlotError,
+  RedisMovedError,
+  RedisTryAgainError,
+  UnknownRedisCommandError,
+  UnknownSubcommandError,
+  WrongNumberOfArgumentsError,
+  WrongTypeRedisError,
+} from './core/redis-error'
 import type { RedisValue } from './core/redis-value'
 import { RedisResult } from './core/redis-result'
 import { seedStandalone, type SeedEntry } from './seed'
@@ -19,8 +33,11 @@ const DEFAULT_DATABASE_COUNT = 16
 /** A command argument the in-memory client accepts. */
 export type RedisCommandArgument = string | number | Buffer
 
-/** Native JS value an in-memory reply decodes to. */
-export type RedisNativeReply = NativeRedisReply
+/**
+ * Native JS value an in-memory reply decodes to. An error *inside* a reply (a
+ * command of an `EXEC` that failed) is a {@link RedisCommandError} in its place.
+ */
+export type RedisNativeReply = NativeRedisReply<Error>
 
 export type InMemoryRedisClientOptions = {
   server: RedisServerState
@@ -29,7 +46,10 @@ export type InMemoryRedisClientOptions = {
   database?: number
   /** Return `Buffer`s for bulk-string/verbatim replies instead of utf8 strings. */
   returnBuffers?: boolean
-  /** Called once when the client is closed — used to tear down owned state. */
+  /**
+   * Called once when the connection closes, by `close()` or from the server
+   * side (QUIT, CLIENT KILL) — used to tear down owned state.
+   */
   onClose?: () => void
 }
 
@@ -41,7 +61,8 @@ export type InMemoryRedisClientOptions = {
  *
  * `returnBuffers` is per-connection and layered on top in the constructor.
  */
-export const IN_MEMORY_DECODE_OPTIONS: ClientDecodeOptions = {
+export const IN_MEMORY_DECODE_OPTIONS: ClientDecodeOptions &
+  ReturnNestedErrors = {
   // Widen past Number.MAX_SAFE_INTEGER rather than lose precision. Deliberately
   // *unlike* a real client (none of them widen) — callers here read replies
   // directly rather than comparing against real-client output.
@@ -50,20 +71,53 @@ export const IN_MEMORY_DECODE_OPTIONS: ClientDecodeOptions = {
   // is `["message", channel, payload]`); keep the type tag so push-mode
   // consumers see the same shape a real client would.
   pushShape: 'tagged',
-  error: (text, code) => new RedisCommandError(text, code),
+  error: replyError,
+  // The array EXEC replies carries each failed command's error next to the
+  // other replies, and the transaction ran either way.
+  nestedErrors: 'return',
 }
 
-/** Aborts when any of the given signals abort (or immediately if one already has). */
-function anySignal(signals: readonly AbortSignal[]): AbortSignal {
-  const controller = new AbortController()
-  for (const signal of signals) {
-    if (signal.aborted) {
-      controller.abort()
-      break
-    }
-    signal.addEventListener('abort', () => controller.abort(), { once: true })
-  }
-  return controller.signal
+/** Error codes only one exported class stands for. */
+const ERROR_CLASS_BY_CODE = new Map<string, { prototype: RedisCommandError }>([
+  ['WRONGTYPE', WrongTypeRedisError],
+  ['NOAUTH', NoAuthError],
+  ['CROSSSLOT', RedisCrossSlotError],
+  ['MOVED', RedisMovedError],
+  ['ASK', RedisAskError],
+  ['TRYAGAIN', RedisTryAgainError],
+  ['CLUSTERDOWN', RedisClusterDownError],
+])
+
+/** The exported classes whose code other errors share: told apart by text. */
+const ERROR_CLASS_BY_TEXT: readonly [
+  RegExp,
+  { prototype: RedisCommandError },
+][] = [
+  [/^ERR unknown command /, UnknownRedisCommandError],
+  [/^ERR unknown subcommand /i, UnknownSubcommandError],
+  [/^ERR wrong number of arguments for /, WrongNumberOfArgumentsError],
+  [/^EXECABORT Transaction discarded because of: /, ExecCommandAbortError],
+]
+
+/**
+ * The error an `-ERR` reply becomes: its message is the full text on the wire,
+ * code included, and its class the exported subclass for that reply, if there
+ * is one. The subclasses build their own message from other arguments, so the
+ * prototype is set instead of calling their constructors.
+ */
+function replyError(text: string, code?: string): RedisCommandError {
+  const errorClass =
+    ERROR_CLASS_BY_CODE.get(code ?? '') ??
+    ERROR_CLASS_BY_TEXT.find(([pattern]) => pattern.test(text))?.[1] ??
+    RedisCommandError
+  return Object.setPrototypeOf(
+    new RedisCommandError(text, code),
+    errorClass.prototype,
+  )
+}
+
+function closedError(): Error {
+  return new Error('InMemoryRedisClient is closed')
 }
 
 /**
@@ -78,17 +132,18 @@ function anySignal(signals: readonly AbortSignal[]): AbortSignal {
  */
 export class InMemoryRedisClient {
   private readonly session: ClientSession
-  private readonly decodeOptions: ClientDecodeOptions
+  private readonly decodeOptions: ClientDecodeOptions & ReturnNestedErrors
   private readonly onClose?: () => void
   private closed = false
-  /** Aborted on close — ends every push reader. */
-  private readonly lifetime = new AbortController()
+  /** Pushes not read yet when the server side closed the connection. */
+  private unreadPushes: RedisResult[] = []
 
   constructor(options: InMemoryRedisClientOptions) {
     this.session = new ClientSession({
       server: options.server,
       executor: options.executor,
       database: options.database,
+      closeConnection: () => this.closeSession(),
     })
     this.decodeOptions = {
       ...IN_MEMORY_DECODE_OPTIONS,
@@ -100,7 +155,13 @@ export class InMemoryRedisClient {
   /**
    * Run a single command (e.g. `client.command('SET', 'k', 'v')`) and resolve
    * to its native reply. Throws a {@link RedisCommandError} for `-ERR` replies,
-   * mirroring what a real client surfaces.
+   * mirroring what a real client surfaces; an error inside an array, such as
+   * the reply of `EXEC`, is returned in its place.
+   *
+   * Resolves to `undefined` when the server sends no reply at all (`CLIENT
+   * REPLY OFF` / `SKIP`). Rejects once the connection is closed, whether by
+   * {@link close}, `QUIT` or `CLIENT KILL`, and then also for a command that
+   * was still waiting; one that had not started does not run.
    *
    * Push-mode commands (MONITOR / SUBSCRIBE / …) resolve to their *immediate*
    * reply (MONITOR's `OK`, the subscribe confirmation); their server-initiated
@@ -111,15 +172,24 @@ export class InMemoryRedisClient {
   async command(
     name: string,
     ...args: RedisCommandArgument[]
-  ): Promise<RedisNativeReply> {
+  ): Promise<RedisNativeReply | undefined> {
     if (this.closed) {
-      throw new Error('InMemoryRedisClient is closed')
+      throw closedError()
     }
 
-    const result = await this.session.execute(
-      Buffer.from(name),
-      args.map(toRedisArgument),
-    )
+    let result: RedisResult
+    try {
+      result = await this.session.execute(
+        Buffer.from(name),
+        args.map(toRedisArgument),
+      )
+    } catch (err) {
+      // Closing aborts what was parked or still waiting for its turn.
+      throw this.closed ? closedError() : err
+    }
+    if (this.closed) {
+      throw closedError()
+    }
 
     // The reply has been "delivered": the rest of a multi-target SUBSCRIBE's
     // confirmations follow it, then whatever the command held back until now
@@ -128,6 +198,14 @@ export class InMemoryRedisClient {
       this.session.enqueuePush(RedisResult.create(frame))
     }
     result.options?.afterReply?.()
+
+    const { close, disconnect, omitReply } = result.options ?? {}
+    if (close || disconnect) {
+      this.closeSession()
+    }
+    if (omitReply) {
+      return undefined
+    }
     return this.decode(result.value)
   }
 
@@ -135,7 +213,7 @@ export class InMemoryRedisClient {
   send(
     name: string,
     ...args: RedisCommandArgument[]
-  ): Promise<RedisNativeReply> {
+  ): Promise<RedisNativeReply | undefined> {
     return this.command(name, ...args)
   }
 
@@ -152,25 +230,32 @@ export class InMemoryRedisClient {
    * Server-initiated frames for a connection in *push mode* — pub/sub messages,
    * the 2nd..Nth confirmations of a multi-target (UN)SUBSCRIBE, and MONITOR
    * lines — decoded to native replies. Iterate it after issuing
-   * SUBSCRIBE/PSUBSCRIBE/MONITOR. Ends when `signal` (or the connection) is
-   * closed.
+   * SUBSCRIBE/PSUBSCRIBE/MONITOR. Ends when `signal` aborts or the connection
+   * is closed; what arrived before a `QUIT` or `CLIENT KILL` is still read.
    */
   async *pushes(signal?: AbortSignal): AsyncIterable<RedisNativeReply> {
-    const sig = signal
-      ? anySignal([this.lifetime.signal, signal])
-      : this.lifetime.signal
-
-    for await (const frame of this.session.readPushes(sig)) {
+    // The session ends the read itself when it closes.
+    const reader = signal ?? this.session.signal
+    for await (const frame of this.session.readPushes(reader)) {
       yield this.decode(frame.value)
+    }
+    while (!signal?.aborted && this.unreadPushes.length > 0) {
+      yield this.decode(this.unreadPushes.shift()!.value)
     }
   }
 
   close(): void {
+    this.closeSession()
+    this.unreadPushes = []
+  }
+
+  /** The connection is gone, whichever side closed it. */
+  private closeSession(): void {
     if (this.closed) {
       return
     }
     this.closed = true
-    this.lifetime.abort()
+    this.unreadPushes = this.session.takePushes()
     this.session.close()
     this.onClose?.()
   }
