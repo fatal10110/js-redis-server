@@ -485,14 +485,14 @@ function writeHash(
   const withTtl = fields.some(f => f.expiresAt !== undefined)
 
   if (withTtl && format.hashFieldExpiry === 'redis') {
-    const minExpire = Math.min(
-      ...fields.flatMap(f => (f.expiresAt === undefined ? [] : [f.expiresAt])),
-    )
+    const timed = fields
+      .flatMap(f =>
+        f.expiresAt === undefined ? [] : [{ ...f, at: BigInt(f.expiresAt) }],
+      )
+      .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
+    const minExpire = timed[0].at
     if (fitsListpack) {
       // A listpackEx keeps fields ordered by expiry, those without one last.
-      const timed = fields
-        .filter(f => f.expiresAt !== undefined)
-        .sort((a, b) => (a.expiresAt as number) - (b.expiresAt as number))
       const untimed = fields.filter(f => f.expiresAt === undefined)
       const elements: PackedElement[] = []
       for (const f of [...timed, ...untimed]) {
@@ -504,7 +504,9 @@ function writeHash(
     }
     w.byte(RDB_TYPE.HASH_METADATA).millis(minExpire).len(fields.length)
     for (const f of fields) {
-      w.len(f.expiresAt === undefined ? 0 : f.expiresAt - minExpire + 1)
+      w.len(
+        f.expiresAt === undefined ? 0 : BigInt(f.expiresAt) - minExpire + 1n,
+      )
       w.string(f.field).string(f.value)
     }
     return
@@ -809,7 +811,7 @@ function loadObject(
         fields.push({
           field: elementBytes(elements[i]),
           value: elementBytes(elements[i + 1]),
-          expiresAt: ttl === 0n ? undefined : Number(ttl),
+          expiresAt: ttl === 0n ? undefined : exactInt64(ttl),
         })
       }
       return buildHash(fields, limits, true)
@@ -825,7 +827,7 @@ function loadObject(
         fields.push({
           field,
           value,
-          expiresAt: ttl === 0n ? undefined : Number(minExpire + ttl - 1n),
+          expiresAt: ttl === 0n ? undefined : exactInt64(minExpire + ttl - 1n),
         })
       }
       return buildHash(fields, limits)
@@ -841,7 +843,7 @@ function loadObject(
         fields.push({
           field,
           value,
-          expiresAt: expiry === -1n ? undefined : Number(expiry),
+          expiresAt: expiry === -1n ? undefined : exactInt64(expiry),
         })
       }
       // A field TTL needs a hashtable, so this type always loads as one.

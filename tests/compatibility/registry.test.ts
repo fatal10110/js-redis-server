@@ -65,6 +65,8 @@ const hashFieldExpirationCommands = [
   'hpexpireat',
   'httl',
   'hpttl',
+  'hexpiretime',
+  'hpexpiretime',
 ]
 
 describe('compatibility registry filtering', () => {

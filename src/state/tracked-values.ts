@@ -69,7 +69,7 @@ export class TrackedHashData {
   constructor(
     private readonly hash: RedisHashData,
     private readonly tracker: KeyspaceMutationTracker,
-    private readonly onFieldExpiry: (expiresAt: number) => void = () => {},
+    private readonly onFieldExpiry: (expiresAt: Int64) => void = () => {},
   ) {}
 
   get size(): number {
@@ -155,7 +155,7 @@ export class TrackedHashData {
 
   setFieldExpiration(
     field: Buffer,
-    expiresAt: number,
+    expiresAt: Int64,
     rules: HashEncodingRules = DEFAULT_HASH_ENCODING_RULES,
   ): boolean {
     const entry = this.getField(field)

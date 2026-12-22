@@ -67,7 +67,7 @@ export class RedisDatabase {
    * stale-early, and the next due scan then finds nothing and resets it to the
    * exact earliest deadline — or drops the key once no field has a TTL.
    */
-  private readonly hashFieldExpiry = new Map<string, number>()
+  private readonly hashFieldExpiry = new Map<string, Int64>()
 
   constructor(public readonly id: number) {}
 
@@ -483,13 +483,15 @@ export class RedisDatabase {
     }
 
     const expired: string[] = []
-    let next = Infinity
+    let next: Int64 | undefined
     for (const [fieldId, field] of entry.value.fields) {
       if (field.expiresAt === undefined) continue
       if (field.expiresAt <= now) expired.push(fieldId)
-      else if (field.expiresAt < next) next = field.expiresAt
+      else if (next === undefined || field.expiresAt < next) {
+        next = field.expiresAt
+      }
     }
-    if (next === Infinity) {
+    if (next === undefined) {
       this.hashFieldExpiry.delete(id)
     } else {
       this.hashFieldExpiry.set(id, next)
@@ -512,7 +514,7 @@ export class RedisDatabase {
   }
 
   // Lower the key's earliest-field-deadline bound to `expiresAt` if earlier.
-  private noteHashFieldExpiry(id: string, expiresAt: number): void {
+  private noteHashFieldExpiry(id: string, expiresAt: Int64): void {
     const due = this.hashFieldExpiry.get(id)
     if (due === undefined || expiresAt < due) {
       this.hashFieldExpiry.set(id, expiresAt)
