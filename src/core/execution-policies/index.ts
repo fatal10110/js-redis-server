@@ -11,7 +11,8 @@ export interface ExecutionPolicy {
    * Set when every short-circuit of this policy is one of the rejections real
    * Redis makes in `processCommand`, before `call()`: such a command never
    * runs, so MONITOR never sees it (NOAUTH, the subscribed-context refusal, a
-   * MONITOR connection's keyspace refusal).
+   * MONITOR connection's keyspace refusal). EXEC is the exception: MONITOR
+   * shows a refused one.
    */
   readonly rejectsBeforeCall?: boolean
 

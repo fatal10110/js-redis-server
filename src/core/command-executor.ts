@@ -13,7 +13,7 @@ import {
   WrongNumberOfArgumentsError,
 } from './redis-error'
 import { handleInternalError } from './internal-error'
-import type { RedisExecutionContext } from './redis-context'
+import type { ParkHandler, RedisExecutionContext } from './redis-context'
 import { RedisResult } from './redis-result'
 import type { RedisDatabase } from '../state/database'
 import type { RedisMonitorCommandEvent } from '../state/monitor-feed'
@@ -252,7 +252,7 @@ export class CommandExecutor {
         return RedisResult.dropConnection()
       }
       if (err instanceof RedisCommandError) {
-        return this.rawCommandErrorResult(err, rawCommand, ctx)
+        return this.rawCommandErrorResult(err, rawCommand, rawArgs, ctx)
       }
 
       const reply = handleInternalError(err, ctx)
@@ -312,18 +312,30 @@ export class CommandExecutor {
   private rawCommandErrorResult(
     err: RedisCommandError,
     rawCommand: Buffer | string,
+    rawArgs: readonly Buffer[],
     ctx: RedisExecutionContext,
   ): RedisResult {
+    const definition = this.registry.get(rawCommand.toString())
     // EXEC itself with bad arity (e.g. `EXEC foo`) discards the transaction
     // immediately and replies EXECABORT, matching Redis' execCommandAbort, even
     // without MULTI (the watched keys are dropped too). It is distinct from a
     // *queued* command's arity error, which only dirties the transaction for a
-    // later, well-formed EXEC.
+    // later, well-formed EXEC. It is the one refused command MONITOR shows (see
+    // {@link refusedUnseen}).
     if (
       err instanceof WrongNumberOfArgumentsError &&
-      asciiLowerCase(rawCommand.toString()) === 'exec'
+      definition?.name === 'exec'
     ) {
       ctx.session.discardTransaction()
+      feedMonitor(
+        {
+          definition,
+          rawCommand: Buffer.from(rawCommand),
+          rawArgs,
+        },
+        ctx,
+        {},
+      )
       const abortError = new ExecCommandAbortError(err.message)
       return RedisResult.error(abortError.message, abortError.code)
     }
@@ -367,7 +379,7 @@ export class CommandExecutor {
       for (const policy of this.policies) {
         const policyResult = await policy.beforeExecute?.(plan, ctx)
         if (policyResult) {
-          monitor.rejected = policy.rejectsBeforeCall === true
+          monitor.rejected = refusedUnseen(policy, plan)
           return applyPolicyShortCircuit(plan, ctx, policyResult)
         }
       }
@@ -382,7 +394,7 @@ export class CommandExecutor {
       try {
         return await plan.definition.execute(
           plan.args,
-          withMutationOrigin(plan, ctx),
+          withMutationOrigin(plan, withMonitorFedAtPark(plan, ctx, monitor)),
         )
       } finally {
         rememberTrackedKeys(plan, ctx)
@@ -428,7 +440,7 @@ export class CommandExecutor {
           )
         }
         if (policyResult) {
-          monitor.rejected = policy.rejectsBeforeCall === true
+          monitor.rejected = refusedUnseen(policy, plan)
           return applyPolicyShortCircuit(plan, ctx, policyResult)
         }
       }
@@ -462,7 +474,8 @@ export class CommandExecutor {
    * command table flags exactly them `skip_monitor`: `call()` must not feed
    * them a second time. So their line is stamped, with the database selected,
    * at dispatch, and reads no later than the `[0 lua]` lines the script
-   * produces (#433). Every other command is fed by `call()` after it ran.
+   * produces (#433). Every other command is fed by `call()` after it ran, or
+   * once it blocks ({@link withMonitorFedAtPark}).
    * Verified against 6.2.14 - 8.0.0 and Valkey 8.0 / 9.0 source and a live
    * redis-server 7.0.15.
    */
@@ -516,16 +529,57 @@ export class CommandExecutor {
 
 /**
  * What one command's run tells MONITOR beyond its result: whether a policy
- * refused it the way `processCommand` does (never fed), and the line already
- * stamped at dispatch for a command Redis feeds from inside its proc.
+ * refused it the way `processCommand` does (never fed), the line already
+ * stamped at dispatch for a command Redis feeds from inside its proc, and
+ * whether the command was already offered to the feed (when it blocked).
  */
 type MonitorDispatch = {
   rejected?: boolean
   event?: RedisMonitorCommandEvent
+  fed?: boolean
+}
+
+/** What a monitor line needs of a plan: a refused EXEC never gets a full one. */
+type MonitoredCommand = Pick<
+  CommandPlan,
+  'definition' | 'rawCommand' | 'rawArgs'
+>
+
+/**
+ * Whether a policy's refusal keeps the command out of MONITOR. Redis feeds the
+ * monitors from `call()`, which a command refused in `processCommand` never
+ * reaches, except EXEC: its refusal goes through `execCommandAbort`, which
+ * feeds them itself (redis@7.0.15:src/multi.c:136-146).
+ */
+function refusedUnseen(policy: ExecutionPolicy, plan: CommandPlan): boolean {
+  return policy.rejectsBeforeCall === true && plan.definition.name !== 'exec'
+}
+
+/**
+ * A command that blocks returns from its proc at once, so `call()` feeds it to
+ * MONITOR as it blocks, ahead of the command that wakes it, and never again:
+ * not on its wake, timeout or error (redis@7.0.15:src/server.c:3451-3457; the
+ * 7.2+ re-execution is guarded by `reprocessing_command`,
+ * redis@7.2.4:src/server.c:3580-3585). A monitor that starts while the command
+ * is blocked never sees it. Only the command's own park counts: a policy's
+ * (CLIENT PAUSE) postpones a command that has not run yet.
+ */
+function withMonitorFedAtPark(
+  plan: CommandPlan,
+  ctx: RedisExecutionContext,
+  monitor: MonitorDispatch,
+): RedisExecutionContext {
+  const park: ParkHandler = request => {
+    feedMonitor(plan, ctx, monitor)
+    return ctx.park(request)
+  }
+  return Object.create(ctx, {
+    park: { value: park, enumerable: true, writable: true, configurable: true },
+  }) as RedisExecutionContext
 }
 
 function createMonitorEvent(
-  plan: CommandPlan,
+  plan: MonitoredCommand,
   ctx: RedisExecutionContext,
 ): RedisMonitorCommandEvent {
   return {
@@ -546,7 +600,23 @@ function publishMonitorEvent(
   result: RedisResult,
   monitor: MonitorDispatch,
 ): void {
-  if (monitor.rejected || !shouldPublishMonitorEvent(plan, ctx, result)) {
+  if (!monitor.rejected && shouldPublishMonitorEvent(plan, ctx, result)) {
+    feedMonitor(plan, ctx, monitor)
+  }
+}
+
+/** Feed the command to MONITOR, once however often it is called. */
+function feedMonitor(
+  plan: MonitoredCommand,
+  ctx: RedisExecutionContext,
+  monitor: MonitorDispatch,
+): void {
+  if (monitor.fed) {
+    return
+  }
+
+  monitor.fed = true
+  if (!monitorFeedActive(plan, ctx)) {
     return
   }
 
@@ -610,10 +680,6 @@ function shouldPublishMonitorEvent(
   ctx: RedisExecutionContext,
   result: RedisResult,
 ): boolean {
-  if (!monitorFeedActive(plan, ctx)) {
-    return false
-  }
-
   if (isQueuedTransactionCommand(plan, ctx, result)) {
     return false
   }
@@ -630,7 +696,7 @@ function shouldPublishMonitorEvent(
 
 /** Whether anyone is monitoring and this command may be shown at all. */
 function monitorFeedActive(
-  plan: CommandPlan,
+  plan: MonitoredCommand,
   ctx: RedisExecutionContext,
 ): boolean {
   return (
@@ -651,7 +717,10 @@ function monitorFeedActive(
  * CLUSTER and CONFIG do not, so their non-admin subcommands (CLUSTER INFO,
  * CONFIG HELP) are shown from 7.0, as on real servers.
  */
-function skipsMonitor(plan: CommandPlan, ctx: RedisExecutionContext): boolean {
+function skipsMonitor(
+  plan: MonitoredCommand,
+  ctx: RedisExecutionContext,
+): boolean {
   const skip = plan.definition.monitor?.skip
   if (typeof skip === 'function' ? skip(ctx.server.profile) : !!skip) {
     return true
@@ -690,7 +759,7 @@ function isQueuedTransactionCommand(
   )
 }
 
-function redactMonitorArgs(plan: CommandPlan): Buffer[] {
+function redactMonitorArgs(plan: MonitoredCommand): Buffer[] {
   const args =
     plan.definition.monitor?.redactArgs?.(plan.rawArgs) ?? plan.rawArgs
   return args.map(arg => Buffer.from(arg))

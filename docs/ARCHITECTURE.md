@@ -70,12 +70,14 @@ redirects and pre-execution cluster errors are skipped because the command is no
 executed on that node. Commands with monitor skip metadata are skipped, sensitive
 authentication arguments are redacted, transaction commands are emitted when
 `EXEC` replays them, and Lua `redis.call` / `redis.pcall` commands are emitted
-with the `lua` source. A command is stamped after it ran, except the ones the
+with the `lua` source. A command is stamped after it ran, or as it parks when it
+blocks (once: not again on its wake or timeout), except the ones the
 real command table flags `skip_monitor` (`EVAL`, `EVALSHA`, `FCALL`, ...),
 which Redis feeds from inside the command and the executor stamps at dispatch.
 A short-circuit from a policy marked `rejectsBeforeCall` (auth, subscribed
 mode, the monitor connection's keyspace refusal) is not published, as Redis
-rejects those in `processCommand`, before `call()`. Every subscriber, the
+rejects those in `processCommand`, before `call()`; a refused `EXEC` still is, as
+Redis's `execCommandAbort` feeds the monitors itself. Every subscriber, the
 sending connection included, receives each event; a monitoring session holds
 its own command's lines, then every later push, until the reply is written. Credential-bearing commands
 declare their own monitor redaction metadata in the command definition, and
