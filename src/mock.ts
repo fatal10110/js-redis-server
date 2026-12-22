@@ -5,6 +5,7 @@ import {
   type RedisClusterNodeHandle,
 } from './cluster-server'
 import type { CommandExecutor } from './core/command-executor'
+import { connectableHost, formatHostPort } from './core/network-address'
 import { Resp2Server } from './core/transports/resp2/server'
 import { RedisServerState } from './state'
 import { seedCluster, seedStandalone, type SeedEntry } from './seed'
@@ -14,12 +15,16 @@ import {
   type CompatibilitySpec,
 } from './core/compatibility'
 
-const DEFAULT_HOST = '127.0.0.1'
 const DEFAULT_DATABASE_COUNT = 16
 
 export type RedisAddress = { host: string; port: number }
 
 export type CreateRedisServerOptions = {
+  /**
+   * Address or host name to bind. Defaults to `127.0.0.1` (loopback only); a
+   * wildcard (`0.0.0.0`, `::`) accepts connections on every interface.
+   */
+  host?: string
   /** Port to bind. Defaults to `0` (OS-assigned free port). */
   port?: number
   /** Logical database count. Defaults to 16, matching real Redis. */
@@ -31,6 +36,11 @@ export type CreateRedisServerOptions = {
 export type CreateRedisServerClusterOptions = {
   /** Build a (listening) cluster instead of a standalone server. */
   cluster: RedisMockClusterOptions
+  /**
+   * Address or host name to bind. Defaults to `127.0.0.1` (loopback only); a
+   * wildcard (`0.0.0.0`, `::`) accepts connections on every interface.
+   */
+  host?: string
   /** Cluster base port. Defaults to `0` (each node OS-assigned). */
   basePort?: number
   /** Databases per cluster node. Defaults to 1. */
@@ -92,6 +102,7 @@ export async function createRedisServer(
       masters: options.cluster.masters,
       replicasPerMaster: options.cluster.replicas ?? 0,
       basePort: options.basePort ?? 0,
+      host: options.host,
       databasesPerNode: options.databasesPerNode,
       compatibility: options.compatibility,
       logger: options.logger,
@@ -108,12 +119,13 @@ export async function createRedisServer(
     server: state,
     executor,
     logger: options.logger,
+    host: options.host,
   })
 
   await server.listen(options.port ?? 0)
 
   return {
-    host: DEFAULT_HOST,
+    host: connectableHost(server.host),
     port: server.getPort(),
     state,
     server,
@@ -131,6 +143,11 @@ export type CreateRedisMockOptions = {
   cluster?: RedisMockClusterOptions
   /** Standalone-only: logical database count (defaults to 16). */
   databaseCount?: number
+  /**
+   * Address or host name to bind. Defaults to `127.0.0.1` (loopback only); a
+   * wildcard (`0.0.0.0`, `::`) accepts connections on every interface.
+   */
+  host?: string
   /** Standalone bind port. Defaults to `0` (OS-assigned). */
   port?: number
   /** Cluster base port. Defaults to `0` (each node OS-assigned). */
@@ -205,15 +222,19 @@ async function createTcpStandaloneMock(
     server: state,
     executor,
     logger: options.logger,
+    host: options.host,
   })
   await server.listen(options.port ?? 0)
 
-  const address: RedisAddress = { host: DEFAULT_HOST, port: server.getPort() }
+  const address: RedisAddress = {
+    host: connectableHost(server.host),
+    port: server.getPort(),
+  }
 
   return {
     host: address.host,
     port: address.port,
-    url: `redis://${address.host}:${address.port}`,
+    url: `redis://${formatHostPort(address.host, address.port)}`,
     addresses: () => [{ ...address }],
     seed: entries => seedStandalone(state, entries),
     flush: async () => state.flushAllDatabases(),
@@ -233,6 +254,7 @@ async function createClusterMock(
     masters: cluster.masters,
     replicasPerMaster: cluster.replicas ?? 0,
     basePort: options.basePort ?? 0,
+    host: options.host,
     compatibility: options.compatibility,
     logger: options.logger,
   })
@@ -244,7 +266,7 @@ async function createClusterMock(
   return {
     host: first.host,
     port: first.port,
-    url: `redis://${first.host}:${first.port}`,
+    url: `redis://${formatHostPort(first.host, first.port)}`,
     addresses: () =>
       built.nodes.map(node => ({ host: node.host, port: node.port })),
     seed: entries => seedCluster(built, entries),

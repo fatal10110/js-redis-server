@@ -157,15 +157,13 @@ describe('new Redis state core', () => {
 
     db.setString(key, Buffer.from('value'), { expiresAt: Date.now() + 10 })
 
-    await assert.rejects(() => server.close(), {
-      code: 'ERR_SERVER_NOT_RUNNING',
-    })
+    await server.close()
     await new Promise(resolve => setTimeout(resolve, 50))
 
     assert.deepStrictEqual(
       events.map(event => event.type),
       ['write'],
-      'state timer must be closed even when server.close rejects',
+      'state timer must be closed even when nothing was listening',
     )
   })
 

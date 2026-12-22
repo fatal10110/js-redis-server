@@ -575,6 +575,19 @@ parsed. With `requirepass`, the adapter also tells the decoder, per header,
 whether the connection still has to authenticate; until it has, a multibulk
 count above 10 or a bulk length above 16384 is a protocol error, as in Redis.
 
+The adapter buffers the replies to the commands of one read, and the pushes
+made meanwhile, and hands them to the transport in one write once every
+complete frame is answered, as Redis fills a client's output buffer and writes
+it before it sleeps. It writes earlier in two cases: at 64KB (Redis'
+`NET_MAX_WRITES_PER_EVENT`), and when the batch does not finish within the
+current turn of the event loop, so a command that blocks never holds back the
+replies before it. A close, whoever asks for it, goes through the adapter and
+sends what is buffered first.
+
+`Resp2Server` binds `127.0.0.1` unless given a `host`, and sets `TCP_NODELAY`
+on accepted sockets. It tracks them, so `close()` destroys every connection and
+settles without waiting for clients to leave.
+
 On the reply side, [`encodeRedisValue`](../src/core/resp-encoder.ts#L17)
 serializes the protocol-agnostic [`RedisValue`](../src/core/redis-value.ts)
 union (`simple-string`, `bulk-string`, `integer`, `double`, `boolean`,

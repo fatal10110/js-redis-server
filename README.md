@@ -78,7 +78,8 @@ try {
 }
 ```
 
-Omit `port` to choose an available port. Call `await server.close()` when your
+The server accepts connections from this machine only; pass `host: '0.0.0.0'`
+to accept them from others. Omit `port` to choose an available port. Call `await server.close()` when your
 application is done. [Server and cluster API](https://github.com/fatal10110/js-redis-server/blob/main/docs/API.md)
 
 ### Use a TCP server in tests
@@ -109,7 +110,8 @@ test('stores a value', async t => {
 ```
 
 Use a fresh mock per test, or `await mock.flush()` between tests. Close all
-clients before closing their server. For apps that connect at import time,
+clients before closing their server: `mock.close()` drops connections that are
+still open, and a client left running would try to reconnect. For apps that connect at import time,
 supply the mock URL before importing the app.
 
 [node-redis, Vitest/Jest, seeding and options](https://github.com/fatal10110/js-redis-server/blob/main/docs/TESTING.md)

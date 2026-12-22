@@ -10,6 +10,7 @@ describe('CLI argument parsing', () => {
     assert.strictEqual(options.masters, 3)
     assert.strictEqual(options.slaves, 0)
     assert.strictEqual(options.basePort, 30000)
+    assert.strictEqual(options.host, undefined)
     assert.strictEqual(options.debug, false)
   })
 
@@ -51,9 +52,15 @@ describe('CLI argument parsing', () => {
     assert.strictEqual(options.compatibility, 'redis-6.2')
   })
 
+  test('parses the bind host in both modes', () => {
+    assert.strictEqual(parseArgs(['--host', '0.0.0.0']).host, '0.0.0.0')
+    assert.strictEqual(parseArgs(['--cluster', '--host', '::1']).host, '::1')
+  })
+
   test('rejects invalid values', () => {
     assert.throws(() => parseArgs(['--port', 'abc']), /Invalid value/)
     assert.throws(() => parseArgs(['--mode', 'bad']), /Invalid mode/)
     assert.throws(() => parseArgs(['--compat']), /Missing value/)
+    assert.throws(() => parseArgs(['--host']), /Missing value for --host/)
   })
 })

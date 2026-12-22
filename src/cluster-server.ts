@@ -1,3 +1,8 @@
+import {
+  DEFAULT_HOST,
+  connectableHost,
+  formatHostPort,
+} from './core/network-address'
 import { Resp2Server } from './core/transports/resp2/server'
 import { RedisClusterTopology, RedisServerState } from './state'
 import {
@@ -68,23 +73,15 @@ export class RedisCluster {
       this.servers.map(server => server.close()),
     )
     for (const result of results) {
-      if (result.status === 'fulfilled') {
-        continue
+      if (result.status === 'rejected') {
+        throw result.reason
       }
-      if (isServerNotRunningError(result.reason)) {
-        continue
-      }
-      throw result.reason
     }
   }
 
   getAddresses(): string[] {
-    return this.nodes.map(node => `${node.host}:${node.port}`)
+    return this.nodes.map(node => formatHostPort(node.host, node.port))
   }
-}
-
-function isServerNotRunningError(err: unknown): boolean {
-  return (err as { code?: string }).code === 'ERR_SERVER_NOT_RUNNING'
 }
 
 /**
@@ -96,7 +93,11 @@ function isServerNotRunningError(err: unknown): boolean {
  * that need to control when `listen()` runs.
  */
 export function createRedisCluster(options: RedisClusterOptions): RedisCluster {
-  const { topology, nodes, replicationLinks } = buildClusterNodes(options)
+  const host = options.host || DEFAULT_HOST
+  const { topology, nodes, replicationLinks } = buildClusterNodes({
+    ...options,
+    host: connectableHost(host),
+  })
 
   const handles: RedisClusterNodeHandle[] = []
   const servers: Resp2Server[] = []
@@ -107,6 +108,7 @@ export function createRedisCluster(options: RedisClusterOptions): RedisCluster {
       executor: node.executor,
       logger: options.logger,
       nodeRole: node.role,
+      host,
     })
 
     handles.push({

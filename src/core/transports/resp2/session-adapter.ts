@@ -11,6 +11,13 @@ import {
   type Resp2CommandFrame,
 } from './decoder'
 
+/**
+ * Buffered replies are written out once they reach this size, even mid-batch
+ * (Redis' `NET_MAX_WRITES_PER_EVENT`), so a pipeline of large replies waits for
+ * the client to drain them instead of piling up in memory.
+ */
+const MAX_BUFFERED_OUTPUT = 64 * 1024
+
 export type Resp2SessionAdapterOptions = {
   transport: ConnectionTransport
   session: ClientSession
@@ -30,6 +37,12 @@ export class Resp2SessionAdapter {
   private inputEnded = false
   private inputError: unknown
   private readingWhileParked = false
+  /** Encoded output not handed to the transport yet, see {@link flush}. */
+  private output: Buffer[] = []
+  private outputBytes = 0
+  /** Commands of the last read are still being answered. */
+  private inBatch = false
+  private scheduledFlush?: NodeJS.Immediate
 
   constructor(options: Resp2SessionAdapterOptions) {
     this.transport = options.transport
@@ -74,7 +87,7 @@ export class Resp2SessionAdapter {
           // of this loop; now report the protocol error and close, matching
           // real Redis.
           await this.writeError(err)
-          this.transport.close('resp2 protocol error')
+          this.close('resp2 protocol error')
           return
         }
 
@@ -86,6 +99,11 @@ export class Resp2SessionAdapter {
           continue
         }
 
+        // The batch is answered. Pushes its last command made belong to it.
+        this.inBatch = false
+        await this.chainWrites()
+        await this.flush()
+
         if (this.inputEnded) {
           if (this.inputError !== undefined) {
             throw this.inputError
@@ -94,13 +112,14 @@ export class Resp2SessionAdapter {
         }
 
         await this.pull()
+        this.inBatch = true
       }
     } catch (err) {
       // A command aborted because the client hung up while it was parked
       // has no one to answer.
       if (!this.transport.signal.aborted && !this.inputEnded) {
         await this.writeError(err)
-        this.transport.close('resp2 adapter error')
+        this.close('resp2 adapter error')
       }
     } finally {
       unsubscribePark()
@@ -119,9 +138,16 @@ export class Resp2SessionAdapter {
         // `SUBSCRIBE a b c` sent together with the EOF. Last, so the push
         // writer gets to finish; in a finally, so a throw from session.close()
         // cannot skip it.
-        this.transport.close('session ended')
+        this.close('session ended')
       }
     }
+  }
+
+  /** Close the connection after the output buffered so far. */
+  close(reason: string): void {
+    // Not awaited: the transport's close lets a write already made go out.
+    void this.writeOutput()?.catch(() => {})
+    this.transport.close(reason)
   }
 
   /**
@@ -192,7 +218,7 @@ export class Resp2SessionAdapter {
   private chainWrite(result: RedisResult): void {
     const write = async () => {
       if (!result.options?.omitReply) {
-        await this.transport.write(
+        await this.buffer(
           encodeRedisResult(result, {
             version: this.session.protocolVersion,
             profile: this.session.server.profile,
@@ -203,31 +229,91 @@ export class Resp2SessionAdapter {
       result.options?.afterReply?.()
 
       if (result.options?.close || result.options?.disconnect) {
-        this.transport.close('command requested close')
+        await this.writeOutput()
+        this.close('command requested close')
       }
     }
 
     this.writeChain = this.writeChain.catch(() => {}).then(write)
   }
 
+  /**
+   * Add to the output that leaves in one write when the batch is answered, as
+   * Redis fills the client's output buffer and writes it before it sleeps. A
+   * batch that does not finish in this turn of the event loop (a command
+   * blocks, is paused, or loads the Lua engine) must not hold back the replies
+   * before it, so a flush is scheduled as well.
+   */
+  private buffer(chunk: Buffer): Promise<void> | undefined {
+    this.output.push(chunk)
+    this.outputBytes += chunk.length
+    if (this.outputBytes >= MAX_BUFFERED_OUTPUT) {
+      return this.writeOutput()
+    }
+
+    this.scheduledFlush ??= setImmediate(() => {
+      this.scheduledFlush = undefined
+      this.flush().catch(err => this.failWrite(err))
+    })
+    return undefined
+  }
+
+  /** Write the buffered output once everything on the write chain is in it. */
+  private flush(): Promise<void> {
+    this.writeChain = this.writeChain
+      .catch(() => {})
+      .then(() => this.writeOutput())
+    return this.writeChain
+  }
+
+  private writeOutput(): Promise<void> | undefined {
+    if (this.scheduledFlush) {
+      clearImmediate(this.scheduledFlush)
+      this.scheduledFlush = undefined
+    }
+    if (this.output.length === 0) {
+      return undefined
+    }
+
+    const chunk =
+      this.output.length === 1 ? this.output[0] : Buffer.concat(this.output)
+    this.output = []
+    this.outputBytes = 0
+    return Promise.resolve(this.transport.write(chunk))
+  }
+
+  private failWrite(err: unknown): void {
+    if (!this.transport.signal.aborted) {
+      this.logger?.error(err)
+      this.transport.close('resp2 write error')
+    }
+  }
+
   private async writeSessionPushes(): Promise<void> {
     try {
       while (await this.session.waitForPushes(this.transport.signal)) {
         await this.chainWrites()
+        // Mid-batch, the pushes leave with the batch's replies.
+        if (!this.inBatch) {
+          await this.flush()
+        }
       }
     } catch (err) {
-      if (!this.transport.signal.aborted) {
-        this.logger?.error(err)
-        this.transport.close('resp2 push writer error')
-      }
+      this.failWrite(err)
     }
   }
 
+  /** Report `err` to the client, after the replies still buffered. */
   private async writeError(err: unknown): Promise<void> {
     if (this.transport.signal.aborted) {
       return
     }
 
+    await this.writeErrorReply(err)
+    await this.flush()
+  }
+
+  private async writeErrorReply(err: unknown): Promise<void> {
     if (err instanceof RedisCommandError) {
       await this.writeRedisResult(RedisResult.fromError(err))
       return
