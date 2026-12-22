@@ -88,10 +88,17 @@ export function createLexRangeSchema() {
 
     let cursor = index + 3
     let limit: LexLimit | undefined
-    if (cursor < input.length) {
-      if (asciiUpperCase(input[cursor]!.toString()) !== 'LIMIT') {
-        throw errors.syntax()
+    let withScores = false
+    // LIMIT may repeat, and the last one wins. WITHSCORES is a known option
+    // here, refused only once every option is read.
+    while (cursor < input.length) {
+      const option = asciiUpperCase(input[cursor]!.toString())
+      if (option === 'WITHSCORES') {
+        withScores = true
+        cursor++
+        continue
       }
+      if (option !== 'LIMIT') throw errors.syntax()
       const offsetTok = input[cursor + 1]
       const countTok = input[cursor + 2]
       if (!offsetTok || !countTok) throw errors.syntax()
@@ -100,8 +107,8 @@ export function createLexRangeSchema() {
         count: parseClampedInt64Token(countTok),
       }
       cursor += 3
-      if (cursor < input.length) throw errors.syntax()
     }
+    if (withScores) throw errors.zrangeWithScoresByLex()
 
     return { value: { key, first, second, limit }, nextIndex: cursor }
   })

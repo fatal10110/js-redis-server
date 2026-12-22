@@ -13,8 +13,11 @@ import { expectReply, send } from '../raw-tcp/helpers'
  *
  * - SET and GETEX exclude only conflicting options: a repeat is accepted, the
  *   last value wins and is the only one validated.
- * - SINTERCARD takes the last LIMIT, but validates each one as it reads it.
- * - ZRANGE and ZRANGESTORE refuse a repeated REV, BYSCORE or BYLEX.
+ * - SINTERCARD and ZINTERCARD take the last LIMIT, but validate each one as
+ *   they read it.
+ * - ZRANGE and ZRANGESTORE refuse a repeated REV, BYSCORE or BYLEX. ZREVRANGE
+ *   and Z[REV]RANGEBYLEX share that parser with the direction and range type
+ *   already given, so there one is enough to fail.
  */
 const testRunner = new TestRunner()
 const profile = activeProfile
@@ -27,6 +30,10 @@ const SYNTAX = '-ERR syntax error\r\n'
 const NOT_FLOAT = '-ERR value is not a valid float\r\n'
 const NOT_INTEGER = '-ERR value is not an integer or out of range\r\n'
 const NO_LIMIT = "-ERR LIMIT can't be negative\r\n"
+const LIMIT_WITHOUT_BY =
+  '-ERR syntax error, LIMIT is only supported in combination with either BYSCORE or BYLEX\r\n'
+const WITHSCORES_BYLEX =
+  '-ERR syntax error, WITHSCORES not supported in combination with BYLEX\r\n'
 const WRONGTYPE =
   '-WRONGTYPE Operation against a key holding the wrong kind of value\r\n'
 const badExpire = (command: string) =>
@@ -204,34 +211,41 @@ describe(`repeated options (${testRunner.getBackendName()}, ${profile})`, () => 
     }
   })
 
-  test('SINTERCARD takes the last LIMIT and validates each', async t => {
-    if (legacy) {
-      t.skip('not in Redis 6.2')
-      return
-    }
-    const conn = await connect()
-    const set = randomKey()
-    const text = randomKey()
-    await send(conn, ['SADD', set, 'a', 'b', 'c'])
-    await send(conn, ['SET', text, 'v'])
+  for (const command of ['SINTERCARD', 'ZINTERCARD']) {
+    test(`${command} takes the last LIMIT and validates each`, async t => {
+      if (legacy) {
+        t.skip('not in Redis 6.2')
+        return
+      }
+      const conn = await connect()
+      const set = randomKey()
+      const text = randomKey()
+      await send(
+        conn,
+        command === 'SINTERCARD'
+          ? ['SADD', set, 'a', 'b', 'c']
+          : ['ZADD', set, '1', 'a', '2', 'b', '3', 'c'],
+      )
+      await send(conn, ['SET', text, 'v'])
 
-    const card = (key: string, ...limits: string[]) => [
-      'SINTERCARD',
-      '1',
-      key,
-      ...limits.flatMap(limit => ['LIMIT', limit]),
-    ]
-    await expectReply(conn, card(set, '2', '1'), ':1\r\n')
-    await expectReply(conn, card(set, '1', '2'), ':2\r\n')
-    await expectReply(conn, card(set, '1', '2', '0'), ':3\r\n')
-    await expectReply(conn, card(set, '1', '-1'), NO_LIMIT)
-    await expectReply(conn, card(set, '-1', '1'), NO_LIMIT)
-    await expectReply(conn, card(set, 'abc', '1'), NO_LIMIT)
-    await expectReply(conn, card(text, '1', '2'), WRONGTYPE)
-    await expectReply(conn, [...card(set, '1'), 'LIMIT'], SYNTAX)
-    await expectReply(conn, [...card(set, '1'), 'NOPE', '1'], SYNTAX)
-    await expectReply(conn, [...card(set, '-1'), 'NOPE'], NO_LIMIT)
-  })
+      const card = (key: string, ...limits: string[]) => [
+        command,
+        '1',
+        key,
+        ...limits.flatMap(limit => ['LIMIT', limit]),
+      ]
+      await expectReply(conn, card(set, '2', '1'), ':1\r\n')
+      await expectReply(conn, card(set, '1', '2'), ':2\r\n')
+      await expectReply(conn, card(set, '1', '2', '0'), ':3\r\n')
+      await expectReply(conn, card(set, '1', '-1'), NO_LIMIT)
+      await expectReply(conn, card(set, '-1', '1'), NO_LIMIT)
+      await expectReply(conn, card(set, 'abc', '1'), NO_LIMIT)
+      await expectReply(conn, card(text, '1', '2'), WRONGTYPE)
+      await expectReply(conn, [...card(set, '1'), 'LIMIT'], SYNTAX)
+      await expectReply(conn, [...card(set, '1'), 'NOPE', '1'], SYNTAX)
+      await expectReply(conn, [...card(set, '-1'), 'NOPE'], NO_LIMIT)
+    })
+  }
 
   test('SRANDMEMBER refuses extra arguments before anything else', async () => {
     const conn = await connect()
@@ -297,6 +311,80 @@ describe(`repeated options (${testRunner.getBackendName()}, ${profile})`, () => 
     )
   })
 
+  test('ZREVRANGE parses its options as ZRANGE does, REV already given', async () => {
+    const conn = await connect()
+    const zset = randomKey()
+    const text = randomKey()
+    await send(conn, ['ZADD', zset, '1', 'a', '2', 'b', '3', 'c'])
+    await send(conn, ['SET', text, 'v'])
+
+    const cases: [string[], string][] = [
+      [['0', '-1'], list('c', 'b', 'a')],
+      [['-2', '9'], list('b', 'a')],
+      [['2', '1'], '*0\r\n'],
+      [['0', '0', 'WITHSCORES'], list('c', '3')],
+      [['0', '1', 'WITHSCORES', 'withscores'], list('c', '3', 'b', '2')],
+      [['0', '-1', 'REV'], SYNTAX],
+      [['0', '-1', 'BYSCORE'], SYNTAX],
+      [['0', '-1', 'BYLEX'], SYNTAX],
+      [['0', '-1', 'FOO'], SYNTAX],
+      [['0', '-1', 'LIMIT', '0'], SYNTAX],
+      [['0', '-1', 'LIMIT', '0', '1'], LIMIT_WITHOUT_BY],
+      [['0', '-1', 'LIMIT', 'a', '1'], NOT_INTEGER],
+      [['x', '-1'], NOT_INTEGER],
+      [['x', '-1', 'FOO'], SYNTAX],
+    ]
+    for (const [args, reply] of cases) {
+      await expectReply(conn, ['ZREVRANGE', zset, ...args], reply)
+    }
+    await expectReply(conn, ['ZREVRANGE', randomKey(), '0', '-1'], '*0\r\n')
+    await expectReply(conn, ['ZREVRANGE', text, '0', '-1'], WRONGTYPE)
+    await expectReply(conn, ['ZREVRANGE', text, '0', '-1', 'FOO'], SYNTAX)
+    await expectReply(
+      conn,
+      ['ZREVRANGE', zset, '0'],
+      "-ERR wrong number of arguments for 'zrevrange' command\r\n",
+    )
+  })
+
+  test('ZRANGEBYLEX and ZREVRANGEBYLEX take the last LIMIT', async () => {
+    const conn = await connect()
+    const zset = randomKey()
+    await send(conn, ['ZADD', zset, '0', 'a', '0', 'b', '0', 'c'])
+
+    for (const range of [
+      ['ZRANGEBYLEX', zset, '-', '+'],
+      ['ZREVRANGEBYLEX', zset, '+', '-'],
+    ]) {
+      const first = ['LIMIT', '0', '1']
+      await expectReply(
+        conn,
+        [...range, ...first, 'LIMIT', '1', '1'],
+        list('b'),
+      )
+      await expectReply(
+        conn,
+        [...range, ...first, 'LIMIT', 'a', '1'],
+        NOT_INTEGER,
+      )
+      await expectReply(conn, [...range, ...first, 'LIMIT', '1'], SYNTAX)
+      await expectReply(conn, [...range, 'WITHSCORES'], WITHSCORES_BYLEX)
+      await expectReply(
+        conn,
+        [...range, 'WITHSCORES', ...first],
+        WITHSCORES_BYLEX,
+      )
+      await expectReply(conn, [...range, 'WITHSCORES', 'FOO'], SYNTAX)
+      await expectReply(conn, [...range, 'REV'], SYNTAX)
+      await expectReply(conn, [...range, 'BYLEX'], SYNTAX)
+    }
+    await expectReply(
+      conn,
+      ['ZRANGEBYLEX', zset, 'x', '+', 'WITHSCORES'],
+      WITHSCORES_BYLEX,
+    )
+  })
+
   test('ZINCRBY reads a leading ZADD option word as an option', async () => {
     const conn = await connect()
     const zset = randomKey()
@@ -330,6 +418,9 @@ describe(`repeated options (${testRunner.getBackendName()}, ${profile})`, () => 
       [['ZINCRBY', zset, 'XX', 'a'], SYNTAX],
       [['SRANDMEMBER', set, '1', '2'], SYNTAX],
       [['ZRANGE', zset, '0', '1', 'REV', 'REV'], SYNTAX],
+      [['ZREVRANGE', zset, '0', '1', 'REV'], SYNTAX],
+      [['ZREVRANGE', zset, 'x', '1'], NOT_INTEGER],
+      [['ZRANGEBYLEX', zset, '-', '+', 'WITHSCORES'], WITHSCORES_BYLEX],
     ]
 
     await expectReply(conn, ['MULTI'], OK)

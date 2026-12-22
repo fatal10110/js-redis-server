@@ -107,8 +107,12 @@ so the PR body is not a durable home for a breaking-change note.
   a few seconds rather than half a minute.
 - Repeated options answer as on real servers ([#702]). SET and GETEX accept an
   option given twice (`EX 10 EX 20`, `NX NX`, `PERSIST PERSIST`) and use, and
-  validate, only the last value; SINTERCARD uses the last `LIMIT`. ZRANGE and
-  ZRANGESTORE refuse a repeated `REV`, `BYSCORE` or `BYLEX` with a syntax error.
+  validate, only the last value; SINTERCARD, ZINTERCARD, ZRANGEBYLEX and
+  ZREVRANGEBYLEX use the last `LIMIT`. ZRANGE and ZRANGESTORE refuse a repeated
+  `REV`, `BYSCORE` or `BYLEX` with a syntax error.
+- ZREVRANGE reads its options as ZRANGE does ([#702]): `WITHSCORES` may repeat,
+  and other options get ZRANGE's errors instead of `wrong number of arguments`.
+  ZRANGEBYLEX and ZREVRANGEBYLEX name `WITHSCORES` as the unsupported option.
 - SRANDMEMBER with extra arguments ([#702]) and ZINCRBY with a ZADD option word
   as its increment, such as `ZINCRBY z XX a` ([#718]), answer `syntax error`.
 

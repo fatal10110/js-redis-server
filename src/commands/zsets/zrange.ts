@@ -53,10 +53,10 @@ type ParsedZrangeOptions = {
 function parseZrangeOptions(
   input: readonly Buffer[],
   cursor: number,
-  options: { allowWithScores: boolean },
+  options: { allowWithScores: boolean; by?: ZrangeBy; rev?: boolean },
 ): ParsedZrangeOptions {
-  let by: ZrangeBy = 'index'
-  let rev = false
+  // A range type or direction the command itself sets counts as already given.
+  let { by, rev } = options
   let withScores = false
   let limit: LexLimit | undefined
 
@@ -66,14 +66,14 @@ function parseZrangeOptions(
     const option = asciiUpperCase(input[cursor]!.toString())
 
     if (option === 'BYSCORE') {
-      if (by !== 'index') throw errors.syntax()
+      if (by) throw errors.syntax()
       by = 'score'
       cursor++
       continue
     }
 
     if (option === 'BYLEX') {
-      if (by !== 'index') throw errors.syntax()
+      if (by) throw errors.syntax()
       by = 'lex'
       cursor++
       continue
@@ -108,13 +108,14 @@ function parseZrangeOptions(
     throw errors.syntax()
   }
 
+  by ??= 'index'
   if (limit && by === 'index') throw errors.zrangeLimitWithoutBy()
   if (withScores && by === 'lex') throw errors.zrangeWithScoresByLex()
 
-  return { by, rev, limit, withScores }
+  return { by, rev: rev ?? false, limit, withScores }
 }
 
-function createZrangeSchema() {
+function createZrangeSchema(fixed: { by?: ZrangeBy; rev?: boolean } = {}) {
   return t.custom<ZrangeArgs>({ min: 3, keys: [0] }, (input, index, ctx) => {
     const key = input[index]
     const min = input[index + 1]
@@ -128,7 +129,10 @@ function createZrangeSchema() {
         key,
         min,
         max,
-        ...parseZrangeOptions(input, index + 3, { allowWithScores: true }),
+        ...parseZrangeOptions(input, index + 3, {
+          allowWithScores: true,
+          ...fixed,
+        }),
       },
       nextIndex: input.length,
     }
@@ -269,27 +273,13 @@ export const zrangestoreCommand = defineCommand({
   },
 })
 
+// ZREVRANGE is ZRANGE by rank with REV already set, as in zrangeGenericCommand.
 export const zrevrangeCommand = defineCommand({
   name: 'zrevrange',
-  schema: t.object({
-    key: t.key(),
-    start: t.clampedInteger(),
-    stop: t.clampedInteger(),
-    withScores: t.optional(t.keyword('WITHSCORES')),
-  }),
+  schema: createZrangeSchema({ by: 'index', rev: true }),
   flags: ['readonly'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const zset = ctx.db.getSortedSet(args.key)
-    if (!zset) return array([])
-    const sorted = getSortedMembers(zset).slice().reverse()
-    const len = sorted.length
-    const start = args.start < 0 ? Math.max(0, len + args.start) : args.start
-    const stop = args.stop < 0 ? len + args.stop : Math.min(args.stop, len - 1)
-    if (start > stop) return array([])
-    return buildRangeResult(
-      sorted.slice(start, stop + 1),
-      args.withScores !== undefined,
-    )
+    return buildRangeResult(selectZrangeMembers(args, ctx), args.withScores)
   },
 })
