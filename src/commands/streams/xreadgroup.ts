@@ -100,13 +100,15 @@ function deliverEntries(
   now: number,
   ctx: RedisExecutionContext,
 ): RedisValue[] {
+  const { profile } = ctx.server
   createConsumerIfMissing(
     ctx.db,
     key,
     groupName,
     consumerName,
     now,
-    ctx.server.profile,
+    profile,
+    noack ? 'xgroup' : null,
   )
   const delivered = ctx.db.updateStream(key, stream => {
     const group = requireStreamGroup(stream.value, key, groupName, 'XREADGROUP')
@@ -114,7 +116,14 @@ function deliverEntries(
       group,
       consumerName,
       id,
-      { count, noack, lagRules: streamLagRules(ctx.server.profile) },
+      {
+        count,
+        noack,
+        lagRules: streamLagRules(profile),
+        propagatesGroupId:
+          noack || profile.has('xreadgroup.propagates-group-id'),
+        announcesConsumer: profile.has('stream.implicit-consumer-event'),
+      },
       now,
     )
   })

@@ -10,6 +10,8 @@ import {
   type RedisClusterNodeRole,
   type RedisFunctionLibrary,
   type RedisMutationEvent,
+  type RedisScriptCache,
+  type ScriptCacheChange,
   type Unsubscribe,
 } from './state'
 import type { CommandExecutor } from './core/command-executor'
@@ -236,6 +238,7 @@ function createClusterNodeStates(
         clusterTopology: topology,
         compatibility: profile,
         activeExpiryIntervalMs: node.role === 'replica' ? false : undefined,
+        replica: node.role === 'replica',
       }),
     )
   }
@@ -272,7 +275,7 @@ function createReplicationLinks(
       return new StateReplicationLink<RedisMutationEvent>(
         () => syncDatabase(masterDb, replicaDb),
         listener => masterDb.subscribe(listener),
-        event => applyReplicationEvent(replicaDb, event),
+        event => replicaDb.applyReplicated(event),
         delayMs,
       )
     }),
@@ -284,13 +287,41 @@ function createReplicationLinks(
       ({ libraries }) => replica.functionRegistry.replaceAll(libraries),
       delayMs,
     ),
+    ...(master.profile.has('script.load-stays-on-node')
+      ? []
+      : [createScriptLink(master.scriptCache, replica.scriptCache, delayMs)]),
   ]
 }
 
+/**
+ * Redis 6.2: SCRIPT LOAD and SCRIPT FLUSH replicate (an EVAL's script does
+ * not), and a resync brings every script of the master, next to those the
+ * replica has (redis@6.2.14 rdb.c:1304, 2543).
+ */
+function createScriptLink(
+  master: RedisScriptCache,
+  replica: RedisScriptCache,
+  delayMs: number,
+): ReplicationLink {
+  return new StateReplicationLink<ScriptCacheChange>(
+    () => master.list().forEach(script => replica.load(script)),
+    listener => master.subscribe(listener),
+    change => {
+      if (change.type === 'load') replica.load(change.script)
+      else replica.flush()
+    },
+    delayMs,
+  )
+}
+
+/** A full resync; like the RDB load of real Redis, it publishes no event. */
 function syncDatabase(master: RedisDatabase, replica: RedisDatabase): void {
   replica.flush()
   for (const entry of master.entriesSnapshot()) {
-    replica.set(entry.key, entry.value, { expiresAt: entry.expiresAt })
+    replica.set(entry.key, entry.value, {
+      expiresAt: entry.expiresAt,
+      announceNew: false,
+    })
   }
 }
 
@@ -342,35 +373,5 @@ class StateReplicationLink<TEvent extends object> implements ReplicationLink {
       this.apply(snapshot)
     }, this.delayMs)
     this.timers.add(timer)
-  }
-}
-
-function applyReplicationEvent(
-  replica: RedisDatabase,
-  event: RedisMutationEvent,
-): void {
-  switch (event.type) {
-    case 'write':
-    case 'propagate':
-      replica.set(event.key, event.value, { expiresAt: event.expiresAt })
-      return
-    case 'delete':
-    case 'evict':
-      replica.delete(event.key)
-      return
-    case 'expire':
-      replica.expire(event.key, event.expiresAt)
-      return
-    case 'persist':
-      replica.persist(event.key)
-      return
-    case 'flush':
-      replica.flush()
-      return
-    case 'notify':
-    case 'new':
-    case 'keymiss':
-      // Notification-only: carries no value to replicate.
-      return
   }
 }

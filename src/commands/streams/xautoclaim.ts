@@ -140,6 +140,7 @@ export const xautoclaimCommand = defineCommand({
         command.consumer,
         now,
         ctx.server.profile,
+        null,
       )
     }
     const result = ctx.db.updateStream(command.key, stream => {
@@ -154,6 +155,9 @@ export const xautoclaimCommand = defineCommand({
           attempts: command.attempts,
           justId: command.justId,
           cleanDeletedEntries: includeDeletedIds,
+          announcesConsumer: ctx.server.profile.has(
+            'stream.implicit-consumer-event',
+          ),
           eagerConsumer,
         },
         now,
@@ -167,6 +171,7 @@ export const xautoclaimCommand = defineCommand({
         command.consumer,
         now,
         ctx.server.profile,
+        'xclaim',
       )
     }
 

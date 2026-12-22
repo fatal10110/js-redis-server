@@ -313,7 +313,7 @@ async function scriptLoad(
       ),
     )
   }
-  const sha = ctx.server.scriptCache.load(script)
+  const sha = ctx.server.scriptCache.loadAndPropagate(script)
   return RedisResult.create(RedisValue.bulkString(Buffer.from(sha)))
 }
 

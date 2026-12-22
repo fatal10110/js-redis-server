@@ -32,6 +32,8 @@ export type RedisServerStateOptions = {
    * the timer for tests that need full manual control of expiration.
    */
   activeExpiryIntervalMs?: number | false
+  /** A cluster replica: its keys expire when its master deletes them. */
+  replica?: boolean
   /**
    * Optional server password (Redis `requirepass`). When set, connections start
    * unauthenticated and must `AUTH` before running most commands. When unset,
@@ -124,7 +126,11 @@ export class RedisServerState {
 
     this.databases = Array.from(
       { length: databaseCount },
-      (_, index) => new RedisDatabase(index),
+      (_, index) =>
+        new RedisDatabase(index, {
+          replica: options?.replica,
+          expiresFieldsAtOnce: this.profile.has('hash.expired-fields-one-hdel'),
+        }),
     )
     this.scriptCache = options?.scriptCache ?? new RedisScriptCache()
     this.functionRegistry =

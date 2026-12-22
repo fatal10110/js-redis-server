@@ -64,6 +64,12 @@ export class RedisDatabase {
    * {@link withOrigin} view.
    */
   readonly originViaScript: boolean = false
+  /**
+   * Whether the replicas ignore this handle's writes, stamped on every event
+   * as {@link RedisMutationEvent.unpropagated}; set only on an
+   * {@link unpropagated} view.
+   */
+  readonly originUnpropagated: boolean = false
   private readonly entries = new Map<string, KeyspaceEntry>()
   /**
    * For each hash key that may hold a field with a TTL: a lower bound on its
@@ -85,7 +91,23 @@ export class RedisDatabase {
    */
   private readonly keyExpiry: { due?: Int64 } = {}
 
-  constructor(public readonly id: number) {}
+  /**
+   * A replica's database: only its master expires a key or a hash field. Past
+   * its deadline a key reads as missing and a field as absent, but both stay,
+   * with nothing published, until the master's deletion arrives
+   * ({@link applyReplicated}).
+   */
+  private readonly isReplica: boolean
+  /** Whether expired hash fields are propagated as one HDEL, not one each. */
+  private readonly expiresFieldsAtOnce: boolean
+
+  constructor(
+    public readonly id: number,
+    options: { replica?: boolean; expiresFieldsAtOnce?: boolean } = {},
+  ) {
+    this.isReplica = options.replica ?? false
+    this.expiresFieldsAtOnce = options.expiresFieldsAtOnce ?? false
+  }
 
   /**
    * A handle onto this same database whose mutation events carry `command`
@@ -121,6 +143,14 @@ export class RedisDatabase {
         value: viaScript ?? this.originViaScript,
         enumerable: true,
       },
+      originUnpropagated: { value: false, enumerable: true },
+    }) as RedisDatabase
+  }
+
+  /** This handle for writes that real Redis does not propagate. */
+  unpropagated(): RedisDatabase {
+    return Object.create(this, {
+      originUnpropagated: { value: true, enumerable: true },
     }) as RedisDatabase
   }
 
@@ -184,7 +214,6 @@ export class RedisDatabase {
     value: StoredView<RedisDataValue>,
     options?: SetOptions,
   ): void {
-    const id = keyId(key)
     const existing = this.getLiveEntry(key)
     const expiresAt = options?.keepTtl
       ? existing?.expiresAt
@@ -195,23 +224,15 @@ export class RedisDatabase {
       expiresAt,
     }
 
-    this.entries.set(id, entry)
-    if (expiresAt !== undefined) this.noteKeyExpiry(expiresAt)
-    this.hashFieldExpiry.delete(id)
-    if (entry.value.type === 'hash') {
-      for (const field of entry.value.fields.values()) {
-        if (field.expiresAt !== undefined) {
-          this.noteHashFieldExpiry(id, field.expiresAt)
-        }
-      }
-    }
+    this.store(entry)
     if (options?.announceNew ?? !existing) {
-      this.announceNew(entry.key)
+      const db = options?.unsignalled ? this.unpropagated() : this
+      db.announceNew(entry.key)
     }
     if (options?.unsignalled) {
       return
     }
-    this.emitWrite(entry)
+    this.emitWrite(entry, options?.replicaEvents)
     // No liveness check: a deadline already past is still announced, then
     // the key expires on its next access, exactly as in real Redis.
     if (options?.expireEvent && !options.keepTtl && expiresAt !== undefined) {
@@ -221,6 +242,103 @@ export class RedisDatabase {
         key: entry.key,
         expiresAt,
       })
+    }
+  }
+
+  private store(entry: KeyspaceEntry): void {
+    const id = keyId(entry.key)
+    this.entries.set(id, entry)
+    if (entry.expiresAt !== undefined) this.noteKeyExpiry(entry.expiresAt)
+    this.hashFieldExpiry.delete(id)
+    if (entry.value.type === 'hash') {
+      for (const field of entry.value.fields.values()) {
+        if (field.expiresAt !== undefined) {
+          this.noteHashFieldExpiry(id, field.expiresAt)
+        }
+      }
+    }
+  }
+
+  /**
+   * Apply a change of the master to this replica's database and publish what
+   * real Redis' replica does: the events of the command the master propagated
+   * ({@link RedisMutationEvent.replicaEvents}), under the replica's own
+   * `notify-keyspace-events`. An expired key arrives as a DEL, and a missed
+   * lookup is not propagated. Like the master's link of a real replica, it
+   * sees keys past their deadline.
+   */
+  applyReplicated(event: RedisMutationEvent): void {
+    if (event.unpropagated) return
+    if (event.type === 'flush') {
+      this.flush()
+      return
+    }
+
+    const { key } = event
+    const base = { database: this.id, key }
+    const existing = this.entries.get(keyId(key))
+    const origins: Pick<RedisMutationEvent, 'command' | 'notification'>[] =
+      event.replicaEvents?.map(command => ({ command })) ?? [
+        { command: event.command, notification: event.notification },
+      ]
+    switch (event.type) {
+      case 'write':
+      case 'propagate': {
+        const { type, value, valueType, expiresAt } = event
+        dropUnpropagatedConsumers(value)
+        this.store({ key, value, expiresAt })
+        const change = { ...base, value, valueType, expiresAt }
+        if (type === 'write') {
+          this.mutations.emit({ type, ...change, ...origins.shift() })
+        } else if (!event.replicaEvents) {
+          return
+        }
+        for (const origin of origins) {
+          this.mutations.emit({ type: 'notify', ...base, valueType, ...origin })
+        }
+        return
+      }
+      case 'notify':
+        for (const origin of origins) {
+          this.mutations.emit({
+            type: 'notify',
+            ...base,
+            valueType: event.valueType,
+            ...origin,
+          })
+        }
+        return
+      case 'delete':
+      case 'evict':
+        if (!existing) return
+        this.entries.delete(keyId(key))
+        this.mutations.emit({
+          type: 'delete',
+          ...base,
+          // An expired key's deletion is no command's own.
+          ...(event.type === 'delete' && { notification: event.notification }),
+        })
+        return
+      case 'expire':
+        if (!existing) return
+        existing.expiresAt = event.expiresAt
+        this.noteKeyExpiry(event.expiresAt)
+        this.mutations.emit({
+          type: 'expire',
+          ...base,
+          expiresAt: event.expiresAt,
+        })
+        return
+      case 'persist':
+        if (!existing) return
+        delete existing.expiresAt
+        this.mutations.emit({ type: 'persist', ...base })
+        return
+      case 'new':
+        this.mutations.emit({ type: 'new', ...base })
+        return
+      case 'keymiss':
+        return
     }
   }
 
@@ -384,6 +502,7 @@ export class RedisDatabase {
     let dirty = false
     let committed = false
     let propagated = false
+    let replicaEvents: string[] | undefined
     const tracker: KeyspaceMutationTracker = {
       markChanged: () => {
         dirty = true
@@ -394,6 +513,9 @@ export class RedisDatabase {
       markPropagated: () => {
         propagated = true
       },
+      announceOnReplica: (...events) => {
+        replicaEvents = [...(replicaEvents ?? []), ...events]
+      },
     }
 
     const result = mutator(entry.value as TValue, tracker)
@@ -402,7 +524,7 @@ export class RedisDatabase {
     if (!dirty && !committed) {
       // A propagate-only change mutated the existing entry in place.
       if (propagated && existing) {
-        this.emitPropagate(existing)
+        this.emitPropagate(existing, replicaEvents)
       }
       return result
     }
@@ -414,7 +536,7 @@ export class RedisDatabase {
     if (isEmptyCollection(entry.value)) {
       if (existing) {
         this.entries.delete(id)
-        this.emitNotify(entry)
+        this.emitNotify(entry, replicaEvents)
         this.emit({
           type: 'delete',
           database: this.id,
@@ -434,10 +556,10 @@ export class RedisDatabase {
       this.announceNew(entry.key)
     }
     if (dirty || !existing) {
-      this.emitWrite(entry)
+      this.emitWrite(entry, replicaEvents)
     } else {
       // Announced in place: the replica still needs the new value.
-      this.emitNotify(entry)
+      this.emitNotify(entry, replicaEvents)
       this.emitPropagate(entry)
     }
     return result
@@ -447,8 +569,11 @@ export class RedisDatabase {
     key: Buffer,
     mutator: (hash: TrackedHashData) => TResult,
   ): TResult {
-    this.purgeExpiredHashFields(key)
     const id = keyId(key)
+    if (this.isReplica && this.isHashFieldDue(id)) {
+      return this.readUnexpiredFields(key, mutator)
+    }
+    this.purgeExpiredHashFields(key)
     return this.updateTyped(
       key,
       'hash',
@@ -461,6 +586,25 @@ export class RedisDatabase {
           expiresAt => this.noteHashFieldExpiry(id, expiresAt),
           () => this.isHashFieldDue(id),
         ),
+    )
+  }
+
+  /**
+   * {@link updateHash} on a replica, which runs no writes: on a copy, since
+   * the expired fields are only hidden until the master deletes them.
+   */
+  private readUnexpiredFields<TResult>(
+    key: Buffer,
+    reader: (hash: TrackedHashData) => TResult,
+  ): TResult {
+    const ignore = () => {}
+    return reader(
+      new TrackedHashData(this.getHash(key) ?? createHashData(), {
+        markChanged: ignore,
+        markCommitted: ignore,
+        markPropagated: ignore,
+        announceOnReplica: ignore,
+      }),
     )
   }
 
@@ -573,6 +717,8 @@ export class RedisDatabase {
           hash.fields.delete(fieldId)
         }
         tracker.markChanged()
+        const deletions = this.expiresFieldsAtOnce ? 1 : expired.length
+        tracker.announceOnReplica(...Array<string>(deletions).fill('hdel'))
       },
     )
   }
@@ -670,8 +816,8 @@ export class RedisDatabase {
     for (const entry of this.entries.values()) {
       if (entry.expiresAt === undefined) continue
       expires += 1
-      // Never negative: the sweep above evicted every key due by `now`.
-      ttlSumMs += Number(addInt64(entry.expiresAt, -now))
+      // Negative only on a replica, for a key its master has yet to delete.
+      ttlSumMs += Math.max(0, Number(addInt64(entry.expiresAt, -now)))
     }
     // Every hash with a field TTL is in `hashFieldExpiry` (the bound may be
     // stale, so each candidate is still checked); other hashes are skipped.
@@ -724,11 +870,16 @@ export class RedisDatabase {
 
   /**
    * Every stored entry itself, not a copy, after an active-expiry sweep, in
-   * insertion order. For looking only, like {@link read}.
+   * insertion order. For looking only, like {@link read}. A replica leaves
+   * out the expired keys it still holds.
    */
   readEntries(): StoredView<KeyspaceEntry>[] {
     this.sweepExpired()
-    return Array.from(this.entries.values())
+    const entries = Array.from(this.entries.values())
+    const now = Date.now()
+    return this.isReplica
+      ? entries.filter(entry => !isPastDeadline(entry, now))
+      : entries
   }
 
   /** Every entry as a private copy, after an active-expiry sweep. */
@@ -743,9 +894,11 @@ export class RedisDatabase {
   /**
    * Active expiry: evict expired keys, then purge expired fields of the
    * hashes whose earliest field deadline is due. Returns the number of keys
-   * removed.
+   * removed: none on a replica, whose master does this.
    */
   sweepExpired(now = Date.now()): number {
+    if (this.isReplica) return 0
+
     let count = 0
 
     for (const entry of this.dueEntries(now)) {
@@ -828,12 +981,13 @@ export class RedisDatabase {
     return entry
   }
 
+  // Whether the entry is expired; a replica leaves its removal to the master.
   private evictIfExpired(entry: KeyspaceEntry, now = Date.now()): boolean {
     if (!isPastDeadline(entry, now)) {
       return false
     }
 
-    this.removeEntry(entry, 'evict')
+    if (!this.isReplica) this.removeEntry(entry, 'evict')
     return true
   }
 
@@ -854,7 +1008,10 @@ export class RedisDatabase {
     )
   }
 
-  private emitWrite(entry: KeyspaceEntry): void {
+  private emitWrite(
+    entry: KeyspaceEntry,
+    replicaEvents?: readonly string[],
+  ): void {
     this.emit({
       type: 'write',
       database: this.id,
@@ -862,6 +1019,7 @@ export class RedisDatabase {
       value: entry.value,
       valueType: entry.value.type,
       expiresAt: entry.expiresAt,
+      ...(replicaEvents && { replicaEvents }),
     })
   }
 
@@ -870,7 +1028,7 @@ export class RedisDatabase {
     flushedKeys?: ReadonlySet<string>,
   ): void {
     this.mutations.emit(
-      this.origin === undefined
+      this.origin === undefined && !this.originUnpropagated
         ? event
         : {
             ...event,
@@ -878,12 +1036,19 @@ export class RedisDatabase {
             notification: this.originNotification,
             client: this.originClient,
             ...(this.originViaScript ? { viaScript: true } : {}),
+            // A key found expired on the way is deleted on the replicas too.
+            ...(this.originUnpropagated && event.type !== 'evict'
+              ? { unpropagated: true }
+              : {}),
           },
       flushedKeys,
     )
   }
 
-  private emitPropagate(entry: KeyspaceEntry): void {
+  private emitPropagate(
+    entry: KeyspaceEntry,
+    replicaEvents?: readonly string[],
+  ): void {
     this.emit({
       type: 'propagate',
       database: this.id,
@@ -891,21 +1056,36 @@ export class RedisDatabase {
       value: entry.value,
       valueType: entry.value.type,
       expiresAt: entry.expiresAt,
+      ...(replicaEvents && { replicaEvents }),
     })
   }
 
-  private emitNotify(entry: KeyspaceEntry): void {
+  private emitNotify(
+    entry: KeyspaceEntry,
+    replicaEvents?: readonly string[],
+  ): void {
     this.emit({
       type: 'notify',
       database: this.id,
       key: entry.key,
       valueType: entry.value.type,
+      ...(replicaEvents && { replicaEvents }),
     })
   }
 }
 
 function keyId(key: Buffer): string {
   return key.toString('hex')
+}
+
+// The consumers real Redis does not propagate until an entry goes to them.
+function dropUnpropagatedConsumers(value: RedisDataValue): void {
+  if (value.type !== 'stream') return
+  for (const { consumers } of value.groups.values()) {
+    for (const [id, consumer] of consumers) {
+      if (consumer.unpropagated) consumers.delete(id)
+    }
+  }
 }
 
 function isPastDeadline(entry: KeyspaceEntry, now: number): boolean {

@@ -78,6 +78,11 @@ export class TrackedHashData {
     private readonly mayHaveExpired: () => boolean = () => true,
   ) {}
 
+  /** See {@link KeyspaceMutationTracker.announceOnReplica}. */
+  announceOnReplica(...events: string[]): void {
+    this.tracker.announceOnReplica(...events)
+  }
+
   get size(): number {
     this.deleteExpiredFields()
     return this.hash.fields.size
@@ -349,6 +354,11 @@ export class TrackedSetData {
     private readonly tracker: KeyspaceMutationTracker,
   ) {}
 
+  /** See {@link KeyspaceMutationTracker.announceOnReplica}. */
+  announceOnReplica(...events: string[]): void {
+    this.tracker.announceOnReplica(...events)
+  }
+
   get size(): number {
     return this.set.members.size
   }
@@ -536,6 +546,11 @@ export class TrackedStreamData {
     private readonly tracker: KeyspaceMutationTracker,
   ) {}
 
+  /** See {@link KeyspaceMutationTracker.announceOnReplica}. */
+  announceOnReplica(...events: string[]): void {
+    this.tracker.announceOnReplica(...events)
+  }
+
   get value(): RedisStreamData {
     return this.stream
   }
@@ -648,6 +663,10 @@ export class TrackedStreamData {
       count: number | null
       noack: boolean
       lagRules: StreamLagRules
+      // Whether a delivery propagates the group's last id as XGROUP SETID.
+      propagatesGroupId: boolean
+      // Whether a replica announces a consumer the delivery creates on it.
+      announcesConsumer: boolean
     },
     now: number,
   ): StreamDelivery[] {
@@ -689,6 +708,10 @@ export class TrackedStreamData {
       if (delivered.length > 0) {
         consumer.activeAt = now
         this.tracker.markPropagated()
+        this.propagateConsumer(consumer, options.announcesConsumer)
+        if (options.propagatesGroupId) {
+          this.announceOnReplica('xgroup-setid')
+        }
       }
       return delivered
     }
@@ -735,6 +758,8 @@ export class TrackedStreamData {
       // 7.0+: a pending entry whose stream entry is gone is dropped from the
       // PEL; 6.2 claims it like any other.
       dropDeleted: boolean
+      // See readGroup().
+      announcesConsumer: boolean
     },
     now: number,
   ): ClaimedEntry[] {
@@ -745,13 +770,16 @@ export class TrackedStreamData {
     let consumer = options.eagerConsumer
       ? ensureConsumer(group, consumerName, now)
       : null
-    // A LASTID behind the group's last-delivered id is ignored.
+    // A LASTID behind the group's last-delivered id is ignored. It goes to the
+    // replicas with an entry's XCLAIM, else as XGROUP SETID.
+    let propagatesLastId = false
     if (
       options.lastId &&
       compareStreamId(options.lastId, group.lastDeliveredId) > 0
     ) {
       group.lastDeliveredId = cloneStreamId(options.lastId)
       this.tracker.markPropagated()
+      propagatesLastId = true
     }
 
     const claimed: ClaimedEntry[] = []
@@ -761,7 +789,10 @@ export class TrackedStreamData {
       let pending = group.pending.get(pendingId)
 
       if (!entry && options.dropDeleted) {
-        if (group.pending.delete(pendingId)) this.tracker.markPropagated()
+        if (group.pending.delete(pendingId)) {
+          this.tracker.markPropagated()
+          propagatesLastId = false
+        }
         continue
       }
 
@@ -799,8 +830,13 @@ export class TrackedStreamData {
       claimed.push({ id: cloneStreamId(id), fields: entry?.fields ?? null })
     }
     if (claimed.length > 0) {
-      if (consumer) consumer.activeAt = now
       this.tracker.markPropagated()
+      if (consumer) {
+        consumer.activeAt = now
+        this.propagateConsumer(consumer, options.announcesConsumer)
+      }
+    } else if (propagatesLastId) {
+      this.announceOnReplica('xgroup-setid')
     }
     return claimed
   }
@@ -827,6 +863,7 @@ export class TrackedStreamData {
       cleanDeletedEntries: boolean
       // See claim().
       eagerConsumer: boolean
+      announcesConsumer: boolean
     },
     now: number,
   ): AutoClaimResult {
@@ -875,11 +912,25 @@ export class TrackedStreamData {
 
     const next = candidates[index]
     const nextStartId = next ? cloneStreamId(next.id) : MIN_ID
-    if (claimed.length > 0 && consumer) consumer.activeAt = now
+    if (claimed.length > 0 && consumer) {
+      consumer.activeAt = now
+      this.propagateConsumer(consumer, options.announcesConsumer)
+    }
     if (claimed.length > 0 || deleted.length > 0) {
       this.tracker.markPropagated()
     }
     return { nextStartId, claimed, deleted }
+  }
+
+  // An entry went to the consumer, so the replicas learn of one that was not
+  // propagated when it was created.
+  private propagateConsumer(
+    consumer: RedisStreamConsumer,
+    announced: boolean,
+  ): void {
+    if (!consumer.unpropagated) return
+    delete consumer.unpropagated
+    if (announced) this.announceOnReplica('xgroup-createconsumer')
   }
 
   // XGROUP CREATE. Adding a group does not dirty a WATCH on an existing stream

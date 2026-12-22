@@ -972,4 +972,22 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // whole queue first (valkey@8.0.0 cluster.c:1019). Probed on 3-node clusters
   // of redis 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey 8.0.0, 9.0.0 (#766).
   'cluster.exec-pubsub-in-queue-order': { redis: '7.4.0' },
+  // SCRIPT LOAD and SCRIPT FLUSH are not propagated, nor are the scripts part
+  // of a resync, since Redis 7.0 (eval.c has no `forceCommandPropagation`;
+  // redis@6.2.14 scripting.c:1909-1939, rdb.c:1304). This and the next three
+  // were probed on a master and its replica: redis 6.2.14, 7.0.15, 7.2.4,
+  // 7.4.4, 8.0.0 and valkey 8.0.0, 9.0.0 (#763, #752).
+  'script.load-stays-on-node': { redis: '7.0.0', valkey: '7.2.0' },
+  // SPOP with a count is propagated as SREMs of up to 1024 members
+  // (redis@7.2.0 t_set.c:811); before, as one per member (redis@7.0.15
+  // t_set.c:504-581).
+  'spop.srem-batches': { redis: '7.2.0', valkey: '7.2.0' },
+  // Every XREADGROUP that delivers propagates the group's last id, as XGROUP
+  // SETID (redis@7.4.0 t_stream.c:1701, valkey@8.0.0 t_stream.c:1694); before,
+  // only with NOACK (redis@7.2.11 t_stream.c:1730, valkey@7.2.11 :1718).
+  'xreadgroup.propagates-group-id': { redis: '7.4.0', valkey: '8.0.0' },
+  // Hash fields that expire, or get a time already past, are propagated as one
+  // HDEL (valkey@9.0.0 t_hash.c:1258, 1424, 1669), not one per field
+  // (redis@7.4.0 t_hash.c:2865).
+  'hash.expired-fields-one-hdel': { valkey: '9.0.0' },
 }
