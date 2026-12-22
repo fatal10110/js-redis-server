@@ -51,7 +51,7 @@ describe('cluster PUBLISH fan-out', () => {
     ])
   })
 
-  test('SPUBLISH and keyspace notifications are not broadcast', async () => {
+  test('SPUBLISH stays in its shard, keyspace notifications on their node', async () => {
     const { nodes, received, run } = createCluster()
     for (const { state } of nodes) {
       state.notifyKeyspaceEvents = parseKeyspaceNotifyFlags('KEA')!
@@ -61,6 +61,7 @@ describe('cluster PUBLISH fan-out', () => {
     await nextLoop()
     assert.deepStrictEqual(received, [
       'master-0 shard hi',
+      'replica-0-master-0 shard hi',
       'master-0 keyspace set',
       'master-0 keyspace b',
     ])

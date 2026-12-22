@@ -1,5 +1,6 @@
 import { asciiLowerCase } from '../core/ascii-case'
 import { shebangEnd, splitArgs } from '../core/script-shebang'
+import type { Unsubscribe } from './mutation-events'
 
 export type RedisFunctionDefinition = {
   name: string
@@ -19,6 +20,23 @@ export type RedisFunctionLibrary = {
 
 export class RedisFunctionRegistry {
   private libraries = new Map<string, RedisFunctionLibrary>()
+  private readonly listeners = new Set<() => void>()
+
+  /** Calls `listener` after every change of the libraries. */
+  subscribe(listener: () => void): Unsubscribe {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  /** Takes over the libraries of another registry: a replica its master's. */
+  replaceAll(libraries: readonly RedisFunctionLibrary[]): void {
+    this.libraries = new Map(
+      libraries.map(library => [library.name, cloneLibrary(library)]),
+    )
+    this.changed()
+  }
 
   load(library: RedisFunctionLibrary, replace = false): void {
     if (!replace && this.libraries.has(library.name)) {
@@ -27,6 +45,7 @@ export class RedisFunctionRegistry {
     this.refuseTakenNames(library)
 
     this.libraries.set(library.name, cloneLibrary(library))
+    this.changed()
   }
 
   has(name: string): boolean {
@@ -34,11 +53,16 @@ export class RedisFunctionRegistry {
   }
 
   delete(name: string): boolean {
-    return this.libraries.delete(name)
+    const deleted = this.libraries.delete(name)
+    if (deleted) {
+      this.changed()
+    }
+    return deleted
   }
 
   clear(): void {
     this.libraries.clear()
+    this.changed()
   }
 
   list(): RedisFunctionLibrary[] {
@@ -104,6 +128,13 @@ export class RedisFunctionRegistry {
       joined.load(library)
     }
     this.libraries = joined.libraries
+    this.changed()
+  }
+
+  private changed(): void {
+    for (const listener of this.listeners) {
+      listener()
+    }
   }
 
   /** A function name is taken server-wide, in any case. */

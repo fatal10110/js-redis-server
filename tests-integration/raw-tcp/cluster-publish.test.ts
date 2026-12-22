@@ -3,13 +3,14 @@ import assert from 'node:assert'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { needsCluster, TestRunner } from '../test-config'
 import { activeProfile, commandFrame, randomKey } from '../utils'
-import { RawRedisConnection, respNumber, respText } from './raw-connection'
-import { expectReply, rawSlotOwner, send } from './helpers'
+import { RawRedisConnection, respNumber } from './raw-connection'
+import { expectReply, rawShard, send } from './helpers'
 
 // #695. PUBLISH goes to every node of the cluster (redis@7.4.4
 // src/pubsub.c:588-608, the same on 6.2.14 and valkey 9.0.0) while its reply
-// counts the receivers of the publishing node only. Keyspace notifications,
-// SPUBLISH and the PUBSUB counters do not cross nodes that way.
+// counts the receivers of the publishing node only. Keyspace notifications and
+// the PUBSUB counters stay on their node, SPUBLISH in its shard
+// (cluster-replica.test.ts).
 //
 // Another node gets the message over the cluster bus, after the publisher's
 // reply, so every delivery is awaited. The bus keeps the order of one node's
@@ -95,31 +96,6 @@ describe(clusterSuite, needsCluster, () => {
       await sleep(100)
     }
     assert.strictEqual(heard.size, pairs, [...heard].join(', '))
-  }
-
-  /**
-   * The port of `key`'s master, and of that master's replicas. From CLUSTER
-   * NODES: CLUSTER SLOTS leaves out a replica whose replication offset has not
-   * been gossiped yet (redis@8.0.0 src/cluster.c:1405-1421).
-   */
-  async function shardOf(
-    key: string,
-  ): Promise<{ master: number; replicas: number[] }> {
-    const master = (await rawSlotOwner(ports, key)).port
-    const conn = await connect(ports[0])
-    conn.write(commandFrame('CLUSTER', 'NODES'))
-    const nodes = respText(await conn.readFrame())
-      .trim()
-      .split('\n')
-      .map(line => {
-        const [id, address, , masterId] = line.split(' ')
-        return { id, port: Number(/:(\d+)@/.exec(address)?.[1]), masterId }
-      })
-    const owner = nodes.find(node => node.port === master)
-    assert.ok(owner)
-    const replicas = nodes.filter(node => node.masterId === owner.id)
-    assert.strictEqual(replicas.length, 1)
-    return { master, replicas: replicas.map(node => node.port) }
   }
 
   test('reaches the channel and pattern subscribers of every node', async () => {
@@ -212,7 +188,7 @@ describe(clusterSuite, needsCluster, () => {
     const key = `publish:${randomKey()}`
     const keyspace = `__keyspace@0__:${key}`
     const fence = `fence:${key}`
-    const { master, replicas } = await shardOf(key)
+    const { master, replicas } = await rawShard(ports, key)
     // A real replica announces the write it replicates, itself.
     const watched = ports.filter(port => !replicas.includes(port))
     const flags = new Map<RawRedisConnection, string>()
@@ -260,7 +236,7 @@ describe(clusterSuite, needsCluster, () => {
     async () => {
       const channel = `publish:${randomKey()}`
       const fence = `fence:${channel}`
-      const { master } = await shardOf(channel)
+      const { master } = await rawShard(ports, channel)
       const subscribers = await subscribeOn(ports, channel, fence)
       const shardSubscriber = await connect(master)
       await send(shardSubscriber, ['SSUBSCRIBE', channel])

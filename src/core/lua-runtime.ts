@@ -1041,7 +1041,9 @@ function resp3TypedLuaReply(
  * command's lowercase full name), `Script attempted to access a non local key
  * in a cluster node` otherwise, and on 6.2 the `luaPushError` form `<source>:
  * <line>: Lua script attempted to access a non local key in a cluster node`
- * with no code.
+ * with no code. A replica's refusal of a write takes that form on 6.2 too,
+ * around the whole error line (`<source>: <line>: -READONLY You can't ...`,
+ * redis@6.2.14:src/scripting.c:753-758), and is an ordinary error from 7.0.
  */
 function scriptClusterRejection(
   value: RedisValue,
@@ -1049,6 +1051,12 @@ function scriptClusterRejection(
   profile: CompatibilityProfile,
   call: RedisCallContext | undefined,
 ): ReplyValue | undefined {
+  if (value.kind === 'error' && value.code === 'READONLY') {
+    return profile.has('script.abort-error-suffix')
+      ? undefined
+      : legacyScriptError(`-READONLY ${value.message}`, call)
+  }
+
   if (
     value.kind !== 'error' ||
     (value.code !== 'MOVED' &&

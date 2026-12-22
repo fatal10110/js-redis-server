@@ -396,7 +396,7 @@ new Resp2Server(options: Resp2ServerOptions)
 | `server`   | `RedisServerState`      | Yes      | The database server state containing database instances.       |
 | `executor` | `CommandExecutor`       | Yes      | The command executor handling pipeline and execution policies. |
 | `logger`   | `Pick<Logger, 'error'>` | No       | Internal errors; else `console.error`.                         |
-| `nodeRole` | `RedisClusterNodeRole`  | No       | Cluster role; a replica redirects keyed commands to master.    |
+| `nodeRole` | `RedisClusterNodeRole`  | No       | Role `HELLO` reports; the executor's cluster policy routes.    |
 | `host`     | `string`                | No       | Address `listen()` binds. Defaults to `127.0.0.1`.             |
 
 ---

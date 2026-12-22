@@ -8,6 +8,7 @@ import {
   RedisServerState,
   type RedisClusterNode,
   type RedisClusterNodeRole,
+  type RedisFunctionLibrary,
   type RedisMutationEvent,
   type Unsubscribe,
 } from './state'
@@ -253,7 +254,7 @@ function createClusterNodeStates(
     )
   }
 
-  RedisServerState.connectClusterNodes([...states.values()])
+  RedisServerState.connectClusterNodes(states)
   return states
 }
 
@@ -262,11 +263,25 @@ function createReplicationLinks(
   replica: RedisServerState,
   delayMs: number,
 ): ReplicationLink[] {
-  return master.databases.map((masterDb, index) => {
-    const replicaDb = replica.getDatabase(index)
-    syncDatabase(masterDb, replicaDb)
-    return new DatabaseReplicationLink(masterDb, replicaDb, delayMs)
-  })
+  const functions = master.functionRegistry
+  return [
+    ...master.databases.map((masterDb, index) => {
+      const replicaDb = replica.getDatabase(index)
+      syncDatabase(masterDb, replicaDb)
+      return new StateReplicationLink<RedisMutationEvent>(
+        listener => masterDb.subscribe(listener),
+        event => applyReplicationEvent(replicaDb, event),
+        delayMs,
+      )
+    }),
+    // FUNCTION LOAD / DELETE / RESTORE / FLUSH replicate like any write.
+    new StateReplicationLink<{ libraries: RedisFunctionLibrary[] }>(
+      listener =>
+        functions.subscribe(() => listener({ libraries: functions.list() })),
+      ({ libraries }) => replica.functionRegistry.replaceAll(libraries),
+      delayMs,
+    ),
+  ]
 }
 
 function syncDatabase(master: RedisDatabase, replica: RedisDatabase): void {
@@ -276,16 +291,17 @@ function syncDatabase(master: RedisDatabase, replica: RedisDatabase): void {
   }
 }
 
-class DatabaseReplicationLink implements ReplicationLink {
+/** Applies every change of a master's state to a replica, `delayMs` later. */
+class StateReplicationLink<TEvent extends object> implements ReplicationLink {
   private readonly unsubscribe: Unsubscribe
   private readonly timers = new Set<ReturnType<typeof setTimeout>>()
 
   constructor(
-    master: RedisDatabase,
-    private readonly replica: RedisDatabase,
+    subscribe: (listener: (event: TEvent) => void) => Unsubscribe,
+    private readonly apply: (event: TEvent) => void,
     private readonly delayMs: number,
   ) {
-    this.unsubscribe = master.subscribe(event => this.replicate(event))
+    this.unsubscribe = subscribe(event => this.replicate(event))
   }
 
   close(): void {
@@ -296,9 +312,9 @@ class DatabaseReplicationLink implements ReplicationLink {
     this.timers.clear()
   }
 
-  private replicate(event: RedisMutationEvent): void {
+  private replicate(event: TEvent): void {
     if (this.delayMs === 0) {
-      applyReplicationEvent(this.replica, event)
+      this.apply(event)
       return
     }
 
@@ -308,7 +324,7 @@ class DatabaseReplicationLink implements ReplicationLink {
     const snapshot = { ...event }
     const timer = setTimeout(() => {
       this.timers.delete(timer)
-      applyReplicationEvent(this.replica, snapshot)
+      this.apply(snapshot)
     }, this.delayMs)
     this.timers.add(timer)
   }
