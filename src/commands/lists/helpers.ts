@@ -62,7 +62,7 @@ export function popList(
   side: 'left' | 'right',
 ): RedisResult {
   const count = args.count
-  const list = ctx.db.getList(args.key)
+  const list = ctx.db.readList(args.key)
   if (!list || list.values.length === 0) {
     return count === undefined
       ? bulk(null)

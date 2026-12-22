@@ -18,7 +18,7 @@ import {
 import { RedisResult } from '../core/redis-result'
 import { RedisValue } from '../core/redis-value'
 import type { RedisServerState } from '../state'
-import type { RedisHashData } from '../state/data-types'
+import type { RedisHashData, StoredView } from '../state/data-types'
 import type { HashEncodingRules } from '../state/hash-encoding'
 import type { TrackedHashData } from '../state/tracked-values'
 import { configuredEncodingLimits } from './config'
@@ -484,7 +484,7 @@ function setexHashFields(
 ): RedisResult {
   const { profile } = ctx.server
   // Valkey checks the type before it reads the expire time.
-  if (profile.has('hsetex.extended-args')) ctx.db.getHash(args.key)
+  if (profile.has('hsetex.extended-args')) ctx.db.readHash(args.key)
 
   // Resolve the target timestamp up front so an invalid expire time is
   // reported even when the condition would otherwise skip the write,
@@ -541,7 +541,7 @@ function persistHashFields(
   args: HashFieldsArgs,
   ctx: RedisExecutionContext,
 ): RedisResult {
-  const existingHash = ctx.db.getHash(args.key)
+  const existingHash = ctx.db.readHash(args.key)
   if (!existingHash) {
     return array(args.fields.map(() => RedisValue.integer(-2)))
   }
@@ -575,13 +575,13 @@ function hashFieldTtls(
   mode: HashExpireMode,
 ): RedisResult {
   const { profile } = ctx.server
-  let existingHash: RedisHashData | null
+  let existingHash: StoredView<RedisHashData> | null
   let fields: Buffer[]
   if (profile.has('hash.field-ttl-count-first')) {
     fields = parseValkeyTimedFields(args.rawArgs)
-    existingHash = ctx.db.getHash(args.key)
+    existingHash = ctx.db.readHash(args.key)
   } else {
-    existingHash = ctx.db.getHash(args.key)
+    existingHash = ctx.db.readHash(args.key)
     fields = parseHashFields(args.rawArgs)
   }
   if (!existingHash) {
@@ -694,7 +694,7 @@ function withExistingHash<TResult>(
   missing: () => TResult,
   callback: (hash: TrackedHashData) => TResult,
 ): TResult {
-  const hash = ctx.db.getHash(key)
+  const hash = ctx.db.readHash(key)
   if (!hash) return missing()
 
   return ctx.db.updateHash(key, callback)
@@ -706,7 +706,7 @@ function expireHashFields(
   mode: HashExpireMode,
 ): RedisResult {
   const commandName = hashExpireCommandName(mode)
-  const existingHash = ctx.db.getHash(args.key)
+  const existingHash = ctx.db.readHash(args.key)
   const parsedArgs = parseHashExpireArgs(args.rawArgs, commandName)
   const expiresAt = hashExpireTimeToTimestamp(
     parsedArgs.time,
@@ -777,7 +777,7 @@ function getexHashFields(
   // reported even when the key is missing, matching the HEXPIRE ordering.
   const plan = resolveHgetexPlan(args.expiration, ctx.server.profile)
 
-  const existingHash = ctx.db.getHash(args.key)
+  const existingHash = ctx.db.readHash(args.key)
   if (!existingHash) {
     return array(args.fields.map(() => RedisValue.bulkString(null)))
   }
@@ -982,7 +982,7 @@ export const hdelCommand = defineCommand({
   flags: ['write', 'fast'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const existingHash = ctx.db.getHash(args.key)
+    const existingHash = ctx.db.readHash(args.key)
     if (!existingHash) return integer(0)
 
     let deleted = 0
@@ -1006,7 +1006,7 @@ export const hgetdelCommand = defineCommand({
   flags: ['write', 'fast'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    if (!ctx.db.getHash(args.key)) {
+    if (!ctx.db.readHash(args.key)) {
       return array(args.fields.map(() => RedisValue.bulkString(null)))
     }
 

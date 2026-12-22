@@ -125,13 +125,13 @@ export const randomkeyCommand = defineCommand({
   flags: ['readonly', 'random', 'fast'],
   keys: () => [],
   execute: (_args, ctx) => {
-    const entries = ctx.db.entriesSnapshot()
-    if (entries.length === 0) {
+    const keys = ctx.db.keys()
+    if (keys.length === 0) {
       return bulk(null)
     }
 
-    const index = Math.floor(Math.random() * entries.length)
-    return bulk(entries[index].key)
+    const index = Math.floor(Math.random() * keys.length)
+    return bulk(keys[index])
   },
 })
 
@@ -456,7 +456,7 @@ export const renameCommand = defineCommand({
   flags: ['write'],
   keys: args => [args.key, args.newKey],
   execute: (args, ctx) => {
-    const value = ctx.db.get(args.key)
+    const value = ctx.db.read(args.key)
     if (!value) throw errors.noSuchKey()
 
     // Renaming a key to itself is a true no-op in Redis: it replies +OK
@@ -485,7 +485,7 @@ export const renamenxCommand = defineCommand({
   flags: ['write', 'fast'],
   keys: args => [args.key, args.newKey],
   execute: (args, ctx) => {
-    const value = ctx.db.get(args.key)
+    const value = ctx.db.read(args.key)
     if (!value) throw errors.noSuchKey()
 
     if (ctx.db.getType(args.newKey) !== null) return integer(0)
@@ -521,7 +521,7 @@ export const moveCommand = defineCommand({
       throw errors.sameObject()
     }
 
-    const value = ctx.db.get(args.key)
+    const value = ctx.db.read(args.key)
     if (!value) return integer(0)
 
     if (targetDb.getType(args.key) !== null) {
@@ -607,7 +607,7 @@ export const copyCommand = defineCommand({
       throw errors.sameObject()
     }
 
-    const value = ctx.db.get(source)
+    const value = ctx.db.read(source)
     if (!value) return integer(0)
 
     if (!options.replace && targetDb.getType(destination) !== null) {
@@ -743,12 +743,12 @@ function scanSortOptions(
 // expire in between.
 type SortSource = {
   type: 'list' | 'set' | 'zset' | null
-  elements: Buffer[]
+  elements: readonly Buffer[]
 }
 
 function readSortSource(db: RedisDatabase, key: Buffer): SortSource {
   // One lookup for both the type and the contents (#443).
-  const value = db.get(key)
+  const value = db.read(key)
   if (!value) return { type: null, elements: [] }
   if (value.type === 'list') return { type: 'list', elements: value.values }
   if (value.type === 'set') {
@@ -1008,7 +1008,7 @@ function readSortPattern(
   if (type !== 'string') {
     return null
   }
-  return db.getString(key)
+  return db.readString(key)
 }
 
 /**

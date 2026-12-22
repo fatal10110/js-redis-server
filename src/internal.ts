@@ -52,6 +52,7 @@ export type {
   RedisSortedSetMember,
   RedisStreamData,
   RedisStringData,
+  StoredView,
   SetOptions,
   Unsubscribe,
 } from './state'

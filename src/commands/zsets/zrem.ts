@@ -16,7 +16,7 @@ export const zremCommand = defineCommand({
     })
     if (
       removed > 0 &&
-      (ctx.db.getSortedSet(args.key)?.members.size ?? 0) === 0
+      (ctx.db.readSortedSet(args.key)?.members.size ?? 0) === 0
     ) {
       ctx.db.delete(args.key)
     }
@@ -30,7 +30,7 @@ export const zcardCommand = defineCommand({
   flags: ['readonly', 'fast'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const zset = ctx.db.getSortedSet(args.key)
+    const zset = ctx.db.readSortedSet(args.key)
     return integer(zset?.members.size ?? 0)
   },
 })

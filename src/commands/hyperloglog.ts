@@ -33,7 +33,8 @@ function getHllOrThrow(
   if (!isHyperLogLogValue(existing)) {
     throw errors.invalidHll()
   }
-  return new HyperLogLog(existing, hllRules(ctx))
+  // HyperLogLog edits its value in place, a stored one never changes.
+  return new HyperLogLog(Buffer.from(existing), hllRules(ctx))
 }
 
 function mergeInto(dest: Uint8Array, source: Uint8Array): void {

@@ -5,6 +5,7 @@ import { parseClampedInt64Token } from '../helpers'
 import type {
   RedisSortedSetData,
   RedisSortedSetMember,
+  StoredView,
 } from '../../state/data-types'
 
 // Lexicographic range bounds — used by ZRANGEBYLEX/ZREVRANGEBYLEX/ZLEXCOUNT/
@@ -53,7 +54,7 @@ export function lexMemberWithinBounds(
 }
 
 export function getLexSortedMembers(
-  zset: RedisSortedSetData,
+  zset: StoredView<RedisSortedSetData>,
 ): RedisSortedSetMember[] {
   return Array.from(zset.members.values()).sort((a, b) =>
     a.score !== b.score

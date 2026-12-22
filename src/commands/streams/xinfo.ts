@@ -15,6 +15,7 @@ import type {
   RedisStreamConsumer,
   RedisStreamConsumerGroup,
   RedisStreamData,
+  StoredView,
 } from '../../state/data-types'
 import {
   array,
@@ -244,7 +245,7 @@ export const xinfoCommand = defineCommand({
     if (command.subcommand === 'unknown') {
       // Real 6.2 looks the key up (getStream: WRONGTYPE) before it looks at
       // the subcommand.
-      if (command.key && !ctx.db.getStream(command.key)) {
+      if (command.key && !ctx.db.readStream(command.key)) {
         throw errors.noSuchKey()
       }
       const name = asciiUpperCase(command.name.toString())
@@ -254,7 +255,7 @@ export const xinfoCommand = defineCommand({
       throw unknownSubcommandError('XINFO', command.name, profile)
     }
 
-    const stream = ctx.db.getStream(command.key)
+    const stream = ctx.db.readStream(command.key)
     if (!stream) throw errors.noSuchKey()
 
     if (command.subcommand === 'stream') {
@@ -303,13 +304,13 @@ function kvMap(flat: RedisValue[]): RedisValue {
 }
 
 // `count` 0 lists everything.
-function limited<T>(items: T[], count: number): T[] {
+function limited<T>(items: readonly T[], count: number): readonly T[] {
   return count === 0 ? items : items.slice(0, count)
 }
 
 function consumersByName(
-  group: RedisStreamConsumerGroup,
-): [string, RedisStreamConsumer][] {
+  group: StoredView<RedisStreamConsumerGroup>,
+): [string, StoredView<RedisStreamConsumer>][] {
   return Array.from(group.consumers.entries()).sort(([, a], [, b]) =>
     Buffer.compare(a.name, b.name),
   )
@@ -318,8 +319,8 @@ function consumersByName(
 // A group's `entries-read` / `lag` pair (Redis 7.0+); either is nil when
 // unknown.
 function groupLagFields(
-  stream: RedisStreamData,
-  group: RedisStreamConsumerGroup,
+  stream: StoredView<RedisStreamData>,
+  group: StoredView<RedisStreamConsumerGroup>,
   profile: CompatibilityProfile,
 ): RedisValue[] {
   const lag = streamGroupLag(stream, group, streamLagRules(profile))
@@ -332,7 +333,7 @@ function groupLagFields(
 }
 
 function streamInfoReply(
-  stream: RedisStreamData,
+  stream: StoredView<RedisStreamData>,
   options: StreamInfoOptions,
   profile: CompatibilityProfile,
 ): RedisValue[] {
@@ -391,8 +392,8 @@ function streamInfoReply(
 }
 
 function groupInfoReply(
-  stream: RedisStreamData,
-  group: RedisStreamConsumerGroup,
+  stream: StoredView<RedisStreamData>,
+  group: StoredView<RedisStreamConsumerGroup>,
   profile: CompatibilityProfile,
 ): RedisValue {
   return kvMap([
@@ -411,8 +412,8 @@ function groupInfoReply(
 }
 
 function fullGroupInfoReply(
-  stream: RedisStreamData,
-  group: RedisStreamConsumerGroup,
+  stream: StoredView<RedisStreamData>,
+  group: StoredView<RedisStreamConsumerGroup>,
   count: number,
   profile: CompatibilityProfile,
 ): RedisValue {
@@ -453,9 +454,9 @@ function fullGroupInfoReply(
 // A consumer in XINFO STREAM FULL: its seen (and, 7.2+, active) time as Unix
 // times in milliseconds, and its own PEL as [id, delivery time, count] rows.
 function fullConsumerInfoReply(
-  group: RedisStreamConsumerGroup,
+  group: StoredView<RedisStreamConsumerGroup>,
   consumerId: string,
-  consumer: RedisStreamConsumer,
+  consumer: StoredView<RedisStreamConsumer>,
   count: number,
   profile: CompatibilityProfile,
 ): RedisValue {
@@ -492,9 +493,9 @@ function fullConsumerInfoReply(
 }
 
 function consumerInfoReply(
-  group: RedisStreamConsumerGroup,
+  group: StoredView<RedisStreamConsumerGroup>,
   consumerId: string,
-  consumer: RedisStreamConsumer,
+  consumer: StoredView<RedisStreamConsumer>,
   now: number,
   profile: CompatibilityProfile,
 ): RedisValue {

@@ -87,7 +87,7 @@ export const xpendingCommand = defineCommand({
   keys: args => [args.args.key],
   execute: (args, ctx) => {
     const command = args.args
-    const stream = ctx.db.getStream(command.key)
+    const stream = ctx.db.readStream(command.key)
     const group = requireStreamGroup(stream, command.key, command.group)
 
     if (command.mode === 'summary') {

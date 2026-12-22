@@ -58,7 +58,7 @@ export const zpopminCommand = defineCommand({
   keys: args => [args.key],
   execute: (args, ctx) => {
     if (legacyEmptyCount(args.count, ctx.server.profile)) return array([])
-    const zset = ctx.db.getSortedSet(args.key)
+    const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return array([])
     const count = args.count ?? 1
     const sorted = getSortedMembers(zset)
@@ -80,7 +80,7 @@ export const zpopmaxCommand = defineCommand({
   keys: args => [args.key],
   execute: (args, ctx) => {
     if (legacyEmptyCount(args.count, ctx.server.profile)) return array([])
-    const zset = ctx.db.getSortedSet(args.key)
+    const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return array([])
     const count = args.count ?? 1
     const sorted = getSortedMembers(zset).slice().reverse()
@@ -141,7 +141,7 @@ function tryBlockingZsetPop(
   db: RedisDatabase,
 ): RedisResult | null {
   for (const key of keys) {
-    const zset = db.getSortedSet(key)
+    const zset = db.readSortedSet(key)
     if (!zset || zset.members.size === 0) continue
 
     const sorted = getSortedMembers(zset)

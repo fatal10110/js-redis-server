@@ -26,7 +26,7 @@ export const geodistCommand = defineCommand({
       throw errors.geoUnsupportedUnit(profile)
     }
 
-    const zset = ctx.db.getSortedSet(args.key)
+    const zset = ctx.db.readSortedSet(args.key)
     const entry1 = zset?.members.get(args.member1.toString('hex'))
     const entry2 = zset?.members.get(args.member2.toString('hex'))
     if (!entry1 || !entry2) return bulk(null)

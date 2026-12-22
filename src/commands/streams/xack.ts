@@ -16,7 +16,7 @@ export const xackCommand = defineCommand({
   execute: (args, ctx) => {
     // Real Redis looks the key and the group up before it parses the ids: a
     // missing key or group acknowledges nothing, whatever the ids (#589).
-    const stream = ctx.db.getStream(args.key)
+    const stream = ctx.db.readStream(args.key)
     if (!stream || !streamGroup(stream, args.group)) return integer(0)
     const ids = args.ids.map(parseExactId)
     const acknowledged = ctx.db.updateStream(args.key, stream => {

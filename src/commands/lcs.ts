@@ -85,8 +85,8 @@ function lookupLcsStrings(
     throw errors.lcsKeysNotStrings()
   }
   return [
-    (type1 && db.getString(key1)) || Buffer.alloc(0),
-    (type2 && db.getString(key2)) || Buffer.alloc(0),
+    (type1 && db.readString(key1)) || Buffer.alloc(0),
+    (type2 && db.readString(key2)) || Buffer.alloc(0),
   ]
 }
 

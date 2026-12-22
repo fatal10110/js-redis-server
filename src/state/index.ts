@@ -9,6 +9,7 @@ export type {
   RedisSortedSetMember,
   RedisStreamData,
   RedisStringData,
+  StoredView,
 } from './data-types'
 export {
   cloneRedisDataValue,

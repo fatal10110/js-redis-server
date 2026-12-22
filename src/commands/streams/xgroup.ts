@@ -296,7 +296,7 @@ export const xgroupCommand = defineCommand({
       // count; SETID, CREATECONSUMER and DELCONSUMER then need the group.
       const name = asciiUpperCase(command.name.toString())
       if (command.key && command.group) {
-        const stream = ctx.db.getStream(command.key)
+        const stream = ctx.db.readStream(command.key)
         if (!stream) throw errors.xgroupCreateMissingKey()
         if (
           XGROUP_GROUP_SUBCOMMANDS.has(name) &&
@@ -316,7 +316,7 @@ export const xgroupCommand = defineCommand({
     }
 
     // Every other subcommand needs the stream, and all but DESTROY the group.
-    const stream = db.getStream(command.key)
+    const stream = db.readStream(command.key)
     if (!stream) throw errors.xgroupCreateMissingKey()
     const exists = streamGroup(stream, command.group) !== null
 
@@ -378,7 +378,7 @@ function createOrSetId(
   const create = command.subcommand === 'create'
   const { mkstream, entriesRead } = parseXgroupOptions(command, profile)
 
-  const stream = db.getStream(command.key)
+  const stream = db.readStream(command.key)
   if (!mkstream) {
     if (!stream) throw errors.xgroupCreateMissingKey()
     if (!create && !streamGroup(stream, command.group)) {

@@ -10,7 +10,7 @@ export const zscoreCommand = defineCommand({
   flags: ['readonly', 'fast'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const zset = ctx.db.getSortedSet(args.key)
+    const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return bulk(null)
     const entry = zset.members.get(args.member.toString('hex'))
     if (!entry) return bulk(null)
@@ -25,7 +25,7 @@ export const zmscoreCommand = defineCommand({
   flags: ['readonly', 'fast'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const zset = ctx.db.getSortedSet(args.key)
+    const zset = ctx.db.readSortedSet(args.key)
     const items: RedisValue[] = []
     for (const member of args.members) {
       const entry = zset?.members.get(member.toString('hex'))

@@ -42,11 +42,11 @@ export function tryListMove(
   toDirection: 'left' | 'right',
   db: RedisDatabase,
 ): RedisResult | null {
-  const sourceList = db.getList(source)
+  const sourceList = db.readList(source)
   if (!sourceList || sourceList.values.length === 0) return null
 
   // Validate destination type before mutating either key
-  db.getList(destination)
+  db.readList(destination)
 
   const values = sourceList.values
   const value = Buffer.from(

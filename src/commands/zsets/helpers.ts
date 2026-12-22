@@ -4,12 +4,13 @@ import { errors } from '../../core/redis-error'
 import type {
   RedisSortedSetData,
   RedisSortedSetMember,
+  StoredView,
 } from '../../state/data-types'
 import type { ZsetEncodingRules } from '../../state/zset-encoding'
 import { configuredZsetListpackLimits } from '../config'
 
 export function getSortedMembers(
-  zset: RedisSortedSetData,
+  zset: StoredView<RedisSortedSetData>,
 ): RedisSortedSetMember[] {
   return Array.from(zset.members.values()).sort((a, b) =>
     a.score !== b.score

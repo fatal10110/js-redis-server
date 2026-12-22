@@ -111,7 +111,7 @@ export function tryListMultiPop(
   db: RedisDatabase,
 ): RedisResult | null {
   for (const key of keys) {
-    const list = db.getList(key)
+    const list = db.readList(key)
     if (!list || list.values.length === 0) continue
 
     // Published as the underlying lpop/rpop, as real Redis does (#446).

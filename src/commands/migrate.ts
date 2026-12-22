@@ -6,7 +6,6 @@ import { addInt64, type Int64 } from '../core/int64'
 import type { RedisExecutionContext } from '../core/redis-context'
 import { errors, RedisCommandError } from '../core/redis-error'
 import { RedisResult } from '../core/redis-result'
-import type { RedisDataValue } from '../state'
 import { createDumpPayload, rdbFormatFor } from '../state/rdb/payload'
 import { configuredEncodingLimits } from './config'
 import { redactedMonitorArg } from './connection'
@@ -159,7 +158,6 @@ export function migrateGetKeys(
 
 type MigrateKey = {
   key: Buffer
-  value: RedisDataValue
   expiresAt?: Int64
   payload: Buffer
 }
@@ -206,7 +204,7 @@ export const migrateCommand = defineCommand({
     const limits = configuredEncodingLimits(ctx.server)
     const keys: MigrateKey[] = []
     for (const key of args.keys) {
-      const value = ctx.db.get(key)
+      const value = ctx.db.read(key)
       if (!value) {
         ctx.db.announceKeyMiss(key)
         continue
@@ -214,7 +212,6 @@ export const migrateCommand = defineCommand({
       const expiration = ctx.db.getExpiration(key)
       keys.push({
         key,
-        value,
         expiresAt:
           expiration.kind === 'expires' ? expiration.expiresAt : undefined,
         payload: createDumpPayload(value, format, limits),

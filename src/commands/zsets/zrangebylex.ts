@@ -18,7 +18,7 @@ export const zrangebylexCommand = defineCommand({
   execute: (args, ctx) => {
     const min = parseLexBoundArg(args.first)
     const max = parseLexBoundArg(args.second)
-    const zset = ctx.db.getSortedSet(args.key)
+    const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return array([])
     const matched = getLexSortedMembers(zset).filter(m =>
       lexMemberWithinBounds(m.member, min, max),
@@ -37,7 +37,7 @@ export const zrevrangebylexCommand = defineCommand({
     // ZREVRANGEBYLEX takes bounds as `max min`.
     const max = parseLexBoundArg(args.first)
     const min = parseLexBoundArg(args.second)
-    const zset = ctx.db.getSortedSet(args.key)
+    const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return array([])
     const matched = getLexSortedMembers(zset)
       .filter(m => lexMemberWithinBounds(m.member, min, max))
@@ -55,7 +55,7 @@ export const zlexcountCommand = defineCommand({
   execute: (args, ctx) => {
     const min = parseLexBoundArg(args.min)
     const max = parseLexBoundArg(args.max)
-    const zset = ctx.db.getSortedSet(args.key)
+    const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return integer(0)
     let count = 0
     for (const entry of zset.members.values()) {

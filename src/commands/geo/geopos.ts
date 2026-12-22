@@ -11,7 +11,7 @@ export const geoposCommand = defineCommand({
   flags: ['readonly'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const zset = ctx.db.getSortedSet(args.key)
+    const zset = ctx.db.readSortedSet(args.key)
     const items = args.members.map(member => {
       const entry = zset?.members.get(member.toString('hex'))
       // geoposCommand answers a member without a score with

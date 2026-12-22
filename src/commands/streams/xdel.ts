@@ -15,7 +15,7 @@ export const xdelCommand = defineCommand({
   execute: (args, ctx) => {
     // XDEL on a missing key returns 0, whatever the ids, without creating the
     // stream; a wrong type beats a bad id too.
-    if (!ctx.db.getStream(args.key)) return integer(0)
+    if (!ctx.db.readStream(args.key)) return integer(0)
 
     const targets = args.ids.map(parseExactId)
     const deleted = ctx.db.updateStream(args.key, stream =>

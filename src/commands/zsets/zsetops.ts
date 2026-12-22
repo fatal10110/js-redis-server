@@ -75,7 +75,7 @@ function getScoredMembers(
   if (type === null) return new Map()
 
   if (type === 'zset') {
-    const zset = db.getSortedSet(key)!
+    const zset = db.readSortedSet(key)!
     return new Map(
       Array.from(zset.members, ([hex, m]) => [
         hex,
@@ -85,7 +85,7 @@ function getScoredMembers(
   }
 
   if (type === 'set') {
-    const set = db.getSet(key)!
+    const set = db.readSet(key)!
     return new Map(
       Array.from(set.members, ([hex, member]) => [hex, { member, score: 1 }]),
     )

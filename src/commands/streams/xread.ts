@@ -4,7 +4,11 @@ import { t, type ParseContext } from '../../core/command-schema'
 import type { RedisExecutionContext } from '../../core/redis-context'
 import { RedisResult } from '../../core/redis-result'
 import { RedisValue } from '../../core/redis-value'
-import type { RedisStreamData, StreamId } from '../../state/data-types'
+import type {
+  RedisStreamData,
+  StoredView,
+  StreamId,
+} from '../../state/data-types'
 import { compareStreamId, MIN_ID, parseExactId } from './ids'
 import { entryToReply } from './replies'
 import { blockOrTimeOut } from '../blocking'
@@ -49,7 +53,7 @@ type ResolvedXreadStream =
   | { key: Buffer; kind: 'latest' }
 
 function entriesAfter(
-  stream: RedisStreamData,
+  stream: StoredView<RedisStreamData>,
   afterId: StreamId,
   count: number | null,
 ): RedisValue[] {
@@ -71,7 +75,7 @@ function readStreamEntries(
 
   for (const request of streams) {
     const { key } = request
-    const stream = ctx.db.getStream(key)
+    const stream = ctx.db.readStream(key)
     if (!stream) continue
 
     let entries: RedisValue[] = []
@@ -108,7 +112,7 @@ function serveReadyStream(
   const request = streams.find(s => s.key.equals(key))
   if (request?.kind !== 'after' || ctx.db.getType(key) !== 'stream') return null
 
-  const stream = ctx.db.getStream(key)
+  const stream = ctx.db.readStream(key)
   if (!stream || compareStreamId(stream.lastId, request.afterId) <= 0) {
     return null
   }
@@ -141,7 +145,7 @@ export const xreadCommand = defineCommand({
         kind: 'after',
         afterId:
           s.afterId === '$'
-            ? (ctx.db.getStream(s.key)?.lastId ?? MIN_ID)
+            ? (ctx.db.readStream(s.key)?.lastId ?? MIN_ID)
             : s.afterId,
       }
     })

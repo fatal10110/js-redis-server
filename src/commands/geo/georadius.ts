@@ -75,7 +75,7 @@ function createGeoRadiusSchema(allowStore: boolean) {
 }
 
 function executeGeoRadius(args: GeoRadiusParsed, ctx: RedisExecutionContext) {
-  const zset = ctx.db.getSortedSet(args.key)
+  const zset = ctx.db.readSortedSet(args.key)
   if ('failed' in args) throw args.failed
   const matches = collectMatches(
     zset,

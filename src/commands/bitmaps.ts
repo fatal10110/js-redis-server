@@ -230,7 +230,10 @@ export const setbitCommand = defineCommand({
     const requiredSize = byteIndex + 1
     // A missing key counts as grown: at least one byte is needed.
     const grown = requiredSize > current.length
-    const target = grown ? allocateBitmapBuffer(requiredSize) : current
+    // Never the stored buffer itself, which an earlier reply may still hold.
+    const target = grown
+      ? allocateBitmapBuffer(requiredSize)
+      : Buffer.from(current)
     if (grown) {
       current.copy(target, 0)
     }

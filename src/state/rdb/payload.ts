@@ -32,6 +32,7 @@ import type {
   RedisStreamEntry,
   RedisStreamNode,
   RedisStreamPendingEntry,
+  StoredView,
   StreamId,
 } from '../data-types'
 import { createSetData } from '../data-types'
@@ -178,7 +179,7 @@ export const DEFAULT_ENCODING_LIMITS: EncodingLimits = Object.freeze({
 
 /** DUMP's reply for `value`: type, body, version and checksum. */
 export function createDumpPayload(
-  value: RedisDataValue,
+  value: StoredView<RedisDataValue>,
   format: RdbFormat,
   limits: EncodingLimits = DEFAULT_ENCODING_LIMITS,
 ): Buffer {
@@ -252,7 +253,7 @@ function typeKnown(type: number, format: RdbFormat): boolean {
 
 /** The type byte and `rdbSaveObject()` body of `value`. */
 export function serializeValue(
-  value: RedisDataValue,
+  value: StoredView<RedisDataValue>,
   format: RdbFormat,
   limits: EncodingLimits = DEFAULT_ENCODING_LIMITS,
 ): Buffer {
@@ -366,7 +367,7 @@ function ziplistEntryLength(value: Buffer, prevEntry: number): number {
 
 function writeList(
   w: RdbWriter,
-  list: RedisListData,
+  list: StoredView<RedisListData>,
   format: RdbFormat,
   limits: EncodingLimits,
 ): void {
@@ -388,7 +389,7 @@ function writeList(
 
 function writeSet(
   w: RdbWriter,
-  set: RedisSetData,
+  set: StoredView<RedisSetData>,
   format: RdbFormat,
   limits: EncodingLimits,
 ): void {
@@ -432,7 +433,9 @@ function scoreElement(score: number, format: RdbFormat): PackedElement {
   return Buffer.from(formatRedisDouble(score, format.doubles))
 }
 
-function sortedMembers(zset: RedisSortedSetData): RedisSortedSetMember[] {
+function sortedMembers(
+  zset: StoredView<RedisSortedSetData>,
+): RedisSortedSetMember[] {
   return Array.from(zset.members.values()).sort(
     (a, b) =>
       (a.score < b.score ? -1 : a.score > b.score ? 1 : 0) ||
@@ -442,7 +445,7 @@ function sortedMembers(zset: RedisSortedSetData): RedisSortedSetMember[] {
 
 function writeZset(
   w: RdbWriter,
-  zset: RedisSortedSetData,
+  zset: StoredView<RedisSortedSetData>,
   format: RdbFormat,
 ): void {
   const members = sortedMembers(zset)
@@ -470,7 +473,7 @@ function writeZset(
 
 function writeHash(
   w: RdbWriter,
-  hash: RedisHashData,
+  hash: StoredView<RedisHashData>,
   format: RdbFormat,
   limits: EncodingLimits,
 ): void {
@@ -568,7 +571,7 @@ type PackedStreamNode = {
 
 /** The listpack nodes `streamAppendItem()` builds for `entries`. */
 function packStreamNodes(
-  entries: readonly RedisStreamEntry[],
+  entries: readonly StoredView<RedisStreamEntry>[],
   limits: EncodingLimits,
 ): PackedStreamNode[] {
   let maxBytes = limits.streamNodeMaxBytes
@@ -610,7 +613,7 @@ function packStreamNodes(
 
 function writeStream(
   w: RdbWriter,
-  stream: RedisStreamData,
+  stream: StoredView<RedisStreamData>,
   format: RdbFormat,
   limits: EncodingLimits,
 ): void {

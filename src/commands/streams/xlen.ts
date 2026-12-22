@@ -8,7 +8,7 @@ export const xlenCommand = defineCommand({
   flags: ['readonly', 'fast'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const stream = ctx.db.getStream(args.key)
+    const stream = ctx.db.readStream(args.key)
     return integer(stream?.entries.length ?? 0)
   },
 })

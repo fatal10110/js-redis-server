@@ -54,7 +54,7 @@ function rangeReply(
   reverse: boolean,
   ctx: RedisExecutionContext,
 ): RedisResult {
-  const stream = ctx.db.getStream(key)
+  const stream = ctx.db.readStream(key)
   if (!stream) return RedisResult.create(RedisValue.array([]))
 
   // An existing stream answers a null array for a COUNT of 0 or less.

@@ -125,7 +125,7 @@ export const xautoclaimCommand = defineCommand({
       'stream.xautoclaim-deleted-ids',
     )
     requireStreamGroup(
-      ctx.db.getStream(command.key),
+      ctx.db.readStream(command.key),
       command.key,
       command.group,
     )
