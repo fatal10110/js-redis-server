@@ -5,6 +5,7 @@ import { t, type ParseContext } from '../../core/command-schema'
 import type { CompatibilityProfile } from '../../core/compatibility/profile'
 import type { RedisExecutionContext } from '../../core/redis-context'
 import { parseString2dToken } from '../../core/double-token'
+import { INT64_MAX, clampInt64 } from '../../core/int64'
 import {
   WrongNumberOfArgumentsError,
   WrongTypeRedisError,
@@ -17,7 +18,13 @@ import type {
   RedisSortedSetData,
   RedisSortedSetMember,
 } from '../../state'
-import { array, integer, parseIntegerToken, scorePairs } from '../helpers'
+import {
+  array,
+  integer,
+  parseClampedInt64Token,
+  parseInt64InRange,
+  scorePairs,
+} from '../helpers'
 import { storedZsetConvertedIfFits } from '../../state/zset-encoding'
 import { getSortedMembers, zsetEncodingRules } from './helpers'
 
@@ -210,7 +217,7 @@ function parseSetOp(
   if (!numkeysToken) throw new WrongNumberOfArgumentsError(ctx.commandName)
   cursor++
 
-  const numkeys = parseIntegerToken(numkeysToken)
+  const numkeys = parseClampedInt64Token(numkeysToken)
   if (numkeys <= 0)
     throw errors.atLeastOneInputKey(ctx.commandName, ctx.profile)
   if (cursor + numkeys > input.length) throw errors.syntax()
@@ -363,7 +370,7 @@ const zintercardSchema = t.custom<ZintercardArgs>((input, index, ctx) => {
   if (!numkeysToken) throw new WrongNumberOfArgumentsError(ctx.commandName)
   cursor++
 
-  const numkeys = parseIntegerToken(numkeysToken)
+  const numkeys = parseClampedInt64Token(numkeysToken)
   if (numkeys <= 0)
     throw errors.atLeastOneInputKey(ctx.commandName, ctx.profile)
   if (cursor + numkeys > input.length) throw errors.syntax()
@@ -379,11 +386,9 @@ const zintercardSchema = t.custom<ZintercardArgs>((input, index, ctx) => {
     cursor++
     const limitToken = input[cursor]
     if (!limitToken) throw errors.syntax()
-    const value = Number(limitToken.toString())
-    if (!Number.isSafeInteger(value) || value < 0) {
-      throw errors.limitCantBeNegative()
-    }
-    limit = value
+    limit = clampInt64(
+      parseInt64InRange(limitToken, 0n, INT64_MAX, errors.limitCantBeNegative),
+    )
     cursor++
     if (cursor !== input.length) throw errors.syntax()
   }

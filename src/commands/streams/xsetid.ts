@@ -1,10 +1,14 @@
 import { asciiUpperCase } from '../../core/ascii-case'
 import { defineCommand } from '../../core/command-definition'
 import { t, type ParseContext } from '../../core/command-schema'
-import { WrongNumberOfArgumentsError, errors } from '../../core/redis-error'
+import {
+  RedisCommandError,
+  WrongNumberOfArgumentsError,
+  errors,
+} from '../../core/redis-error'
 import type { StreamId } from '../../state/data-types'
-import { ok } from '../helpers'
-import { compareStreamId, parseExactId, parseNonNegativeInt64 } from './ids'
+import { ok, parseInt64Token } from '../helpers'
+import { compareStreamId, parseExactId } from './ids'
 
 type XsetidArgs = {
   key: Buffer
@@ -36,7 +40,10 @@ function createXsetidSchema() {
         if (option === 'ENTRIESADDED') {
           const rawEntriesAdded = input[cursor + 1]
           if (!rawEntriesAdded) throw errors.syntax()
-          entriesAdded = parseNonNegativeInt64(rawEntriesAdded)
+          entriesAdded = parseInt64Token(rawEntriesAdded)
+          if (entriesAdded < 0n) {
+            throw new RedisCommandError('entries_added must be positive')
+          }
           cursor += 2
           continue
         }

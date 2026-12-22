@@ -1,7 +1,9 @@
 import { equalsAscii } from '../../core/ascii-case'
 import type { ParseContext } from '../../core/command-schema'
-import { isIntegerToken } from '../../core/command-schema'
+import { INT64_MAX } from '../../core/int64'
 import { RedisCommandError, errors } from '../../core/redis-error'
+import { parseClampedInt64Token } from '../helpers'
+import { parseLongLong } from './ids'
 
 export type XreadOptions = {
   /** `null` when absent; Redis treats a COUNT of 0 or below as no limit. */
@@ -57,11 +59,7 @@ export function parseXreadOptions(
       options.blockMs = parseBlockTimeout(input[i], ctx)
     } else if (equalsAscii(token, 'count') && moreArgs > 0) {
       i++
-      const raw = input[i].toString()
-      if (!isIntegerToken(raw)) {
-        throw errors.expectedInteger()
-      }
-      const count = Number(raw)
+      const count = parseClampedInt64Token(input[i])
       options.count = count > 0 ? count : null
     } else if (equalsAscii(token, 'streams') && moreArgs > 0) {
       options.streamsStart = i + 1
@@ -100,23 +98,17 @@ export function parseXreadOptions(
   return options
 }
 
-const LLONG_MAX = 9223372036854775807n
-
 /**
  * `getTimeoutFromObjectOrReply` in milliseconds: any int64. From 7.2 an end
  * time past LLONG_MAX is out of range; 6.2 / 7.0 let `tval + now` wrap into
  * the past, a timeout that expires at once (1 ms here).
  */
 function parseBlockTimeout(raw: Buffer, ctx: ParseContext): number {
-  const text = raw.toString()
-  const ms = isIntegerToken(text) ? BigInt(text) : undefined
-  if (ms === undefined || ms > LLONG_MAX || ms < -LLONG_MAX - 1n) {
-    throw new RedisCommandError('timeout is not an integer or out of range')
-  }
+  const ms = parseLongLong(raw, 'timeout is not an integer or out of range')
   if (ms < 0n) {
     throw errors.timeoutNegative()
   }
-  if (ms > LLONG_MAX - BigInt(Date.now())) {
+  if (ms > INT64_MAX - BigInt(Date.now())) {
     if (ctx.profile.has('timeout.ms-overflow-check')) {
       throw errors.timeoutOutOfRange()
     }

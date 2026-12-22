@@ -18,7 +18,7 @@ import type {
   RedisSortedSetMember,
 } from '../../state/data-types'
 import { georadiusGetKeys } from '../../core/key-specs'
-import { array, parseIntegerToken } from '../helpers'
+import { array, parseClampedInt64Token } from '../helpers'
 import { getSortedMembers } from '../zsets/helpers'
 import {
   assertValidCoordinates,
@@ -175,7 +175,7 @@ export function tryParseOrderOrCount(
   if (token === 'COUNT') {
     const countTok = input[cursor + 1]
     if (!countTok) throw errors.syntax()
-    const count = parseIntegerToken(countTok)
+    const count = parseClampedInt64Token(countTok)
     if (count <= 0) throw errors.geoCountNotPositive()
     // The last COUNT wins.
     acc.count = { count, any: false }

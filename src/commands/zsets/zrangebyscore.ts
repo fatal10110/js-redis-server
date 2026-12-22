@@ -5,9 +5,8 @@ import { WrongNumberOfArgumentsError, errors } from '../../core/redis-error'
 import { RedisValue } from '../../core/redis-value'
 import { RedisResult } from '../../core/redis-result'
 import type { RedisSortedSetMember } from '../../state/data-types'
-import { array, integer, scorePairs } from '../helpers'
+import { array, integer, parseClampedInt64Token, scorePairs } from '../helpers'
 import { getSortedMembers } from './helpers'
-import { parseRangeLimitInt } from './lex'
 import { parseScoreBoundArg, scoreWithinBounds } from './score'
 
 // ZRANGEBYSCORE key min max [WITHSCORES] [LIMIT offset count]
@@ -51,8 +50,8 @@ function createScoreRangeSchema() {
         const countTok = input[cursor + 2]
         if (!offsetTok || !countTok) throw errors.syntax()
         limit = {
-          offset: parseRangeLimitInt(offsetTok),
-          count: parseRangeLimitInt(countTok),
+          offset: parseClampedInt64Token(offsetTok),
+          count: parseClampedInt64Token(countTok),
         }
         cursor += 3
         continue
@@ -152,7 +151,11 @@ export const zremrangebyscoreCommand = defineCommand({
 
 export const zremrangebyrankCommand = defineCommand({
   name: 'zremrangebyrank',
-  schema: t.object({ key: t.key(), start: t.integer(), stop: t.integer() }),
+  schema: t.object({
+    key: t.key(),
+    start: t.clampedInteger(),
+    stop: t.clampedInteger(),
+  }),
   flags: ['write'],
   keys: args => [args.key],
   execute: (args, ctx) => {

@@ -25,6 +25,7 @@ import {
   RedisMutationListener,
   Unsubscribe,
 } from './mutation-events'
+import { addInt64, type Int64 } from '../core/int64'
 import { WrongTypeRedisError } from '../core/redis-error'
 import { KeyReadySignals } from './key-ready-signals'
 import {
@@ -211,7 +212,7 @@ export class RedisDatabase {
     return true
   }
 
-  expire(key: Buffer, expiresAt: number): boolean {
+  expire(key: Buffer, expiresAt: Int64): boolean {
     const entry = this.getLiveEntry(key)
     if (!entry) {
       return false
@@ -580,7 +581,7 @@ export class RedisDatabase {
       if (entry.expiresAt === undefined) continue
       expires += 1
       // Never negative: the sweep above evicted every key due by `now`.
-      ttlSumMs += entry.expiresAt - now
+      ttlSumMs += Number(addInt64(entry.expiresAt, -now))
     }
     // Every hash with a field TTL is in `hashFieldExpiry` (the bound may be
     // stale, so each candidate is still checked); other hashes are skipped.

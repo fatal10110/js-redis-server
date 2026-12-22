@@ -2,6 +2,7 @@ import { asciiUpperCase } from '../core/ascii-case'
 import { defineCommand, type KeyWithFlags } from '../core/command-definition'
 import { t } from '../core/command-schema'
 import type { CompatibilityProfile } from '../core/compatibility'
+import { addInt64, type Int64 } from '../core/int64'
 import type { RedisExecutionContext } from '../core/redis-context'
 import { errors, RedisCommandError } from '../core/redis-error'
 import { RedisResult } from '../core/redis-result'
@@ -140,7 +141,7 @@ export function migrateGetKeys(
 type MigrateKey = {
   key: Buffer
   value: RedisDataValue
-  expiresAt?: number
+  expiresAt?: Int64
   payload: Buffer
 }
 
@@ -332,9 +333,9 @@ async function attemptMigrate(
   const restore = ctx.server.clusterEnabled ? 'RESTORE-ASKING' : 'RESTORE'
   const sent: MigrateKey[] = []
   for (const entry of keys) {
-    let ttl = 0
+    let ttl: Int64 = 0
     if (entry.expiresAt !== undefined) {
-      ttl = entry.expiresAt - now
+      ttl = addInt64(entry.expiresAt, -now)
       if (ttl < 0) continue
       if (ttl < 1) ttl = 1
     }

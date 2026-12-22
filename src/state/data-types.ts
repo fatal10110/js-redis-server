@@ -1,3 +1,5 @@
+import type { Int64 } from '../core/int64'
+
 export type RedisDataTypeName =
   'string' | 'hash' | 'list' | 'set' | 'zset' | 'stream'
 
@@ -74,7 +76,7 @@ export type RedisStreamPendingEntry = {
   id: StreamId
   consumerId: string
   deliveredAt: number
-  deliveryCount: number
+  deliveryCount: Int64
 }
 
 export type RedisStreamConsumerGroup = {

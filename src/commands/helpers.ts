@@ -1,10 +1,18 @@
 import { RedisValue } from '../core/redis-value'
 import { RedisResult } from '../core/redis-result'
-import { isIntegerToken } from '../core/command-schema'
 import {
   formatRedisDouble,
   type DoubleFormatProfile,
 } from '../core/double-format'
+import {
+  INT64_MAX,
+  INT64_MIN,
+  addInt64,
+  clampInt64,
+  exactInt64,
+  parseInt64,
+  type Int64,
+} from '../core/int64'
 import { WrongTypeRedisError, errors } from '../core/redis-error'
 import type { CompatibilityProfile } from '../core/compatibility'
 import type { RedisDataTypeName, RedisDatabase } from '../state'
@@ -120,8 +128,15 @@ export function typeName(type: RedisDataTypeName | null): string {
 
 // Key-level TTL (TTL): Redis rounds remaining time to the nearest second
 // ((ms+500)/1000), not ceil/floor — matches EXPIRETIME and real TTL behavior.
-export function keyTtlSeconds(expiresAt: number, now = Date.now()): number {
-  return Math.max(0, Math.round((expiresAt - now) / 1000))
+export function keyTtlSeconds(expiresAt: Int64, now = Date.now()): Int64 {
+  return roundToSeconds(ttlMilliseconds(expiresAt, now))
+}
+
+/** Milliseconds to the nearest second, as Redis rounds: `(ms + 500) / 1000`. */
+export function roundToSeconds(ms: Int64): Int64 {
+  return typeof ms === 'number'
+    ? Math.round(ms / 1000)
+    : exactInt64((ms + 500n) / 1000n)
 }
 
 // Hash-field TTL (HTTL): Redis rounds remaining time *up* to the next second
@@ -133,42 +148,97 @@ export function hashFieldTtlSeconds(
   return Math.max(0, Math.ceil((expiresAt - now) / 1000))
 }
 
-export function ttlMilliseconds(expiresAt: number, now = Date.now()): number {
-  return Math.max(0, expiresAt - now)
+export function ttlMilliseconds(expiresAt: Int64, now = Date.now()): Int64 {
+  const remaining = addInt64(expiresAt, -now)
+  return remaining > 0 ? remaining : 0
 }
 
-export function parseIntegerToken(token: Buffer): number {
-  const raw = token.toString()
-  if (!isIntegerToken(raw)) {
-    throw errors.expectedInteger()
-  }
+export { INT64_MAX, INT64_MIN } from '../core/int64'
 
-  const value = Number(raw)
-  if (!Number.isSafeInteger(value)) {
-    throw errors.expectedInteger()
+/**
+ * Parse a token as a signed 64-bit integer, exactly
+ * (`getLongLongFromObjectOrReply`). A command with its own wording for a bad
+ * token passes the error; the default is `value is not an integer or out of
+ * range`.
+ */
+export function parseInt64Token(
+  token: Buffer,
+  createError: () => Error = errors.expectedInteger,
+): bigint {
+  const value = parseInt64(token.toString())
+  if (value === undefined) {
+    throw createError()
   }
 
   return value
 }
 
-export const INT64_MAX = 9223372036854775807n
-export const INT64_MIN = -9223372036854775808n
-
-// Parse a stored token as a signed 64-bit integer, matching Redis' int64
-// semantics for INCR/DECR. Unlike parseIntegerToken this keeps full precision
-// above 2^53 and rejects values outside the int64 range.
-export function parseInt64Token(token: Buffer): bigint {
-  const raw = token.toString()
-  if (!isIntegerToken(raw)) {
-    throw errors.expectedInteger()
-  }
-
-  const value = BigInt(raw)
-  if (value < INT64_MIN || value > INT64_MAX) {
-    throw errors.expectedInteger()
+/**
+ * {@link parseInt64Token} within `min..max`, one error for everything else
+ * (`getRangeLongFromObjectOrReply` with a message).
+ */
+export function parseInt64InRange(
+  token: Buffer,
+  min: bigint,
+  max: bigint,
+  createError: () => Error,
+): bigint {
+  const value = parseInt64Token(token, createError)
+  if (value < min || value > max) {
+    throw createError()
   }
 
   return value
+}
+
+/**
+ * {@link parseInt64Token} for an index or a count: clamped to the safe integer
+ * range, which no collection is large enough to tell apart.
+ */
+export function parseClampedInt64Token(token: Buffer): number {
+  return clampInt64(parseInt64Token(token))
+}
+
+/**
+ * The count of SRANDMEMBER, ZRANDMEMBER and HRANDFIELD
+ * (`getRangeLongFromObjectOrReply(-LONG_MAX, LONG_MAX)`). Kept exact for
+ * {@link clampRandomCount}, which the caller runs once its options are parsed.
+ */
+export function parseRandomCount(token: Buffer): bigint {
+  const count = parseInt64Token(token)
+  if (count === INT64_MIN) {
+    throw errors.longMinOutOfRange()
+  }
+
+  return count
+}
+
+/**
+ * A parsed random count as a number. `withPairs` is WITHSCORES / WITHVALUES:
+ * real Redis replies two elements per pick, so twice the count must fit a long.
+ */
+export function clampRandomCount(count: bigint, withPairs: boolean): number {
+  const limit = INT64_MAX / 2n
+  if (withPairs && (count < -limit || count > limit)) {
+    throw errors.valueOutOfRange()
+  }
+
+  return clampInt64(count)
+}
+
+const MAX_ARRAY_LENGTH = 2 ** 32 - 1
+
+/**
+ * How many members a negative random count asks for, repetitions included.
+ * Real Redis streams them all; a count no JS array can hold is refused here
+ * instead of exhausting the test process.
+ */
+export function repeatedPicks(count: number): number {
+  if (-count > MAX_ARRAY_LENGTH) {
+    throw errors.valueOutOfRange()
+  }
+
+  return -count
 }
 
 export type ExpireUnit = 'EX' | 'PX' | 'EXAT' | 'PXAT'
@@ -178,8 +248,7 @@ export type ExpireUnit = 'EX' | 'PX' | 'EXAT' | 'PXAT'
  * absolute deadline in ms, checked as `getExpireMillisecondsOrReply`
  * (t_string.c) does (#592): any int64, but `invalid expire time` when it is
  * not positive, when seconds overflow on the way to ms, or when the deadline
- * passes LLONG_MAX. A deadline past the safe-integer range is kept as the
- * nearest double.
+ * passes LLONG_MAX.
  */
 export function stringExpireDeadlineMs(
   token: Buffer,
@@ -187,7 +256,7 @@ export function stringExpireDeadlineMs(
   commandName: string,
   profile: CompatibilityProfile,
   now = Date.now(),
-): number {
+): Int64 {
   const value = parseInt64Token(token)
   const seconds = unit === 'EX' || unit === 'EXAT'
   if (value <= 0n || (seconds && value > INT64_MAX / 1000n)) {
@@ -199,7 +268,7 @@ export function stringExpireDeadlineMs(
   if (ms > INT64_MAX) {
     throw errors.invalidExpireTime(commandName, profile)
   }
-  return Number(ms)
+  return exactInt64(ms)
 }
 
 /**
@@ -214,7 +283,7 @@ export function keyExpireDeadlineMs(
   basetime: number,
   commandName: string,
   profile: CompatibilityProfile,
-): number {
+): Int64 {
   let when = parseInt64Token(token)
   if (seconds) {
     if (when > INT64_MAX / 1000n || when < INT64_MIN / 1000n) {
@@ -227,7 +296,7 @@ export function keyExpireDeadlineMs(
   if (when > INT64_MAX - base) {
     throw errors.invalidExpireTime(commandName, profile)
   }
-  return Number(when + base)
+  return exactInt64(when + base)
 }
 
 export {

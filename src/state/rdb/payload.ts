@@ -17,6 +17,7 @@ import {
   formatRedisDouble,
   type DoubleFormatProfile,
 } from '../../core/double-format'
+import { exactInt64 } from '../../core/int64'
 import type {
   RedisDataValue,
   RedisHashData,
@@ -1012,7 +1013,7 @@ function loadStream(
     for (let p = 0; p < pelCount; p++) {
       const id = readStreamId(Buffer.from(r.bytes(16)))
       const deliveredAt = Number(r.millis())
-      const deliveryCount = r.len()
+      const deliveryCount = exactInt64(BigInt.asIntN(64, r.bigLen()))
       pending.set(streamIdKey(id), {
         id,
         consumerId: '',

@@ -4,21 +4,22 @@
 // outside goes through `updateHash`/`updateList`/..., which hand the mutator a
 // `Tracked*` wrapper and do the marking for it.
 
+import type { Int64 } from '../core/int64'
 import type { RedisDataValue } from './data-types'
 
 export type ExpirationState =
   | { kind: 'missing' }
   | { kind: 'persistent' }
-  | { kind: 'expires'; expiresAt: number }
+  | { kind: 'expires'; expiresAt: Int64 }
 
 export type KeyspaceEntry = {
   key: Buffer
   value: RedisDataValue
-  expiresAt?: number
+  expiresAt?: Int64
 }
 
 export type SetOptions = {
-  expiresAt?: number
+  expiresAt?: Int64
   keepTtl?: boolean
   /**
    * Follow the write with an `expire` mutation for `expiresAt`, as the SET

@@ -5,8 +5,14 @@ import { WrongNumberOfArgumentsError, errors } from '../../core/redis-error'
 import { RedisResult } from '../../core/redis-result'
 import { RedisValue } from '../../core/redis-value'
 import type { RedisSortedSetMember } from '../../state/data-types'
-import { array, bulk, scorePairs } from '../helpers'
-import { parseLexLimitInt } from './lex'
+import {
+  array,
+  bulk,
+  clampRandomCount,
+  parseRandomCount,
+  repeatedPicks,
+  scorePairs,
+} from '../helpers'
 
 type ZrandmemberArgs = {
   key: Buffer
@@ -21,11 +27,11 @@ function createZrandmemberSchema() {
     if (!key) throw new WrongNumberOfArgumentsError(ctx.commandName)
 
     let cursor = index + 1
-    let count: number | undefined
+    let count: bigint | undefined
     let withScores = false
 
     if (cursor < input.length) {
-      count = parseLexLimitInt(input[cursor]!)
+      count = parseRandomCount(input[cursor]!)
       cursor++
       if (cursor < input.length) {
         if (asciiUpperCase(input[cursor]!.toString()) !== 'WITHSCORES') {
@@ -37,7 +43,15 @@ function createZrandmemberSchema() {
     }
 
     if (cursor < input.length) throw errors.syntax()
-    return { value: { key, count, withScores }, nextIndex: input.length }
+    return {
+      value: {
+        key,
+        count:
+          count === undefined ? undefined : clampRandomCount(count, withScores),
+        withScores,
+      },
+      nextIndex: input.length,
+    }
   })
 }
 
@@ -61,7 +75,7 @@ export const zrandmemberCommand = defineCommand({
     const chosen: RedisSortedSetMember[] = []
 
     if (args.count < 0) {
-      const n = -args.count
+      const n = repeatedPicks(args.count)
       for (let i = 0; i < n; i++) {
         chosen.push(all[Math.floor(Math.random() * all.length)])
       }

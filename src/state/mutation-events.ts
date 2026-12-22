@@ -1,3 +1,4 @@
+import type { Int64 } from '../core/int64'
 import { cloneRedisDataValue, type RedisDataValue } from './data-types'
 
 /**
@@ -35,7 +36,7 @@ export type RedisMutationEvent = (
       // synchronously to snapshot the value as of this write.
       value: RedisDataValue
       valueType: RedisDataValue['type']
-      expiresAt?: number
+      expiresAt?: Int64
     }
   | {
       type: 'delete'
@@ -46,7 +47,7 @@ export type RedisMutationEvent = (
       type: 'expire'
       database: number
       key: Buffer
-      expiresAt: number
+      expiresAt: Int64
     }
   | {
       type: 'persist'
@@ -89,7 +90,7 @@ export type RedisMutationEvent = (
       key: Buffer
       value: RedisDataValue
       valueType: RedisDataValue['type']
-      expiresAt?: number
+      expiresAt?: Int64
     }
   | {
       // Notification-only, like `notify`: a key was added to the database

@@ -1,10 +1,7 @@
 import { asciiLowerCase, equalsAscii } from '../core/ascii-case'
 import { defineCommand } from '../core/command-definition'
-import {
-  isIntegerToken,
-  parseClampedLongToken,
-  t,
-} from '../core/command-schema'
+import { parseClampedLongToken, t } from '../core/command-schema'
+import { INT64_MAX, isIntegerToken, parseInt64 } from '../core/int64'
 import type {
   RedisClientSession,
   RedisExecutionContext,
@@ -530,8 +527,6 @@ function clientIdleSeconds(session: RedisClientSession): number {
   )
 }
 
-const LLONG_MAX = 2n ** 63n - 1n
-
 /**
  * CLIENT PAUSE timeout [WRITE|ALL] (`clientPauseCommand` / the `pause`
  * branch of `clientCommand`): the mode is checked before the timeout
@@ -558,10 +553,10 @@ function clientPause(
     }
   }
 
-  const timeout = tryParseInt64(args[0])
-  if (timeout === undefined) {
-    throw new RedisCommandError('timeout is not an integer or out of range')
-  }
+  const timeout = parseInt64Token(
+    args[0],
+    () => new RedisCommandError('timeout is not an integer or out of range'),
+  )
   if (timeout < 0n) {
     throw errors.timeoutNegative()
   }
@@ -570,7 +565,7 @@ function clientPause(
   let endMs = 0
   if (timeout > 0n) {
     const now = BigInt(Date.now())
-    if (timeout <= LLONG_MAX - now) {
+    if (timeout <= INT64_MAX - now) {
       endMs = Number(timeout + now)
     } else if (profile.has('timeout.ms-overflow-check')) {
       throw errors.timeoutOutOfRange()
@@ -588,11 +583,7 @@ const CLIENT_ID_NOT_POSITIVE = 'client-id should be greater than 0'
 
 /** A signed 64-bit integer token (`string2ll`), or `undefined`. */
 function tryParseInt64(token: Buffer): bigint | undefined {
-  try {
-    return parseInt64Token(token)
-  } catch {
-    return undefined
-  }
+  return parseInt64(token.toString())
 }
 
 /**
@@ -1290,28 +1281,19 @@ export const clientCommand = defineCommand({
 })
 
 /**
- * Parse HELLO's protocol-version token. Unlike a generic `t.integer()` field,
+ * Parse HELLO's protocol-version token. Unlike a generic integer argument,
  * an out-of-range-but-valid integer (e.g. `4`, `0`, `-1`) must produce the
  * protocol-specific `NOPROTO` error rather than the generic `ERR ... out of
  * range`, and a genuinely non-integer token gets HELLO's own wording for the
  * `ERR` case — both only discoverable by checking real Redis's wire replies.
  */
 function parseHelloVersion(token: Buffer): 2 | 3 {
-  const raw = token.toString()
-  if (!isIntegerToken(raw)) {
-    throw errors.helloProtocolNotInteger()
-  }
-
-  const parsed = Number(raw)
-  if (!Number.isSafeInteger(parsed)) {
-    throw errors.helloProtocolNotInteger()
-  }
-
-  if (parsed !== 2 && parsed !== 3) {
+  const version = parseInt64Token(token, errors.helloProtocolNotInteger)
+  if (version !== 2n && version !== 3n) {
     throw errors.noProto()
   }
 
-  return parsed
+  return version === 2n ? 2 : 3
 }
 
 export const helloCommand = defineCommand({

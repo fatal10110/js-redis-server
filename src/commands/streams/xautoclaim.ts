@@ -1,6 +1,7 @@
 import { asciiUpperCase } from '../../core/ascii-case'
 import { defineCommand } from '../../core/command-definition'
 import { t, type ParseContext } from '../../core/command-schema'
+import { INT64_MAX } from '../../core/int64'
 import {
   RedisCommandError,
   WrongNumberOfArgumentsError,
@@ -9,7 +10,7 @@ import {
 import { RedisValue } from '../../core/redis-value'
 import type { CompatibilityProfile } from '../../core/compatibility'
 import type { StreamId } from '../../state/data-types'
-import { array } from '../helpers'
+import { array, parseInt64InRange } from '../helpers'
 import { createConsumerIfMissing, requireStreamGroup } from './groups'
 import { incrementStreamId, parseLongLong, parseRangeId } from './ids'
 import { entryToReply, streamIdValue } from './replies'
@@ -91,21 +92,19 @@ function createXautoclaimSchema() {
 // Real Redis: COUNT is a long in [1, LONG_MAX / 16] from 7.0 (it allocates
 // the deleted-ids array up front), in [1, LONG_MAX] on 6.2, and anything else
 // — including a non-integer — is `ERR COUNT must be > 0`.
-const LONG_MAX = (1n << 63n) - 1n
-
 function parseXautoclaimCount(
   token: Buffer,
   profile: CompatibilityProfile,
 ): bigint {
-  const message = 'COUNT must be > 0'
   const max = profile.has('stream.xautoclaim-deleted-ids')
-    ? LONG_MAX / 16n
-    : LONG_MAX
-  const count = parseLongLong(token, message)
-  if (count < 1n || count > max) {
-    throw new RedisCommandError(message)
-  }
-  return count
+    ? INT64_MAX / 16n
+    : INT64_MAX
+  return parseInt64InRange(
+    token,
+    1n,
+    max,
+    () => new RedisCommandError('COUNT must be > 0'),
+  )
 }
 
 // Real Redis examines at most `count * 10` pending entries, computed as a C
