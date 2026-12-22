@@ -11,7 +11,8 @@ import {
 
 // The events BITOP, BITFIELD, PFMERGE and ZADD INCR publish, and the keymiss
 // events of a multi-key command that fails on one of its keys: only the
-// lookups made before the failing one (#705). Captured from real redis-server
+// lookups made before the failing one (#705), or before the stream ID it refuses
+// (#782). Captured from real redis-server
 // 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and Valkey 8.0.0 / 9.0.0.
 
 const testRunner = new TestRunner()
@@ -20,6 +21,10 @@ const legacy = profile === 'redis-6.2'
 
 const WRONGTYPE =
   '-WRONGTYPE Operation against a key holding the wrong kind of value\r\n'
+const INVALID_ID =
+  '-ERR Invalid stream ID specified as stream command argument\r\n'
+const NO_GROUP =
+  "-NOGROUP No such key '{m1}' or consumer group 'g' in XREADGROUP with GROUP option\r\n"
 const INVALID_HLL =
   '-WRONGTYPE Key is not a valid HyperLogLog string value.\r\n'
 
@@ -241,6 +246,57 @@ describe(`keyspace event names and keymiss on errors (${testRunner.getBackendNam
       reply:
         "-NOGROUP No such key '{t}' or consumer group 'g' in XREADGROUP with GROUP option\r\n",
     },
+    // XREAD looks the streams up a second time only when it takes every ID.
+    { command: 'XREAD STREAMS m1 m2 bad 0', misses: ['m1'], reply: INVALID_ID },
+    { command: 'XREAD STREAMS s m1 bad 0', misses: [], reply: INVALID_ID },
+    {
+      command: 'XREAD STREAMS m1 m2 0 bad',
+      misses: ['m1', 'm2'],
+      reply: INVALID_ID,
+    },
+    {
+      command: 'XREAD STREAMS m1 s m2 0 bad 0',
+      misses: ['m1'],
+      reply: INVALID_ID,
+    },
+    {
+      command: 'XREAD BLOCK 10 STREAMS m1 m2 $ bad',
+      misses: ['m1', 'm2'],
+      reply: INVALID_ID,
+    },
+    {
+      command: 'XREAD STREAMS m1 m2 0 >',
+      misses: ['m1', 'm2'],
+      reply:
+        '-ERR The > ID can be specified only when calling XREADGROUP using the GROUP <group> <consumer> option.\r\n',
+    },
+    { command: 'XREAD STREAMS m1 str 0 bad', misses: ['m1'] },
+    {
+      command: 'XREAD STREAMS m1 m2 0 0',
+      misses: ['m1', 'm2', 'm1', 'm2'],
+      reply: '*-1\r\n',
+    },
+    {
+      command: 'XREADGROUP GROUP g c STREAMS s m1 bad >',
+      misses: [],
+      reply: INVALID_ID,
+    },
+    {
+      command: 'XREADGROUP GROUP g c STREAMS s m1 $ >',
+      misses: [],
+      reply:
+        '-ERR The $ ID is meaningless in the context of XREADGROUP: you want to read the history of this consumer by specifying a proper ID, or use the > ID to get new messages. The $ ID would just return an empty result set.\r\n',
+    },
+    {
+      command: 'XREADGROUP GROUP g c STREAMS s m1 > bad',
+      misses: ['m1'],
+      reply: NO_GROUP,
+    },
+    {
+      command: 'XREADGROUP GROUP g c STREAMS m1 s bad >',
+      misses: ['m1'],
+      reply: NO_GROUP,
+    },
   ]
   const keyNames = 'k set zset str hll s t d m1 m2 m3'.split(' ')
 
@@ -263,7 +319,7 @@ describe(`keyspace event names and keymiss on errors (${testRunner.getBackendNam
             .map(arg => (keyNames.includes(arg) ? key(arg) : arg))
           assert.strictEqual(
             await send(...args),
-            reply.replace('{t}', key('t')),
+            reply.replace(/\{(\w+)\}/, (_, name) => key(name)),
           )
         })
         assert.deepStrictEqual(
@@ -288,6 +344,26 @@ describe(`keyspace event names and keymiss on errors (${testRunner.getBackendNam
         "redis.pcall('SUNION', KEYS[1], KEYS[2], KEYS[3]) return 1",
         '3',
         ...args.slice(1),
+      )
+    })
+    assert.deepStrictEqual(events, ['m1:keymiss', 'm1:keymiss'])
+  })
+
+  test('a refused stream ID announces the same misses from EXEC and a script', async () => {
+    const events = await capture('Km', async key => {
+      const args = ['STREAMS', key('m1'), key('m2'), 'bad', '0']
+      await send('MULTI')
+      assert.strictEqual(await send('XREAD', ...args), '+QUEUED\r\n')
+      assert.strictEqual(await send('EXEC'), `*1\r\n${INVALID_ID}`)
+      assert.strictEqual(
+        await send(
+          'EVAL',
+          "return redis.pcall('XREAD', 'STREAMS', KEYS[1], KEYS[2], 'bad', '0')",
+          '2',
+          key('m1'),
+          key('m2'),
+        ),
+        INVALID_ID,
       )
     })
     assert.deepStrictEqual(events, ['m1:keymiss', 'm1:keymiss'])

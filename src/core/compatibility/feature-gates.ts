@@ -967,4 +967,9 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey-server 8.0.0,
   // 9.0.0 (#760).
   'client.pending-close-ignores-pushes': { valkey: '8.0.0' },
+  // XADD takes `<ms>-*`: `streamGenericParseIDOrReply` got `seq_given` in 7.0
+  // (redis@7.0.15 t_stream.c:1864-1929; absent in 6.2.14, where the `*` is an
+  // invalid sequence number). Probed on redis-server 6.2.14, 7.0.15, 7.2.4,
+  // 7.4.4, 8.0.0 and valkey-server 8.0.0, 9.0.0 (#735).
+  'xadd.auto-seq-id': { redis: '7.0.0', valkey: '7.2.0' },
 }
