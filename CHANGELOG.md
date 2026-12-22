@@ -217,6 +217,11 @@ so the PR body is not a durable home for a breaking-change note.
   to the first NUL ([#717]).
 - A failed `listen()` only rejects; the `logger` no longer gets the same error as
   well ([#717]).
+- In a cluster, PUBLISH from any node, master or replica, reaches the channel
+  and pattern subscribers of every node, also from MULTI and from a script
+  ([#695]); it reached the publishing node only. The reply still counts the
+  receivers of that node, and keyspace notifications, SPUBLISH and the PUBSUB
+  counters stay on their node, as on every supported Redis and Valkey version.
 
 ### Added
 
@@ -2784,6 +2789,7 @@ requests they contain.
 [#692]: https://github.com/fatal10110/js-redis-server/issues/692
 [#699]: https://github.com/fatal10110/js-redis-server/issues/699
 [#717]: https://github.com/fatal10110/js-redis-server/issues/717
+[#695]: https://github.com/fatal10110/js-redis-server/issues/695
 [unreleased]: https://github.com/fatal10110/js-redis-server/compare/v0.5.0...HEAD
 [0.5.0]: https://github.com/fatal10110/js-redis-server/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/fatal10110/js-redis-server/compare/v0.3.0...v0.4.0

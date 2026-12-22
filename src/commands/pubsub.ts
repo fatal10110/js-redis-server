@@ -114,7 +114,7 @@ export const publishCommand = defineCommand({
   // on Redis 7.2+ / valkey 8.0+ (ClientSession.execute holds it), and inside
   // EXEC as the transaction decides (ClientSession.executeTransaction).
   execute: (args, ctx) =>
-    integer(ctx.server.pubsubBroker.publish(args.channel, args.message)),
+    integer(ctx.server.publish(args.channel, args.message)),
 })
 
 export const spublishCommand = defineCommand({

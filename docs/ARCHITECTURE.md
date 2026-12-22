@@ -383,7 +383,9 @@ is server-wide rather than per-DB: the cluster topology, the Lua
 clear keyspace data but **not** cached scripts — only `SCRIPT FLUSH` does),
 a registry of connected client sessions for `CLIENT LIST` / `CLIENT KILL`, and the
 [`RedisPubSubBroker`](../src/state/pubsub-broker.ts) used by client Pub/Sub
-commands for channel and pattern fan-out within that server state, plus the
+commands for channel and pattern fan-out within that server state
+(`RedisServerState.publish()` also hands a `PUBLISH` to the other nodes of a
+cluster, each of which delivers it under a turn of its own queue), plus the
 [`RedisMonitorFeed`](../src/state/monitor-feed.ts) used by `MONITOR` to fan out
 cloned command events without any command writing directly to a transport.
 
