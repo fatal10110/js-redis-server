@@ -66,11 +66,11 @@ describe(suite, needsCluster, () => {
           activeProfile === 'redis-6.2'
             ? ''
             : version === 3
-              ? '%0\r\n'
-              : '*0\r\n'
+              ? '%0\\r\\n'
+              : '\\*0\\r\\n'
         const length = activeProfile === 'redis-6.2' ? 3 : 4
         const bulk = '\\$\\d+\\r\\n[^\\r]*\\r\\n'
-        const node = `\\*${length}\\r\\n${bulk}:\\d+\\r\\n${bulk}${metadata.replace('*', '\\*')}`
+        const node = `\\*${length}\\r\\n${bulk}:\\d+\\r\\n${bulk}${metadata}`
         assert.match(
           frame,
           new RegExp(
