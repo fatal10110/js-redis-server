@@ -319,7 +319,7 @@ createRedisServer(options: CreateRedisServerClusterOptions): Promise<RedisCluste
 | `port`          | `number`                | `0`           | Bind port (`0` = OS-assigned).               |
 | `databaseCount` | `number`                | `16`          | Logical database count (matches real Redis). |
 | `compatibility` | `CompatibilitySpec`     | `'redis-8.0'` | Redis / Valkey compatibility profile.        |
-| `logger`        | `Pick<Logger, 'error'>` | `undefined`   | Optional logger.                             |
+| `logger`        | `Pick<Logger, 'error'>` | `undefined`   | Internal errors; else `console.error`.       |
 
 **Cluster options (`CreateRedisServerClusterOptions`)**:
 
@@ -330,7 +330,7 @@ createRedisServer(options: CreateRedisServerClusterOptions): Promise<RedisCluste
 | `basePort`         | `number`                                 | `0`           | Cluster base port (`0` = each node OS-assigned). |
 | `databasesPerNode` | `number`                                 | `1`           | Databases per cluster node.                      |
 | `compatibility`    | `CompatibilitySpec`                      | `'redis-8.0'` | Redis / Valkey compatibility profile.            |
-| `logger`           | `Pick<Logger, 'error'>`                  | `undefined`   | Optional logger.                                 |
+| `logger`           | `Pick<Logger, 'error'>`                  | `undefined`   | Internal errors; else `console.error`.           |
 
 #### Bind host
 
@@ -372,7 +372,7 @@ createRedisCluster(options: RedisClusterOptions): RedisCluster
 | `host`              | `string`                | `'127.0.0.1'` | Address to bind and announce ([details](#bind-host)).  |
 | `databasesPerNode`  | `number`                | `1`           | Number of databases per cluster node.                  |
 | `compatibility`     | `CompatibilitySpec`     | `'redis-8.0'` | Redis / Valkey compatibility profile.                  |
-| `logger`            | `Pick<Logger, 'error'>` | `undefined`   | Optional logger.                                       |
+| `logger`            | `Pick<Logger, 'error'>` | `undefined`   | Internal errors; else `console.error`.                 |
 
 ---
 
@@ -395,7 +395,7 @@ new Resp2Server(options: Resp2ServerOptions)
 | :--------- | :---------------------- | :------- | :------------------------------------------------------------- |
 | `server`   | `RedisServerState`      | Yes      | The database server state containing database instances.       |
 | `executor` | `CommandExecutor`       | Yes      | The command executor handling pipeline and execution policies. |
-| `logger`   | `Pick<Logger, 'error'>` | No       | Optional logger for error logging.                             |
+| `logger`   | `Pick<Logger, 'error'>` | No       | Internal errors; else `console.error`.                         |
 | `nodeRole` | `RedisClusterNodeRole`  | No       | Cluster role; a replica redirects keyed commands to master.    |
 | `host`     | `string`                | No       | Address `listen()` binds. Defaults to `127.0.0.1`.             |
 

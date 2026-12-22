@@ -1,3 +1,4 @@
+import { textOrBytes } from './byte-text'
 import type { CompatibilityProfile } from './compatibility'
 
 export class RedisCommandError extends Error {
@@ -173,12 +174,7 @@ export class UnknownRedisCommandError extends RedisCommandError {
       Buffer.from(`${quote}, with args beginning with: `),
       ...parts,
     ])
-    // Pass a string when it round-trips: a Buffer message also sets
-    // `messageBytes`, which rides into the RedisValue, and callers that compare
-    // error values structurally would then see a different shape for the same
-    // wire text.
-    const text = bytes.toString()
-    super(Buffer.from(text).equals(bytes) ? text : bytes)
+    super(textOrBytes(bytes))
   }
 }
 
@@ -196,6 +192,13 @@ function cString(value: Buffer, precision: number): Buffer {
   const nul = value.indexOf(0)
   const end = nul === -1 ? value.length : nul
   return value.subarray(0, Math.min(end, precision))
+}
+
+/** A client argument as `addReplyErrorFormat`'s `%s` puts it in the reply. */
+function echoed(value: Buffer): Buffer {
+  return Buffer.from(cString(value, value.length)).map(byte =>
+    byte === 0x0d || byte === 0x0a ? 0x20 : byte,
+  ) as Buffer
 }
 
 /**
@@ -371,9 +374,7 @@ export const errors = Object.freeze({
       ? new RedisCommandError(
           Buffer.concat([
             Buffer.from('member '),
-            Buffer.from(cString(member, member.length)).map(byte =>
-              byte === 0x0d || byte === 0x0a ? 0x20 : byte,
-            ),
+            echoed(member),
             Buffer.from(' does not exist'),
           ]),
         )
@@ -695,16 +696,34 @@ export const errors = Object.freeze({
     new RedisCommandError('Consumer Group name already exists', 'BUSYGROUP'),
   noSuchStreamGroup: (key: Buffer, group: Buffer, commandName?: string) =>
     new RedisCommandError(
-      `No such key '${key.toString()}' or consumer group '${group.toString()}'${
-        commandName === 'XREADGROUP' ? ' in XREADGROUP with GROUP option' : ''
-      }`,
+      textOrBytes(
+        Buffer.concat([
+          Buffer.from("No such key '"),
+          echoed(key),
+          Buffer.from("' or consumer group '"),
+          echoed(group),
+          Buffer.from(
+            commandName === 'XREADGROUP'
+              ? "' in XREADGROUP with GROUP option"
+              : "'",
+          ),
+        ]),
+      ),
       'NOGROUP',
     ),
   // XGROUP's own wording (SETID / CREATECONSUMER / DELCONSUMER), raised once
   // the key is known to exist.
   xgroupNoSuchGroup: (key: Buffer, group: Buffer) =>
     new RedisCommandError(
-      `No such consumer group '${group.toString()}' for key name '${key.toString()}'`,
+      textOrBytes(
+        Buffer.concat([
+          Buffer.from("No such consumer group '"),
+          echoed(group),
+          Buffer.from("' for key name '"),
+          echoed(key),
+          Buffer.from("'"),
+        ]),
+      ),
       'NOGROUP',
     ),
   streamIdExhausted: () =>

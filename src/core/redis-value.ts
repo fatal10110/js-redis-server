@@ -1,5 +1,13 @@
+import { textOrBytes } from './byte-text'
+
+// `valueBytes`, `formatBytes` and `messageBytes` are set only when the text
+// must reach the wire byte for byte and its readable form would not: a status,
+// big number or verbatim format a script built from raw bytes, an error that
+// echoes a token the client sent (see `unknownSubcommandError` in
+// src/core/subcommand-errors.ts). Encode through the helpers at the end of
+// this file.
 export type RedisValue =
-  | { kind: 'simple-string'; value: string }
+  | { kind: 'simple-string'; value: string; valueBytes?: Buffer }
   | { kind: 'bulk-string'; value: Buffer | null }
   | { kind: 'integer'; value: number | bigint }
   /**
@@ -9,8 +17,13 @@ export type RedisValue =
    */
   | { kind: 'double'; value: number; text?: string }
   | { kind: 'boolean'; value: boolean }
-  | { kind: 'big-number'; value: bigint }
-  | { kind: 'verbatim'; format: string; value: Buffer }
+  /**
+   * Redis does not check that a script's `{big_number=...}` is a number.
+   * `valueBytes` is then the text it sends, and `value` what node-redis reads
+   * from it.
+   */
+  | { kind: 'big-number'; value: bigint; valueBytes?: Buffer }
+  | { kind: 'verbatim'; format: string; formatBytes?: Buffer; value: Buffer }
   | { kind: 'array'; items: RedisValue[] }
   | { kind: 'set'; items: RedisValue[] }
   | { kind: 'map'; entries: [RedisValue, RedisValue][] }
@@ -19,10 +32,7 @@ export type RedisValue =
   | { kind: 'push'; name: string; items: RedisValue[] }
   | { kind: 'null' }
   | { kind: 'null-array' }
-  // `messageBytes` is set only when the body must reach the wire byte for
-  // byte — an error that echoes a token the client sent (see
-  // `unknownSubcommandError` in src/core/subcommand-errors.ts), whose bytes need not
-  // be valid UTF-8. `message` is always the readable form of the same body.
+  // `message` is always the readable form of the same body as `messageBytes`.
   | {
       kind: 'error'
       message: string
@@ -31,10 +41,12 @@ export type RedisValue =
     }
 
 export const RedisValue = {
-  simpleString: (value: string): RedisValue => ({
-    kind: 'simple-string',
-    value,
-  }),
+  simpleString: (value: string | Buffer): RedisValue => {
+    const text = typeof value === 'string' ? value : textOrBytes(value)
+    return typeof text === 'string'
+      ? { kind: 'simple-string', value: text }
+      : { kind: 'simple-string', value: text.toString(), valueBytes: text }
+  },
   bulkString: (value: Buffer | null): RedisValue => ({
     kind: 'bulk-string',
     value,
@@ -45,12 +57,21 @@ export const RedisValue = {
       ? { kind: 'double', value }
       : { kind: 'double', value, text },
   boolean: (value: boolean): RedisValue => ({ kind: 'boolean', value }),
-  bigNumber: (value: bigint): RedisValue => ({ kind: 'big-number', value }),
-  verbatim: (format: string, value: Buffer): RedisValue => ({
-    kind: 'verbatim',
-    format,
-    value,
-  }),
+  bigNumber: (value: bigint | Buffer): RedisValue => {
+    if (typeof value === 'bigint') {
+      return { kind: 'big-number', value }
+    }
+    const parsed = readBigNumber(value)
+    return value.equals(Buffer.from(parsed.toString()))
+      ? { kind: 'big-number', value: parsed }
+      : { kind: 'big-number', value: parsed, valueBytes: value }
+  },
+  verbatim: (format: string | Buffer, value: Buffer): RedisValue => {
+    const text = typeof format === 'string' ? format : textOrBytes(format)
+    return typeof text === 'string'
+      ? { kind: 'verbatim', format: text, value }
+      : { kind: 'verbatim', format: text.toString(), formatBytes: text, value }
+  },
   array: (items: RedisValue[]): RedisValue => ({ kind: 'array', items }),
   set: (items: RedisValue[]): RedisValue => ({ kind: 'set', items }),
   map: (entries: [RedisValue, RedisValue][]): RedisValue => ({
@@ -84,4 +105,32 @@ export const RedisValue = {
           messageBytes: message,
           code,
         },
+}
+
+type ValueOf<K extends RedisValue['kind']> = Extract<RedisValue, { kind: K }>
+
+export function simpleStringBytes(value: ValueOf<'simple-string'>): Buffer {
+  return value.valueBytes ?? Buffer.from(value.value)
+}
+
+export function bigNumberBytes(value: ValueOf<'big-number'>): Buffer {
+  return value.valueBytes ?? Buffer.from(value.value.toString())
+}
+
+export function verbatimFormatBytes(value: ValueOf<'verbatim'>): Buffer {
+  return value.formatBytes ?? Buffer.from(value.format)
+}
+
+/**
+ * The bigint node-redis' RESP3 decoder reads from a `(` reply: an optional
+ * sign, then every byte taken as a digit without a check, so a text that is
+ * not a number still gives one (`''` is `0n`).
+ */
+function readBigNumber(text: Buffer): bigint {
+  const signed = text[0] === 0x2b || text[0] === 0x2d
+  let value = 0n
+  for (const byte of signed ? text.subarray(1) : text) {
+    value = value * 10n + BigInt(byte - 0x30)
+  }
+  return text[0] === 0x2d ? -value : value
 }

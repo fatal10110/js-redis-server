@@ -617,6 +617,12 @@ sends what is buffered first.
 on accepted sockets. It tracks them, so `close()` destroys every connection and
 settles without waiting for clients to leave.
 
+A command that throws anything but a `RedisCommandError` has hit a bug in this
+server. [`handleInternalError`](../src/core/internal-error.ts) logs it (the
+session's `logger`, else `console.error`) and answers
+`-ERR internal server error: <message>`, the same standalone, in its EXEC slot
+and through `redis.call`; the connection stays open.
+
 On the reply side, [`encodeRedisValue`](../src/core/resp-encoder.ts#L17)
 serializes the protocol-agnostic [`RedisValue`](../src/core/redis-value.ts)
 union (`simple-string`, `bulk-string`, `integer`, `double`, `boolean`,
