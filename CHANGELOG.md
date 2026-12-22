@@ -322,6 +322,14 @@ so the PR body is not a durable home for a breaking-change note.
   `0.3000000000000001`, and `geoPos` / `geoSearchWith` coordinates have the last
   digits the real client gives. RESP2 replies and `createInMemoryRedis()` are
   unchanged.
+- `MONITOR` shows a blocking command (`BLPOP`, `BLMOVE`, `BZPOPMIN`, `XREAD
+  BLOCK`, ...) when it blocks, before the command that wakes it, as real servers
+  do ([#713]). It used to show it when it finished: after the `RPUSH` that served
+  it, after its timeout, or never if the client disconnected.
+- `MONITOR` shows the `AUTH` and `AUTH2` credentials of `MIGRATE` as `(redacted)`
+  ([#713]).
+- `MONITOR` shows an `EXEC` refused before it runs (`EXEC x`, or `EXEC` on a
+  subscribed RESP2 connection), as real servers do ([#713]).
 - A client that sends `POST` or `Host:` as a command (an HTTP request sent to
   the server's port) is dropped without a reply, along with the unsent replies
   of the same batch, as every Redis and Valkey version does ([#718]). It used to
@@ -2933,6 +2941,7 @@ requests they contain.
 [#714]: https://github.com/fatal10110/js-redis-server/issues/714
 [#636]: https://github.com/fatal10110/js-redis-server/issues/636
 [#640]: https://github.com/fatal10110/js-redis-server/issues/640
+[#713]: https://github.com/fatal10110/js-redis-server/issues/713
 [unreleased]: https://github.com/fatal10110/js-redis-server/compare/v0.5.0...HEAD
 [0.5.0]: https://github.com/fatal10110/js-redis-server/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/fatal10110/js-redis-server/compare/v0.3.0...v0.4.0
