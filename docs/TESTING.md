@@ -158,7 +158,10 @@ regardless of profile. See the current gate matrix in
 [Compatibility Profiles](API.md#compatibility-profiles).
 
 Supported presets: `redis-6.2`, `redis-7.0`, `redis-7.2`, `redis-7.4`,
-`redis-8.0`, `valkey-8.0`, and `valkey-9.0`.
+`redis-8.0`, `valkey-8.0`, and `valkey-9.0`. The Valkey presets target one
+release each, not a release line: see
+"Valkey preset targets" in
+[Compatibility Profiles](API.md#compatibility-profiles).
 
 Suites that pin version-dependent wording follow `REDIS_COMPAT` through
 `activeProfile` and the shared wording helpers in
@@ -181,6 +184,34 @@ Valkey profiles model the Redis 7.0-era gates as enabled:
 | ------------ | ----------------------------------------- | ------------------------- |
 | `valkey-8.0` | enabled                                   | cluster multi-DB disabled |
 | `valkey-9.0` | enabled                                   | cluster multi-DB enabled  |
+
+### Expiring keys without waiting
+
+The mock runs in your test process and reads the time from `Date`, so
+[`mock.timers`](https://nodejs.org/api/test.html#class-mocktimers) from
+`node:test` can move TTLs forward instead of sleeping:
+
+```typescript
+import { test } from 'node:test'
+import assert from 'node:assert'
+import { createInMemoryClient } from 'js-redis-server'
+
+test('the session expires', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const client = await createInMemoryClient()
+
+  await client.command('SET', 'session', 'alice', 'EX', 10)
+  t.mock.timers.tick(11_000)
+
+  assert.strictEqual(await client.command('GET', 'session'), null)
+  client.close()
+})
+```
+
+A key's deadline is checked against `Date` when a command reads it, and the
+same applies to keys a real client wrote through `createRedisMock()` or
+preloaded with `seed()`'s `ttlMs`. Fake `Date` only (`apis: ['Date']`): faking
+other timers is not covered here.
 
 ### Seeding
 
@@ -338,8 +369,16 @@ Redis. The script gaps that still need Lua engine work (6.2's error handler, `re
 6.2 / 7.0, `set_repl` / `replicate_commands`) are tracked in
 [#540](https://github.com/fatal10110/js-redis-server/issues/540).
 
-(`createIoredisMock` drives the real `ioredis@5`, which is RESP2-only, so it
-only ever sees the left column.) The *curated* methods on the node-redis facade
+`createIoredisMock` drives the real `ioredis` you installed, and creates it
+with that client's default protocol options. `ioredis@5` speaks RESP2, so it
+returns the left column. `ioredis@6` speaks RESP3, and its default
+`replyMapping: 'legacy'` hands the replies of its typed methods, in pipelines
+too, back in the RESP2 shapes. Through `call()` three of them differ:
+`ZRANGE … WITHSCORES` and `HRANDFIELD … WITHVALUES` stay nested pairs (the
+score still a string), and `XREAD` is a flat `['s', […]]` list of names and
+entries.
+
+The *curated* methods on the node-redis facade
 are protocol-independent where node-redis' own `transformReply` is: `hGetAll()`
 returns an object at RESP2 as well, because the real client builds that object
 from the flat array itself. The facade's raw paths follow the table:

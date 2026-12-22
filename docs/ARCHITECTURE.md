@@ -191,7 +191,7 @@ sequenceDiagram
     SA-->>Cl: encoded reply
 ```
 
-[`CommandExecutor.plan()`](../src/core/command-executor.ts#L34) resolves a
+[`CommandExecutor.plan()`](../src/core/command-executor.ts) resolves a
 `CommandDefinition` from the registry, parses raw `Buffer` args through the
 command's [schema](../src/core/command-schema.ts) (single source of truth for
 arity/syntax), and extracts routing keys via `definition.keys(args)` — the
@@ -204,10 +204,10 @@ throwing `UnknownSubcommandError` for a name the profile doesn't have.
 
 Two execution paths share this same plan:
 
-- [`executePlan`](../src/core/command-executor.ts#L65) — the normal async path
+- [`executePlan`](../src/core/command-executor.ts) — the normal async path
   used for client-issued commands and `MULTI`/`EXEC` playback. Supports async
   commands.
-- [`executePlanSync`](../src/core/command-executor.ts#L116) — a synchronous path
+- [`executePlanSync`](../src/core/command-executor.ts) — a synchronous path
   used exclusively by the Lua runtime for `redis.call`/`redis.pcall`. It runs
   the **same** policies and registry, and rejects any command or policy hook
   that tries to go async — so a script can never bypass cluster
@@ -215,7 +215,7 @@ Two execution paths share this same plan:
 
 ## Execution policies
 
-An [`ExecutionPolicy`](../src/core/execution-policies/index.ts#L7) guards every
+An [`ExecutionPolicy`](../src/core/execution-policies/index.ts) guards every
 command with two optional hooks:
 
 ```ts
@@ -227,11 +227,11 @@ onLookupError(definition, ctx) // can answer its own refusal instead of the look
 or subcommand, wrong arity), so there is no plan for `beforeExecute`;
 `definition` is `undefined` for an unknown command.
 
-[`createRedisCommandExecutor`](../src/commands/index.ts#L41) always prepends
+[`createRedisCommandExecutor`](../src/commands/index.ts) always prepends
 [`AuthPolicy`](../src/core/execution-policies/auth-policy.ts) first and appends
 [`TransactionPolicy`](../src/core/execution-policies/transaction-policy.ts)
-last; [`ClusterPolicy`](../src/core/execution-policies/cluster-policy.ts) is
-inserted between them only for cluster nodes (see [`createRedisCluster`](../src/cluster.ts#L80)).
+last; the [`createClusterPolicy`](../src/core/execution-policies/cluster-policy.ts) policy is
+inserted between them only for cluster nodes (see [`createRedisCluster`](../src/cluster-server.ts)).
 Order matters: `AuthPolicy` rejects unauthenticated clients with `NOAUTH`
 before any routing or queueing happens (only `AUTH`/`HELLO`/`RESET`/`QUIT` pass
 when `requirepass` is set and the session is unauthenticated; on Valkey 9.0 also
@@ -292,14 +292,14 @@ the policy chain when `EXEC` runs it; its cluster routing keys are the ones Redi
 the command's getkeys procedure (`CommandDefinition.rawKeys`), else the legacy
 first/last/step key range (`CommandExecutor.planForQueue`,
 [`key-specs.ts`](../src/core/key-specs.ts)). `EXEC` drains the queue and replays each plan
-through [`ClientSession.executeTransaction`](../src/core/client-session.ts#L156),
+through [`ClientSession.executeTransaction`](../src/core/client-session.ts),
 which reuses the normal `executePlan` path per command. When a queued `HELLO`
 changes the session RESP version, `executeTransaction` captures each element's
 wire bytes with the protocol version active after that element runs, then returns
 a pre-encoded outer array so earlier replies are not retroactively re-encoded.
 
 `WATCH` subscribes to per-key mutation events on the database
-([`ClientSession.watch`](../src/core/client-session.ts#L185)); any write,
+([`ClientSession.watch`](../src/core/client-session.ts)); any write,
 delete, or lazy-eviction on a watched key marks the session dirty. Before
 running the queue `EXEC` checks `isTransactionDirty()` first — a bad queued
 command aborts with `EXECABORT` regardless of WATCH state — then
@@ -329,12 +329,13 @@ flowchart TD
     style DN fill:#fbb,stroke:#900
 ```
 
-[`ClusterPolicy`](../src/core/execution-policies/cluster-policy.ts#L16) computes
+The cluster policy
+([`createClusterPolicy`](../src/core/execution-policies/cluster-policy.ts)) computes
 a slot for the plan's keys via
-[`RedisClusterTopology.calculateSlotForKeys`](../src/state/cluster-topology.ts#L81)
+[`RedisClusterTopology.calculateSlotForKeys`](../src/state/cluster-topology.ts)
 and either lets the command through, redirects with `MOVED`, or rejects with
 `CROSSSLOT`/`CLUSTERDOWN`. Slots come from
-[`keyHashSlot`](../src/state/cluster-topology.ts#L54), a port of Redis's own
+[`keyHashSlot`](../src/state/cluster-topology.ts), a port of Redis's own
 function: a key with an empty first hash tag (`{}{foo}`) hashes whole. The
 `cluster-key-slot` package that ioredis and node-redis route with does not do
 that, so those clients get a `MOVED` for such keys, as from a real cluster
@@ -391,8 +392,8 @@ flowchart LR
     MB -- "per-key listeners (never notify)" --> WL["ClientSession WATCH<br/>→ marks session dirty"]
 ```
 
-[`RedisServerState`](../src/state/server-state.ts#L13) owns one or more
-[`RedisDatabase`](../src/state/database.ts#L28) instances plus the state that
+[`RedisServerState`](../src/state/server-state.ts) owns one or more
+[`RedisDatabase`](../src/state/database.ts) instances plus the state that
 is server-wide rather than per-DB: the cluster topology, the Lua
 [`RedisScriptCache`](../src/state/script-cache.ts) (so `FLUSHALL`/`FLUSHDB`
 clear keyspace data but **not** cached scripts — only `SCRIPT FLUSH` does),
@@ -465,7 +466,7 @@ the first ordered read and then follows the writes
 sorted by id, are found by binary search.
 A `flush` reaches the per-key listeners of the keys it removed only.
 Every mutation (`write`/`delete`/`expire`/`persist`/`evict`/`flush`/`notify`/`propagate`)
-flows through [`RedisMutationBus.emit`](../src/state/mutation-events.ts#L102),
+flows through [`RedisMutationBus.emit`](../src/state/mutation-events.ts),
 which gives each subscriber its own copy of the event — a `write`'s value is
 cloned on the subscriber's first read of it (most never read it; each write
 also carries `valueType`), so subscribers can never mutate shared state and an
@@ -549,7 +550,7 @@ entries.
 
 ## Concurrency model
 
-Each `RedisServerState` owns one [`SerialTurnQueue`](../src/core/turn-queue.ts#L12)
+Each `RedisServerState` owns one [`SerialTurnQueue`](../src/core/turn-queue.ts)
 shared by all of its databases. Every `session.execute()` call waits for a turn
 before reaching the executor and releases it in a `finally` block — so commands
 run to completion one at a time across every database, mirroring
@@ -559,7 +560,7 @@ own `RedisServerState`, so nodes still run independently of one another.
 
 The turn handle also exposes `suspend(waitFor)`, and `RedisExecutionContext`
 carries a `park` handler
-([`createDefaultParkHandler`](../src/core/redis-context.ts#L47)): a command can
+([`createDefaultParkHandler`](../src/core/redis-context.ts)): a command can
 release its turn while waiting on something, then re-acquire one with priority
 once it resolves — without deadlocking the queue. This is the plumbing the
 [refactor](../src/core/redis-context.ts) was designed around for blocking
@@ -654,11 +655,11 @@ session's `logger`, else `console.error`) and answers
 `-ERR internal server error: <message>`, the same standalone, in its EXEC slot
 and through `redis.call`; the connection stays open.
 
-On the reply side, [`encodeRedisValue`](../src/core/resp-encoder.ts#L17)
+On the reply side, [`encodeRedisValue`](../src/core/resp-encoder.ts)
 serializes the protocol-agnostic [`RedisValue`](../src/core/redis-value.ts)
 union (`simple-string`, `bulk-string`, `integer`, `double`, `boolean`,
 `big-number`, `verbatim`, `array`, `set`, `map`, `map-pairs`, `push`, `null`, `error`, ...)
-to either RESP2 or RESP3 wire bytes. [`encodeRedisResult`](../src/core/resp-encoder.ts#L10)
+to either RESP2 or RESP3 wire bytes. [`encodeRedisResult`](../src/core/resp-encoder.ts)
 writes a `RedisResult`'s pre-encoded buffer verbatim when one is present. Each
 connection starts on RESP2; sending `HELLO 3` switches that single session to
 RESP3 — `RedisValue.map`/`mapPairs`/`set`/`double`/`boolean`/`bigNumber`/`push`
@@ -708,8 +709,8 @@ to direct `js-redis-server/core` consumers.
 
 ## Cluster mode
 
-[`createRedisCluster`](../src/cluster.ts#L80) computes a slot-range topology
-([`RedisClusterTopology`](../src/state/cluster-topology.ts#L68), 16384 slots
+[`createRedisCluster`](../src/cluster-server.ts) computes a slot-range topology
+([`RedisClusterTopology`](../src/state/cluster-topology.ts), 16384 slots
 split across masters as `redis-cli --cluster create` does, with optional
 replicas), then spins up one
 `Resp2Server` per node — each with its **own** `RedisServerState` (so data is
@@ -721,7 +722,7 @@ genuinely partitioned) but **sharing** the topology object, registered with:
   These replace the standalone versions every executor registers, which
   answer `This instance has cluster support disabled` the way a real
   `cluster-enabled no` server does, and
-- a [`ClusterPolicy`](../src/core/execution-policies/cluster-policy.ts) bound to
+- a policy from [`createClusterPolicy`](../src/core/execution-policies/cluster-policy.ts) bound to
   that node's id, so each node independently validates ownership and redirects
   with `MOVED`/`CROSSSLOT`/`CLUSTERDOWN` (see [Cluster routing](#cluster-routing)).
 
@@ -778,9 +779,9 @@ normal replication links propagate to replicas. A server's writes share one
 
 ## Lua scripting
 
-Each [`RedisServerState`](../src/state/server-state.ts#L13) owns its own
-[`RedisLuaRuntime`](../src/core/lua-runtime.ts#L24), created lazily and
-memoized via [`getLuaRuntime()`](../src/state/server-state.ts#L62) on first
+Each [`RedisServerState`](../src/state/server-state.ts) owns its own
+[`RedisLuaRuntime`](../src/core/lua-runtime.ts), created lazily and
+memoized via [`getLuaRuntime()`](../src/state/server-state.ts) on first
 `EVAL`/`EVALSHA`. The runtime is **not** a process-wide singleton — scoping it
 per server state keeps each logical node's `LuaEngine` and script
 re-entrancy guard isolated, so concurrent `EVAL`s on independent
@@ -795,7 +796,7 @@ state, so they survive the swap (#539).
 
 `RedisLuaRuntime` wraps `lua-redis-wasm` and exposes `redis.call`/`redis.pcall`
 to scripts via a host callback
-([`runRedisCommand`](../src/core/lua-runtime.ts#L58)) that:
+([`runRedisCommand`](../src/core/lua-runtime.ts)) that:
 
 1. builds a `CommandPlan` with `ctx.executor.plan(name, args)` — the _exact_
    same lookup/parse/key-extraction the normal path uses,
@@ -808,7 +809,7 @@ to scripts via a host callback
    blocking pops are allowed. A blocking command called from a script never
    parks: like Redis's `CLIENT_DENY_BLOCKING`, it answers its timeout reply
    at once (`blockOrTimeOut` in `src/commands/blocking.ts`), and
-3. runs the plan through [`executePlanSync`](../src/core/command-executor.ts#L116)
+3. runs the plan through [`executePlanSync`](../src/core/command-executor.ts)
    — the same registry and policies as a client-issued command, so cluster
    slot validation and transaction-flag rules apply _inside_ scripts too
    (a script that must keep to one slot carries a `scriptSlot` pin on its
@@ -861,11 +862,11 @@ so each `FCALL` runs the library again and its state is lost (#694).
 
 ## Adding a command
 
-1. Implement [`CommandDefinition`](../src/core/command-definition.ts#L71) —
+1. Implement [`CommandDefinition`](../src/core/command-definition.ts) —
    `name`, `schema` (via [`t`](../src/core/command-schema.ts)), `flags`,
    `keys(args)`, and `execute(args, ctx)` — in the matching
    [`src/commands/<type>.ts`](../src/commands/) file, using
-   [`defineCommand`](../src/core/command-definition.ts#L88).
+   [`defineCommand`](../src/core/command-definition.ts).
    `COMMAND INFO`'s arity and legacy first/last/step key range are derived
    from `schema` rather than hand-written, so `t.key()` must mark only actual
    key arguments (use `t.bulk()` for members/fields/values), and a

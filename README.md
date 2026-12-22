@@ -167,6 +167,6 @@ encoding. [Socketless APIs and examples](https://github.com/fatal10110/js-redis-
 
 For repository development, use **Node.js 24**, as CI does. Run `npm ci`,
 `npm run build`, `npm test` and `npm run lint`. Runtime consumers require Node.js
-22 or newer.
+22.6 or newer.
 
 MIT — see [LICENSE](LICENSE).
