@@ -59,6 +59,7 @@ export class Resp2Server {
       }
       const onListening = () => {
         this.server.removeListener('error', onError)
+        this.state.listenAddress = { host: this.host, port: this.getPort() }
         resolve()
       }
 
@@ -115,6 +116,10 @@ export class Resp2Server {
   private handleConnection(socket: Socket) {
     this.sockets.add(socket)
     socket.once('close', () => this.sockets.delete(socket))
+    if (this.state.getConnectedClients().length >= this.state.maxClients) {
+      this.rejectConnection(socket)
+      return
+    }
     // As Redis does (`connEnableTcpNoDelay`): Nagle's algorithm would hold a
     // second small write until the client's delayed ACK, about 40 ms.
     socket.setNoDelay(true)
@@ -137,6 +142,22 @@ export class Resp2Server {
       ),
       fd: socketFd(socket),
     })
+  }
+
+  /**
+   * Refuse a connection over `maxclients` (`acceptCommonHandler`,
+   * redis@7.0.15:src/networking.c:1300-1320): the error, unprompted, then the
+   * close. What the client sends is read and dropped, or the close would reset
+   * the connection and could lose the error on its way.
+   */
+  private rejectConnection(socket: Socket) {
+    this.state.rejectedConnections++
+    const reached = this.state.clusterEnabled
+      ? 'max number of clients + cluster connections reached'
+      : 'max number of clients reached'
+    socket.on('error', () => {})
+    socket.resume()
+    socket.end(`-ERR ${reached}\r\n`)
   }
 }
 

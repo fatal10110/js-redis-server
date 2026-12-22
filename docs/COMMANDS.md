@@ -39,7 +39,7 @@ shapes; see the gate matrix in [Compatibility Profiles](API.md#compatibility-pro
 - [x] `CLIENT SETINFO LIB-NAME|LIB-VER value` - Record client library metadata
 - [x] `CLIENT ID` - Return the connection's ID
 - [x] `CLIENT INFO` - Return a single `key=value` line for the current connection
-- [x] `CLIENT LIST` - Return one `key=value` line per active client connected to the current server node
+- [x] `CLIENT LIST [TYPE type | ID client-id [client-id ...]]` - Return one `key=value` line per active client connected to the current server node, or per client of that type or with those ids. From Valkey 8.1 (`valkey-9.0` profile) it takes the `CLIENT KILL` filters below instead, combined, with `SKIPME` off by default
 
   Both lines carry the profile version's fields in its order (for example
   `ssub`, `resp` from 7.0, `lib-name` / `lib-ver` from 7.2, `watch` from 7.4,
@@ -50,7 +50,7 @@ shapes; see the gate matrix in [Compatibility Profiles](API.md#compatibility-pro
   unknown command), and `flags`, `multi`, `watch`, `idle` follow the
   connection (`P`, `x`, `b`, `t`, `R`, `B`, `d`, `r`, `e`, `T`), `redir` CLIENT TRACKING's redirect. Buffer, memory and network
   counters read 0. On RESP3 both replies are `txt` verbatim strings.
-- [x] `CLIENT KILL ip:port | [ID client-id] [ADDR ip:port] [LADDR ip:port] [USER username] [TYPE type] [MAXAGE seconds] [SKIPME YES|NO]` - Close matching client connections; `MAXAGE` is accepted for Redis 7.4+ / Valkey 8.0+ profiles, `TYPE primary` and Valkey 9.0's id list (`ID id [id ...]`) on Valkey only. Valkey 9.0's `NOT-*`, `FLAGS`, `NAME`, `IDLE`, `LIB-NAME`, `LIB-VER`, `DB`, `CAPA` and `IP` filters are not modelled
+- [x] `CLIENT KILL ip:port | [ID client-id] [ADDR ip:port] [LADDR ip:port] [USER username] [TYPE type] [MAXAGE seconds] [SKIPME YES|NO]` - Close matching client connections; `MAXAGE` is accepted for Redis 7.4+ / Valkey 8.0+ profiles, `TYPE primary` and the id list of Valkey 8.1+ (`ID id [id ...]`) on Valkey only. Valkey 9.0's `NOT-*`, `FLAGS`, `NAME`, `IDLE`, `LIB-NAME`, `LIB-VER`, `DB`, `CAPA` and `IP` filters are not modelled
 - [x] `CLIENT NO-EVICT ON|OFF` - Toggle the current connection's no-eviction flag
 - [x] `CLIENT NO-TOUCH ON|OFF` - Toggle the current connection's no-touch flag (`T` in `CLIENT INFO`); Redis 7.2+ / Valkey 7.2+. There is no LRU/LFU state, so it has no other effect
 - [x] `CLIENT PAUSE timeout [WRITE|ALL]` / `CLIENT UNPAUSE` - Server-wide pause: commands of every client but a MONITOR connection are postponed (not refused) until the timeout or UNPAUSE; `WRITE` holds back write and may-replicate commands (and an `EXEC` that queued one), `ALL` (the default) every command, `CLIENT UNPAUSE` included. A new pause keeps the later end time and the stricter mode
@@ -113,11 +113,13 @@ unknown-command error.
 
 - [x] `INFO [section ...]` - Get information and statistics about the server; Redis 7.0+ profiles accept multiple sections
   - [x] `server`, `clients`, `memory`, `persistence`, `stats`, `replication`, `cpu`, `cluster`, `keyspace` - populated with static/zeroed placeholder values (sufficient for client-library handshakes, not real telemetry), except:
+    - `tcp_port` is the listening port (6379 without a listener) and `process_id` the Node process
+    - `connected_clients`, `maxclients`, `rejected_connections`, `maxmemory`, `maxmemory_human` and `maxmemory_policy` follow the server and its configuration
     - `blocked_clients` counts the clients parked in a blocking command (`BLPOP`, `XREAD BLOCK`, ...)
     - each keyspace line counts the keys with a TTL (`expires`) and gives their exact mean remaining TTL in milliseconds (`avg_ttl`; real Redis reports a sampled estimate that starts at 0), plus the hashes with field TTLs as `subexpiry` on Redis 7.4+ / `keys_with_volatile_items` on Valkey 9.0
   - [x] On RESP3 the reply is a `txt` verbatim string (`=<len>\r\ntxt:...`), as on every real version
-  - [x] `commandstats`, `latencystats`, `errorstats`, `modules`, `sentinel` - return empty sections
-  - [x] `default` / `all` - returns the default section set
+  - [x] `modules`, `errorstats`, `commandstats`, `latencystats` (7.0+), `keysizes` (Redis 8.0) - return empty sections; `threads` (Redis 8.0) one line with zeroed counters
+  - [x] `default`, `all`, `everything` - the profile's sections in the real order; the last two add `commandstats` and `latencystats`. The sections of the modules bundled with the Redis 8.0 image are not modelled
   - [ ] Real per-command/error/latency stats are not tracked
 
 #### MONITOR
@@ -163,7 +165,7 @@ lines, so the feed never goes back in time.
 
 - [x] `COMMAND` - Return details for commands in the active registry
 - [x] `COMMAND COUNT` - Return the command count for the active registry
-- [x] `COMMAND LIST [FILTERBY PATTERN pattern|MODULE module]` - Return command names
+- [x] `COMMAND LIST [FILTERBY PATTERN pattern|MODULE module|ACLCAT category]` - Return command names
 - [x] `COMMAND INFO [command-name ...]` - Return command metadata: arity derived from each definition, the key range folded from the real key specs on 7.0+ (from the definition's schema on 6.2), flags, ACL categories, tips and key specs from the real command table of the profile's version (RESP3 sets and maps, as real Redis sends them)
 - [x] `COMMAND DOCS [command-name ...]` - Return command documentation (RESP3 maps / RESP2 flat arrays)
 - [x] `COMMAND GETKEYS command [arg ...]` - Extract keys as Redis does, without running the command: from its key specs (7.0+), else its getkeys procedure (`rawKeys`), else its key range; a command that declares none of these (for example one added with `extraCommands`) answers the keys its `keys(args)` returns, and has no key arguments when there are none
@@ -183,9 +185,9 @@ real Redis does not have) reports what its `introspection` declares.
 #### CONFIG
 
 - [x] `CONFIG GET parameter [parameter ...]` - Get configuration parameters (RESP3 map / RESP2 flat array). Patterns are glob-matched case-insensitively against the profile's parameter table, seeded with the real servers' defaults; the `redis-6.2` profile takes exactly one pattern, like real 6.2. On 7.0+ an exact parameter name (or alias) is echoed back as sent (`CONFIG GET MaxMemory` replies `MaxMemory`), while glob matches reply with the table spelling. The reply order of a glob is not pinned: real servers return dict order, which differs per version
-- [x] `CONFIG SET parameter value [parameter value ...]` - Set configuration parameters (rejects unknown and repeated parameter names with the real Redis errors, resolving every name before validating any value, matching CONFIG SET's "all-or-nothing" validation; the `redis-6.2` profile accepts exactly one pair, like real 6.2). Each value is validated by the parameter's type (yes/no booleans, integers with their real bounds, memory values such as `1mb`, enums, `save` pairs, ...) and a bad value fails with the profile's wording: 6.2 `ERR Invalid argument '<value>' for CONFIG SET '<name>'`, 7.0+ `ERR CONFIG SET failed (possibly related to argument '<name>') - <reason>`. On 7.0+ the 6.2 `*-ziplist-*` names are accepted as aliases of the `*-listpack-*` parameters; on `redis-6.2` the ziplist names are the only ones. Immutable parameters (`databases`, `daemonize`) fail with `can't set immutable config` on 7.0+ and as unsupported parameters on 6.2
+- [x] `CONFIG SET parameter value [parameter value ...]` - Set configuration parameters (rejects unknown and repeated parameter names with the real Redis errors, resolving every name before validating any value, matching CONFIG SET's "all-or-nothing" validation; the `redis-6.2` profile accepts exactly one pair, like real 6.2). Each value is validated by the parameter's type (yes/no booleans, integers with their real bounds, memory values such as `1mb`, enums, `save` pairs, ...) and a bad value fails with the profile's wording: 6.2 `ERR Invalid argument '<value>' for CONFIG SET '<name>'`, 7.0+ `ERR CONFIG SET failed (possibly related to argument '<name>') - <reason>`. On 7.0+ the 6.2 `*-ziplist-*` names are accepted as aliases of the `*-listpack-*` parameters; on `redis-6.2` the ziplist names are the only ones. Immutable parameters (`databases`, `daemonize`, `cluster-enabled`) fail with `can't set immutable config` on 7.0+ and as unsupported parameters on 6.2. `maxclients` is enforced on TCP connections. `port` and `bind` report the listener, which cannot be moved: another value fails as on a real server that cannot listen there
 - [x] `CONFIG HELP`
-- [x] `CONFIG RESETSTAT` - Reset the stats returned by INFO (no-op in the mock)
+- [x] `CONFIG RESETSTAT` - Reset the stats returned by INFO (`rejected_connections`, the only live one)
 - [x] `CONFIG REWRITE` - Rewrite the configuration file (returns Redis' no-config-file error)
 
 > There is no real configuration subsystem behind this - values are an

@@ -16,6 +16,7 @@ import {
   keyspaceNotifyFlagsToString,
   parseKeyspaceNotifyFlags,
   type KeyspaceNotifyFlags,
+  type RedisServerState,
 } from '../state'
 import {
   INT64_MAX,
@@ -334,6 +335,19 @@ interface ConfigParam {
   immutable?: boolean
   /** The feature gate of the release that added the parameter. */
   since?: FeatureId
+  /** Reads a value the server state owns, rather than the config store. */
+  current?: (server: RedisServerState) => string
+  /** Applies a validated value to the server state. */
+  apply?: (server: RedisServerState, value: string) => void
+  /**
+   * How CONFIG SET refuses another value: real Redis moves its listener there
+   * and answers this when it cannot. The mock's listener never moves.
+   */
+  fixed?: (
+    profile: CompatibilityProfile,
+    target: ResolvedConfigName,
+    value: string,
+  ) => RedisCommandError
 }
 
 const BOOL: ConfigKind = { type: 'bool' }
@@ -347,6 +361,7 @@ function intKind(
 }
 
 // The enum lists in their config.c order, which the failure detail lists.
+const APPENDFSYNC_VALUES = ['everysec', 'always', 'no'] as const
 const LOGLEVELS = ['debug', 'verbose', 'notice', 'warning'] as const
 const MAXMEMORY_POLICIES = [
   'volatile-lru',
@@ -362,17 +377,48 @@ const MAXMEMORY_POLICIES = [
 /**
  * The parameters the mock knows, with the real servers' defaults and types
  * (redis 6.2.14 .. 8.0.0 and valkey 8.0.0 / 9.0.0 config.c). Only CONFIG GET
- * and CONFIG SET read them; `set-max-intset-entries`, `notify-keyspace-events`
- * and `proto-max-bulk-len` also drive behavior. Names outside the table are
- * unknown, as they would be to a real server without them.
+ * and CONFIG SET read them; `set-max-intset-entries`, `notify-keyspace-events`,
+ * `proto-max-bulk-len` and `maxclients` also drive behavior, and INFO prints
+ * the `maxmemory` ones. Names outside the table are unknown, as they would be
+ * to a real server without them.
  */
 const CONFIG_PARAMS: readonly ConfigParam[] = [
+  {
+    name: 'appendfsync',
+    defaultValue: 'everysec',
+    kind: { type: 'enum', values: () => APPENDFSYNC_VALUES },
+  },
   { name: 'appendonly', defaultValue: 'no', kind: BOOL },
+  {
+    name: 'bind',
+    defaultValue: '',
+    kind: STRING,
+    current: server => {
+      if (server.listenAddress !== undefined) {
+        return server.listenAddress.host
+      }
+      return server.profile.has('config.redis7-table') ? '* -::*' : ''
+    },
+    fixed: (profile, target, value) => {
+      const detail = 'Failed to bind to specified addresses.'
+      // 6.2 parses `bind` by hand and answers without the common wrapper.
+      return profile.has('config.set.failure-message')
+        ? configSetFailed(profile, target, value, detail)
+        : new RedisCommandError(detail)
+    },
+  },
   {
     name: 'bind-source-addr',
     defaultValue: '',
     kind: STRING,
     since: 'config.redis7-table',
+  },
+  {
+    name: 'cluster-enabled',
+    defaultValue: 'no',
+    kind: BOOL,
+    immutable: true,
+    current: server => (server.clusterEnabled ? 'yes' : 'no'),
   },
   { name: 'daemonize', defaultValue: 'no', kind: BOOL, immutable: true },
   {
@@ -410,7 +456,15 @@ const CONFIG_PARAMS: readonly ConfigParam[] = [
           : LOGLEVELS,
     },
   },
-  { name: 'maxclients', defaultValue: '10000', kind: intKind(1n, UINT_MAX) },
+  {
+    name: 'maxclients',
+    defaultValue: '10000',
+    kind: intKind(1n, UINT_MAX),
+    current: server => server.maxClients.toString(),
+    apply: (server, value) => {
+      server.maxClients = Number(value)
+    },
+  },
   {
     name: 'maxmemory',
     defaultValue: '0',
@@ -438,6 +492,19 @@ const CONFIG_PARAMS: readonly ConfigParam[] = [
     name: KEYSPACE_NOTIFY_PARAM,
     defaultValue: '',
     kind: { type: 'notify-keyspace-events' },
+  },
+  {
+    name: 'port',
+    defaultValue: '6379',
+    kind: intKind(0n, 65535n),
+    current: server => server.port.toString(),
+    fixed: (profile, target, value) =>
+      configSetFailed(
+        profile,
+        target,
+        value,
+        'Unable to listen on this port. Check server logs.',
+      ),
   },
   {
     name: PROTO_MAX_BULK_LEN_PARAM,
@@ -604,7 +671,22 @@ export function configuredEncodingLimits(server: object): EncodingLimits {
   }
 }
 
+/** The live `maxmemory` (bytes) and `maxmemory-policy`, which INFO reports. */
+export function configuredMaxMemory(server: object): {
+  maxMemory: bigint
+  policy: string
+} {
+  const store = configStoreFor(server)
+  return {
+    maxMemory: BigInt(store.get('maxmemory') ?? '0'),
+    policy: store.get('maxmemory-policy') ?? 'noeviction',
+  }
+}
+
 function configValue(ctx: RedisExecutionContext, param: ConfigParam): string {
+  if (param.current !== undefined) {
+    return param.current(ctx.server)
+  }
   switch (param.kind.type) {
     case 'notify-keyspace-events':
       return keyspaceNotifyFlagsToString(ctx.server.notifyKeyspaceEvents)
@@ -680,7 +762,7 @@ function configGet(
  * re-derived (and possibly re-thrown) once updates have started landing.
  */
 type ConfigUpdate =
-  | { kind: 'store'; name: string; value: string }
+  | { kind: 'store'; param: ConfigParam; value: string }
   | { kind: 'proto-max-bulk-len'; bytes: bigint }
   | { kind: 'notify-keyspace-events'; flags: KeyspaceNotifyFlags }
 
@@ -908,7 +990,7 @@ function parseConfigUpdate(
     default:
       return {
         kind: 'store',
-        name: target.param.name,
+        param: target.param,
         value: normalizeConfigValue(profile, target, value),
       }
   }
@@ -928,6 +1010,18 @@ function configSet(
     parseConfigUpdate(profile, target, args[index * 2 + 1].toString()),
   )
 
+  // Real servers move the listener only once every value has been accepted.
+  for (const [index, target] of targets.entries()) {
+    const update = updates[index]
+    if (
+      target.param.fixed !== undefined &&
+      update.kind === 'store' &&
+      update.value !== configValue(ctx, target.param)
+    ) {
+      throw target.param.fixed(profile, target, update.value)
+    }
+  }
+
   const store = getConfigStore(ctx)
   for (const update of updates) {
     switch (update.kind) {
@@ -938,7 +1032,11 @@ function configSet(
         ctx.server.notifyKeyspaceEvents = update.flags
         break
       case 'store':
-        store.set(update.name, update.value)
+        if (update.param.apply !== undefined) {
+          update.param.apply(ctx.server, update.value)
+        } else {
+          store.set(update.param.name, update.value)
+        }
         break
     }
   }
@@ -951,6 +1049,7 @@ function configResetStat(
   ctx: RedisExecutionContext,
 ): RedisResult {
   expectSubcommandArgCount('CONFIG', subcommand, args, 0, ctx.server.profile)
+  ctx.server.rejectedConnections = 0
   return ok()
 }
 

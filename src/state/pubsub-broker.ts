@@ -203,12 +203,9 @@ export class RedisPubSubBroker {
     return this.shardChannels.get(pubsubKey(channel))?.size ?? 0
   }
 
+  /** The distinct patterns with a subscriber (PUBSUB NUMPAT). */
   patternSubscriptionCount(): number {
-    let count = 0
-    for (const subscribers of this.patterns.values()) {
-      count += subscribers.size
-    }
-    return count
+    return this.patterns.size
   }
 }
 

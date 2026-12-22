@@ -46,6 +46,10 @@ const DEFAULT_ACTIVE_EXPIRY_INTERVAL_MS = 100
 /** Redis' compiled-in default for `proto-max-bulk-len`: 512MB. */
 const DEFAULT_PROTO_MAX_BULK_LEN = 536870912n
 
+/** Redis' compiled-in defaults for `maxclients` and `port`. */
+const DEFAULT_MAX_CLIENTS = 10000
+const DEFAULT_PORT = 6379
+
 export class RedisServerState {
   readonly databases: RedisDatabase[]
   readonly scriptCache: RedisScriptCache
@@ -87,6 +91,18 @@ export class RedisServerState {
    * allocate past it. Managed via CONFIG GET/SET.
    */
   protoMaxBulkLen = DEFAULT_PROTO_MAX_BULK_LEN
+  /**
+   * Redis `maxclients`, managed via CONFIG GET/SET: a TCP connection past it is
+   * refused as it is accepted, those already open stay.
+   */
+  maxClients = DEFAULT_MAX_CLIENTS
+  /** INFO's `rejected_connections`: those refused over {@link maxClients}. */
+  rejectedConnections = 0
+  /**
+   * Where the TCP listener is bound; unset on a server without one (the
+   * in-memory client, the client mocks).
+   */
+  listenAddress?: { readonly host: string; readonly port: number }
   /** The other nodes of this server's cluster; none on a standalone server. */
   private clusterPeers: readonly RedisServerState[] = []
   /** The peers of this node's shard: its master and that master's replicas. */
@@ -146,6 +162,11 @@ export class RedisServerState {
    */
   get clusterEnabled(): boolean {
     return this.clusterTopology.nodes.length > 0
+  }
+
+  /** Redis' `server.port`: the bound port, or the default without a listener. */
+  get port(): number {
+    return this.listenAddress?.port ?? DEFAULT_PORT
   }
 
   /**
