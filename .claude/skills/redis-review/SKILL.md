@@ -46,8 +46,9 @@ Tools (`scripts/agent-tools/`; a lanewright lane calls them by the absolute path
    line it prints). Expectations that encode mock behavior rather than probed real behavior are a [blocker]. Check the tier
    (typed client method > raw-tcp > `.call`), key isolation (`randomKey()`), and that fixed
    entries left `socketless/known-gaps.ts`.
-5. Docs. CHANGELOG `[Unreleased]` entry, `docs/COMMANDS.md` for commands, ARCHITECTURE for
-   structure; PR body has Verification with versions, Closes / Part of lines, no model names.
+5. Docs. `docs/COMMANDS.md` for commands, ARCHITECTURE for structure. `CHANGELOG.md` is unchanged
+   (only the release PR edits it): never ask for an entry, and ask to revert one. PR body has every
+   user-visible change in its Summary, breaking ones marked, Verification with versions, Closes / Part of lines, no model names.
 6. Run the scoped gates yourself through `heavy.sh`: `npx tsc --noEmit`, eslint and prettier on
    the changed files, the unit suite, the changed integration files under each gated profile.
    Never the full integration suites (CI).

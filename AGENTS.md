@@ -297,7 +297,8 @@ After changing the profile or a prompt, resolve it with `node <plugin>/cli/lw.mj
 
 - Order the backlog: (1) existing behavior that diverges from real Redis/Valkey; (2) only then new commands or features; (3) production-only concerns (memory retention, throughput, hardening) last or left out, unless they make test runs hang or blow up.
 - Leave out issues that need an owner decision, are blocked on another repo (lua-redis-wasm engine issues), or are epics/trackers: put them in the plan's `exclusions` and list them for the user. Later comments often re-scope an issue or say it was fixed: read them.
-- Nearly every lane edits `CHANGELOG.md` and `src/core/compatibility/feature-gates.ts`, and conflicts there are mechanical. Keep both out of `touches` and `hot`, and declare files rather than `src/core/` or `src/core/compatibility/`, or every lane waits for every other one.
+- No lane edits `CHANGELOG.md`: only the release PR does (see [CONTRIBUTING.md](CONTRIBUTING.md#changelog)).
+- Many lanes edit `src/core/compatibility/feature-gates.ts`, and conflicts there are mechanical. Keep it out of `touches` and `hot`, and declare files rather than `src/core/` or `src/core/compatibility/`, or every lane waits for every other one.
 - Label a lane `tests`, `documentation` or `mechanical` only when it changes no behavior: the profile's `laneModels` rule then implements it on a cheaper model. Behavior lanes and every review stay on the session model.
 - After a run, `python3 scripts/agent-tools/probe.py down --all` removes every probe container (`probe.py gc` while another run is still going).
 

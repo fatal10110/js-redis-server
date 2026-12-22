@@ -150,6 +150,7 @@ port — is an error instead of being skipped.
 - Keep changes focused and atomic
 - Include tests for new functionality
 - Update documentation if needed
+- Do not edit `CHANGELOG.md` (see [Changelog](#changelog))
 - Ensure CI passes before requesting review
 
 ## Changing the published API surface
@@ -157,8 +158,27 @@ port — is an error instead of being skipped.
 The package publishes two entry points: the curated root (`src/index.ts`) and
 the `/core` hand-wiring subpath (`src/internal.ts`). Both are public API.
 
-Removing or renaming anything exported from either is a breaking change. Note it
-under `Unreleased` in [CHANGELOG.md](CHANGELOG.md) in the same PR.
+Removing or renaming anything exported from either is a breaking change. Mark it
+**BREAKING** in the PR description, or **BREAKING (`/core`)** when only the
+subpath is affected, and say what to use instead: the release PR takes its
+changelog entry from there.
+
+## Changelog
+
+Only the release PR edits [CHANGELOG.md](CHANGELOG.md). Every other PR leaves it
+alone and describes its user-visible changes in its own description, so that
+PRs do not conflict on one shared file.
+
+The release PR writes the entries from the PRs merged since the last release.
+`main` is squash-merged, so each commit names its PR:
+
+```bash
+git fetch origin main --tags
+git log --first-parent --format='%s' v<last version>..origin/main
+```
+
+Go through every PR in that list, skip the ones users cannot notice (tests, CI,
+tooling), and skip the ones `Unreleased` already covers.
 
 ## Releasing both npm packages
 
@@ -167,9 +187,10 @@ and API. Neither name replaces the other. Keep the checked-in package name
 `js-redis-server`; the release workflow selects the other name and its matching
 CLI in a separate job, after installing dependencies from the shared lockfile.
 
-Update the version in `package.json` and `package-lock.json` together, and
-rename the `Unreleased` section in [CHANGELOG.md](CHANGELOG.md) to the new
-version with its date. After CI passes, a `v<version>` tag runs both publish
+In the release PR, update the version in `package.json` and `package-lock.json`
+together, complete the `Unreleased` section of [CHANGELOG.md](CHANGELOG.md) as
+described under [Changelog](#changelog), and rename it to the new version with
+its date. After CI passes, a `v<version>` tag runs both publish
 jobs. The tag must match the package
 version. The `NPM_TOKEN` secret needs permission to publish **both** names;
 verify access to `js-valkey-server` before the first release.
