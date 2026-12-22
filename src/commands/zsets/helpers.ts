@@ -7,18 +7,20 @@ import type {
   StoredView,
 } from '../../state/data-types'
 import type { ZsetEncodingRules } from '../../state/zset-encoding'
+import { getSortedMembers } from '../../state/zset-order'
 import { configuredZsetListpackLimits } from '../config'
 
-export function getSortedMembers(
+export { getSortedMembers }
+
+/** The first `count` members a pop from this end takes, in that order. */
+export function membersToPop(
   zset: StoredView<RedisSortedSetData>,
+  side: 'min' | 'max',
+  count: number,
 ): RedisSortedSetMember[] {
-  return Array.from(zset.members.values()).sort((a, b) =>
-    a.score !== b.score
-      ? a.score - b.score
-      : // Equal scores tie-break by raw byte order (memcmp), matching Redis —
-        // not localeCompare, which would mis-sort non-ASCII members (see #41).
-        Buffer.compare(a.member, b.member),
-  )
+  const sorted = getSortedMembers(zset)
+  if (side === 'min') return sorted.slice(0, count)
+  return sorted.slice(Math.max(0, sorted.length - count)).reverse()
 }
 
 /** A ZADD / ZINCRBY score, read like Redis' `string2d()`. */

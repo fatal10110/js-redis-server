@@ -9,14 +9,13 @@ import { RedisResult } from '../../core/redis-result'
 import { array, integer, parseClampedInt64Token, scorePairs } from '../helpers'
 import {
   applyLexLimit,
-  getLexSortedMembers,
   lexMemberWithinBounds,
   type LexLimit,
   parseLexBoundArg,
 } from './lex'
 import { storedZsetByInsertion } from '../../state/zset-encoding'
 import { getSortedMembers, zsetEncodingRules } from './helpers'
-import { parseScoreBoundArg, scoreWithinBounds } from './score'
+import { membersInScoreRange, parseScoreBoundArg } from './score'
 
 // Modern ZRANGE (Redis 6.2+):
 //   ZRANGE key min max [BYSCORE | BYLEX] [REV] [LIMIT offset count] [WITHSCORES]
@@ -187,10 +186,8 @@ function selectZrangeMembers(
     const max = parseScoreBoundArg(maxTok, ctx.server.profile)
     const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return []
-    let matched = getSortedMembers(zset).filter(m =>
-      scoreWithinBounds(m.score, min, max),
-    )
-    if (args.rev) matched = matched.reverse()
+    const matched = membersInScoreRange(zset, min, max)
+    if (args.rev) matched.reverse()
     return applyLexLimit(matched, args.limit)
   }
 
@@ -199,10 +196,10 @@ function selectZrangeMembers(
   const max = parseLexBoundArg(maxTok)
   const zset = ctx.db.readSortedSet(args.key)
   if (!zset) return []
-  let matched = getLexSortedMembers(zset).filter(m =>
+  const matched = getSortedMembers(zset).filter(m =>
     lexMemberWithinBounds(m.member, min, max),
   )
-  if (args.rev) matched = matched.reverse()
+  if (args.rev) matched.reverse()
   return applyLexLimit(matched, args.limit)
 }
 
@@ -228,17 +225,18 @@ function buildRangeResult(
 }
 
 function sliceByIndex(
-  sorted: RedisSortedSetMember[],
+  sorted: readonly RedisSortedSetMember[],
   startIdx: number,
   stopIdx: number,
   rev: boolean,
 ): RedisSortedSetMember[] {
-  const ordered = rev ? sorted.slice().reverse() : sorted
-  const len = ordered.length
+  const len = sorted.length
   const start = startIdx < 0 ? Math.max(0, len + startIdx) : startIdx
   const stop = stopIdx < 0 ? len + stopIdx : Math.min(stopIdx, len - 1)
   if (start > stop) return []
-  return ordered.slice(start, stop + 1)
+  // With REV the indexes count from the highest rank.
+  if (rev) return sorted.slice(len - 1 - stop, len - start).reverse()
+  return sorted.slice(start, stop + 1)
 }
 
 export const zrangeCommand = defineCommand({

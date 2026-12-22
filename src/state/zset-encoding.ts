@@ -4,6 +4,7 @@ import type {
   StoredView,
   ZsetEncoding,
 } from './data-types'
+import { setZsetMember } from './zset-order'
 
 export type { ZsetEncoding }
 
@@ -128,7 +129,7 @@ export function writeZsetScore(
     zset.encoding = 'skiplist'
   }
   const stored = listpackStoredScore(zset, score, rules)
-  zset.members.set(hex, { member, score: stored })
+  setZsetMember(zset.members, hex, { member, score: stored })
   return stored
 }
 
@@ -166,7 +167,7 @@ export function storedZsetConvertedIfFits(
   for (const [hex, entry] of members) {
     const stored = listpackStoredScore(zset, entry.score, rules)
     if (!Object.is(stored, entry.score)) {
-      members.set(hex, { member: entry.member, score: stored })
+      setZsetMember(members, hex, { member: entry.member, score: stored })
     }
   }
   return zset

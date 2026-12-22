@@ -7,7 +7,8 @@ import { RedisResult } from '../../core/redis-result'
 import { RedisValue } from '../../core/redis-value'
 import type { StreamId } from '../../state/data-types'
 import { parseClampedInt64Token } from '../helpers'
-import { isIdInRange, parseRangeId } from './ids'
+import { firstEntryAfter, firstEntryFrom } from './groups'
+import { parseRangeId } from './ids'
 import { entryToReply } from './replies'
 
 type XrangeArgs = {
@@ -62,13 +63,16 @@ function rangeReply(
     return RedisResult.create(RedisValue.nullArray())
   }
 
+  let from = firstEntryFrom(stream, start)
+  let to = firstEntryAfter(stream, end)
+  if (count !== null) {
+    if (reverse) from = Math.max(from, to - count)
+    else to = Math.min(to, from + count)
+  }
   const items = stream.entries
-    .filter(entry => isIdInRange(entry.id, start, end))
+    .slice(from, Math.max(from, to))
     .map(entry => entryToReply(entry.id, entry.fields))
   if (reverse) items.reverse()
-  if (count !== null && items.length > count) {
-    items.length = count
-  }
   return RedisResult.create(RedisValue.array(items))
 }
 

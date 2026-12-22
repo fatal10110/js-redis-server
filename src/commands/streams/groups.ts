@@ -14,6 +14,8 @@ import { bufferId, cloneStreamId, maxStreamId } from './ids'
 // use them); re-exported here for the streams command modules.
 export {
   findEntry,
+  firstEntryAfter,
+  firstEntryFrom,
   pendingEntriesSorted,
   ensureConsumer,
   streamGroupLag,

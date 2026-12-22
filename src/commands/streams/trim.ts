@@ -8,6 +8,7 @@ import {
   streamNodes,
 } from '../../state/stream-nodes'
 import { parseInt64Token } from '../helpers'
+import { firstEntryFrom } from './groups'
 import { compareStreamId, parseExactId } from './ids'
 
 type TrimStrategy =
@@ -173,8 +174,5 @@ function countExcess(stream: RedisStreamData, spec: TrimSpec): number {
     return stream.entries.length - Number(spec.count)
   }
 
-  const kept = stream.entries.findIndex(
-    entry => compareStreamId(entry.id, spec.minId) >= 0,
-  )
-  return kept === -1 ? stream.entries.length : kept
+  return firstEntryFrom(stream, spec.minId)
 }

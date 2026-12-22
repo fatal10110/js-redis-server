@@ -9,6 +9,7 @@ import type {
   StoredView,
   StreamId,
 } from '../../state/data-types'
+import { firstEntryAfter } from './groups'
 import { compareStreamId, MIN_ID, parseExactId } from './ids'
 import { entryToReply } from './replies'
 import { blockOrTimeOut } from '../blocking'
@@ -57,13 +58,11 @@ function entriesAfter(
   afterId: StreamId,
   count: number | null,
 ): RedisValue[] {
-  const entries: RedisValue[] = []
-  for (const entry of stream.entries) {
-    if (compareStreamId(entry.id, afterId) <= 0) continue
-    entries.push(entryToReply(entry.id, entry.fields))
-    if (count !== null && count > 0 && entries.length >= count) break
-  }
-  return entries
+  const start = firstEntryAfter(stream, afterId)
+  const end = count !== null && count > 0 ? start + count : undefined
+  return stream.entries
+    .slice(start, end)
+    .map(entry => entryToReply(entry.id, entry.fields))
 }
 
 function readStreamEntries(

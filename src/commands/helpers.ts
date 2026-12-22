@@ -257,6 +257,21 @@ export function randomSample<T>(values: T[], count: number): T[] {
   return randomPositions(values.length, count).map(position => values[position])
 }
 
+/**
+ * One random element of the `size` that `values` walks, found without copying
+ * them: a Map has no access by position, so the walk stops at the pick.
+ */
+export function randomElement<T>(
+  values: Iterable<T>,
+  size: number,
+): T | undefined {
+  let skip = Math.floor(Math.random() * size)
+  for (const value of values) {
+    if (skip-- === 0) return value
+  }
+  return undefined
+}
+
 export type ExpireUnit = 'EX' | 'PX' | 'EXAT' | 'PXAT'
 
 /**

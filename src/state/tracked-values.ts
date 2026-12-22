@@ -38,6 +38,8 @@ import {
 import {
   ensureConsumer,
   findEntry,
+  firstEntryAfter,
+  firstEntryFrom,
   pendingEntriesSorted,
   streamEntriesReadAfterDelivery,
   type StreamLagRules,
@@ -49,6 +51,7 @@ import {
   streamIdKey,
 } from './stream-ids'
 import { appendToNodes, deleteFromNodes, streamNodes } from './stream-nodes'
+import { deleteZsetMember } from './zset-order'
 
 // Dirty tracking is operation-based, not a final-value diff. An effective
 // mutating helper marks the key dirty when the operation changes structure, and
@@ -504,7 +507,7 @@ export class TrackedSortedSetData {
   }
 
   deleteMemberId(hex: string): boolean {
-    const deleted = this.zset.members.delete(hex)
+    const deleted = deleteZsetMember(this.zset.members, hex)
     if (deleted) {
       this.tracker.markChanged()
     }
@@ -567,16 +570,14 @@ export class TrackedStreamData {
 
   deleteEntries(
     targets: readonly StreamId[],
-    compare: (left: StreamId, right: StreamId) => number,
     onDelete: (entry: RedisStreamEntry) => void,
   ): number {
     let count = 0
     for (const target of targets) {
-      const idx = this.stream.entries.findIndex(
-        entry => compare(entry.id, target) === 0,
-      )
-      if (idx !== -1) {
-        onDelete(this.stream.entries[idx])
+      const idx = firstEntryFrom(this.stream, target)
+      const entry = this.stream.entries[idx]
+      if (entry && compareStreamId(entry.id, target) === 0) {
+        onDelete(entry)
         deleteFromNodes(streamNodes(this.stream), idx)
         this.stream.entries.splice(idx, 1)
         count++
@@ -661,9 +662,10 @@ export class TrackedStreamData {
     const limited = count !== null && count > 0
 
     if (id === '>') {
-      for (const entry of this.stream.entries) {
-        if (compareStreamId(entry.id, group.lastDeliveredId) <= 0) continue
-
+      const { entries } = this.stream
+      const start = firstEntryAfter(this.stream, group.lastDeliveredId)
+      for (let i = start; i < entries.length; i++) {
+        const entry = entries[i]
         delivered.push({ id: entry.id, fields: entry.fields })
         group.entriesRead = streamEntriesReadAfterDelivery(
           this.stream,

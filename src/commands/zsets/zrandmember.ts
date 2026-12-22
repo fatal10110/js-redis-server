@@ -9,6 +9,7 @@ import {
   bulk,
   clampRandomCount,
   parseRandomCount,
+  randomElement,
   randomSample,
   scorePair,
   scorePairs,
@@ -65,10 +66,9 @@ export const zrandmemberCommand = defineCommand({
     const zset = ctx.db.readSortedSet(args.key)
 
     if (args.count === undefined) {
-      if (!zset || zset.members.size === 0) return bulk(null)
-      const all = Array.from(zset.members.values())
-      const pick = all[Math.floor(Math.random() * all.length)]
-      return bulk(pick.member)
+      if (!zset) return bulk(null)
+      const pick = randomElement(zset.members.values(), zset.members.size)
+      return bulk(pick?.member ?? null)
     }
 
     if (!zset || zset.members.size === 0) return array([])
@@ -87,7 +87,7 @@ export const zrandmemberCommand = defineCommand({
     // A count that covers the set replies it from the highest rank down
     // (zuiInitIterator() starts at the tail); a sample goes up, as the
     // listpack is walked for it from 7.2.
-    const ranked = getSortedMembers(zset)
+    const ranked = Array.from(getSortedMembers(zset))
     const chosen =
       args.count >= ranked.length
         ? ranked.reverse()
