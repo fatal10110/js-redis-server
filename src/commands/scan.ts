@@ -13,9 +13,11 @@ import { setEncoding } from '../state/set-encoding'
 import { zsetEncoding, zsetScanOrder } from '../state/zset-encoding'
 import { array, parseClampedInt64Token, scoreBuffer } from './helpers'
 
+type ScanMatcher = (value: Buffer) => boolean
+
 type ScanOptions = {
   cursor: bigint
-  match?: Buffer
+  match?: ScanMatcher
   count?: number
   type?: string
   noValues?: boolean
@@ -37,7 +39,7 @@ type KeyedScanArgs = {
 }
 
 type ScanFilter = {
-  match?: Buffer
+  match?: ScanMatcher
   type?: string
 }
 
@@ -59,13 +61,15 @@ export const keysCommand = defineCommand({
   }),
   flags: ['readonly'],
   keys: () => [],
-  execute: (args, ctx) =>
-    array(
+  execute: (args, ctx) => {
+    const matches = createMatcher(args.pattern, ctx.server.profile)
+    return array(
       ctx.db
         .entriesSnapshot()
-        .filter(entry => matchesPattern(entry.key, args.pattern))
+        .filter(entry => matches(entry.key))
         .map(entry => RedisValue.bulkString(entry.key)),
-    ),
+    )
+  },
 })
 
 export const scanCommand = defineCommand({
@@ -274,7 +278,7 @@ function parseScanOptions(
     const hasValue = cursor + 1 < input.length
 
     if (option === 'match' && hasValue) {
-      options.match = input[cursor + 1]
+      options.match = createMatcher(input[cursor + 1], profile)
       cursor += 2
       continue
     }
@@ -368,12 +372,20 @@ function parseCount(raw: Buffer): number {
   return parsed
 }
 
-function matchesPattern(value: Buffer, pattern?: Buffer): boolean {
-  if (pattern === undefined) {
-    return true
+/**
+ * KEYS and the SCAN family take exactly `*` as no filter (`allkeys` and
+ * `use_pattern`, redis@7.0.15 db.c:747, 868), so it finds the empty key, field
+ * or member, which the matcher itself does not match with any `*` (#692).
+ */
+function createMatcher(
+  pattern: Buffer,
+  profile: CompatibilityProfile,
+): ScanMatcher {
+  if (pattern.equals(MATCH_ALL)) {
+    return () => true
   }
 
-  return redisGlobMatch(pattern, value)
+  return value => redisGlobMatch(pattern, value, profile)
 }
 
 /** `shared.emptyscan`: the reply for a keyed scan whose key does not exist. */
@@ -448,7 +460,7 @@ function scanReply(
 }
 
 function matchesScanItem(item: ScanItem, options: ScanFilter): boolean {
-  if (!matchesPattern(item.matchValue, options.match)) {
+  if (options.match !== undefined && !options.match(item.matchValue)) {
     return false
   }
 
@@ -460,3 +472,4 @@ function matchesScanItem(item: ScanItem, options: ScanFilter): boolean {
 }
 
 const DEFAULT_SCAN_COUNT = 10
+const MATCH_ALL = Buffer.from('*')

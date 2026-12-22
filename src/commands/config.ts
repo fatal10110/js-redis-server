@@ -655,7 +655,10 @@ function configGet(
 
     const pattern = Buffer.from(folded, 'latin1')
     for (const [name, entry] of names) {
-      if (!matched.has(name) && redisGlobMatch(pattern, Buffer.from(name))) {
+      if (
+        !matched.has(name) &&
+        redisGlobMatch(pattern, Buffer.from(name), profile)
+      ) {
         matched.set(name, { reply: Buffer.from(name), param: entry.param })
       }
     }

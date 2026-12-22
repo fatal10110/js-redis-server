@@ -178,6 +178,7 @@ export type FeatureId =
   | 'blocking.reexecute-on-wake'
   | 'xreadgroup.unblocked-error'
   | 'xsetid.max-deleted-check'
+  | 'glob.nesting-limit'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor
