@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(gh api -X PUT repos/fatal10110/js-redis-server/pulls/*/merge *)"
+    ]
+  }
+}
