@@ -266,15 +266,18 @@ function parseSetOpOptions(
   while (cursor < input.length) {
     const option = asciiUpperCase(input[cursor]!.toString())
 
-    if (options.weightsAggregate && option === 'WEIGHTS') {
+    // Too few arguments left for every weight is a syntax error, before any
+    // weight is read (`remaining >= setnum + 1`, t_zset.c).
+    if (
+      options.weightsAggregate &&
+      option === 'WEIGHTS' &&
+      input.length - cursor >= numkeys + 1
+    ) {
       cursor++
-      weights = []
-      for (let i = 0; i < numkeys; i++) {
-        const token = input[cursor]
-        if (!token) throw errors.syntax()
-        weights.push(parseWeight(token, profile))
-        cursor++
-      }
+      weights = input
+        .slice(cursor, cursor + numkeys)
+        .map(token => parseWeight(token, profile))
+      cursor += numkeys
       continue
     }
 

@@ -498,6 +498,8 @@ export function collectMatches(
 }
 
 // Members at the same distance keep the order they were found in, either way.
+// Real servers do so when every match is returned; below that, COUNT sorts with
+// pqsort(), which is not stable (#745).
 function sortByDistance(
   matches: GeoMatch[],
   order: 'ASC' | 'DESC',

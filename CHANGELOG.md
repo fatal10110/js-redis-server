@@ -158,7 +158,8 @@ so the PR body is not a durable home for a breaking-change note.
   smallest to the largest, and an intersection ignores a NaN (`inf` with weight
   0) from any source but the first of them ([#707]).
 - The ZUNION family and ZINTERCARD answer `WRONGTYPE` before any error in the
-  options after the keys ([#707]).
+  options after the keys ([#707]). `WEIGHTS` with fewer arguments after it than
+  there are keys is a `syntax error`, whatever those arguments are.
 - ZRANGE, ZREVRANGE and ZRANGESTORE by rank accept, and ignore, a `LIMIT` whose
   count is -1 ([#707]).
 - ZSCAN on Redis 7.0 spells a large integral score of a small sorted set as an

@@ -6,7 +6,7 @@
  * STOREDIST stores every digit of the distance. These compute the value in
  * double-double arithmetic (about 106 bits) and round once: they agree with
  * glibc for 99.9% of the arguments (glibc itself rounds the rest the other
- * way).
+ * way, #746).
  */
 
 /** An unevaluated sum `hi + lo`, with `lo` below half a unit of `hi`. */

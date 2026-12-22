@@ -174,4 +174,22 @@ describe(`Raw TCP sorted-set operation edges (${testRunner.getBackendName()})`, 
     await expectReply(conn, ['ZUNION', '1', zset, 'BAD'], '+QUEUED\r\n')
     await expectReply(conn, ['EXEC'], `*2\r\n${WRONGTYPE}${SYNTAX}`)
   })
+
+  test('WEIGHTS with too few arguments after it is a syntax error', async () => {
+    const a = await zadd('1 m')
+    const b = await zadd('2 m')
+    const dest = randomKey('zset-setop-dest')
+    const notFloat = '-ERR weight value is not a float\r\n'
+    const rows: [args: string[], reply: string][] = [
+      [['ZUNION', '2', a, b, 'WEIGHTS'], SYNTAX],
+      [['ZUNION', '2', a, b, 'WEIGHTS', 'x'], SYNTAX],
+      [['ZINTER', '2', a, b, 'WEIGHTS', 'WITHSCORES'], SYNTAX],
+      [['ZUNIONSTORE', dest, '2', a, b, 'WEIGHTS', 'AGGREGATE'], SYNTAX],
+      [['ZINTERSTORE', dest, '2', a, b, 'WEIGHTS', 'x'], SYNTAX],
+      // Enough arguments: they are read as weights, whatever they spell.
+      [['ZUNION', '2', a, b, 'WEIGHTS', '1', 'WITHSCORES'], notFloat],
+      [['ZUNIONSTORE', dest, '2', a, b, 'WEIGHTS', '1', 'x'], notFloat],
+    ]
+    for (const [args, reply] of rows) await expectReply(conn, args, reply)
+  })
 })

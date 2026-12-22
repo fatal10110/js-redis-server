@@ -207,8 +207,9 @@ export function geoLatDistanceMeters(lat1: number, lat2: number): number {
 /**
  * Haversine great-circle distance in meters, ported from Redis'
  * geohashGetDistance() operation for operation, on the C library's sin / cos /
- * asin (./libm), so the doubles match: a same-longitude pair takes the latitude-only shortcut where the profile's
- * server has it (`geo.distance-same-lon-shortcut`, `geo.distance-lon-epsilon`).
+ * asin (./libm), so the doubles nearly always match (#746). A same-longitude
+ * pair takes the latitude-only shortcut where the profile's server has it
+ * (`geo.distance-same-lon-shortcut`, `geo.distance-lon-epsilon`).
  */
 export function geoDistanceMeters(
   lon1: number,
