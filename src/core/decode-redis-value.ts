@@ -116,6 +116,12 @@ export type ClientDecodeOptions = {
    *    node-redis 6.0, at RESP2 and RESP3, map values included).
    */
   nestedErrors?: 'throw' | 'return'
+  /**
+   * How the client reads the text of a RESP3 `,` double, map keys included,
+   * when its parser does not round to the nearest `number` (node-redis,
+   * #636). Without it the reply is the exact number.
+   */
+  parseDouble?: (text: string) => number
 }
 
 /** Options that decode nested errors in place; see {@link ClientDecodeOptions.nestedErrors}. */
@@ -176,7 +182,7 @@ export function decodeRedisValue(
       // number as a bulk string, so that is what a client reads back — a
       // ZSCORE is `"2.5"` there, not `2.5`.
       if (options.version === 3) {
-        return value.value
+        return decodeResp3Double(value, options)
       }
       const text = value.text ?? formatRedisDouble(value.value, options.profile)
       return options.returnBuffers ? Buffer.from(text) : text
@@ -232,6 +238,19 @@ export function decodeRedisValue(
   }
 }
 
+function decodeResp3Double(
+  value: Extract<RedisValue, { kind: 'double' }>,
+  {
+    parseDouble,
+    profile,
+  }: Pick<DecodeRedisValueOptions, 'parseDouble' | 'profile'>,
+): number {
+  if (!parseDouble) {
+    return value.value
+  }
+  return parseDouble(value.text ?? formatRedisDouble(value.value, profile))
+}
+
 /**
  * Build the plain object a `map` / `map-pairs` reply's entries describe.
  *
@@ -256,7 +275,7 @@ export function decodeRedisMapEntries(
 ): { [key: string]: NativeRedisReply<Error> } {
   const out: { [key: string]: NativeRedisReply<Error> } = {}
   for (const [key, value] of entries) {
-    out[decodeRedisKey(key)] = decodeNested(value, options)
+    out[decodeRedisKey(key, options)] = decodeNested(value, options)
   }
   return out
 }
@@ -281,7 +300,10 @@ function decodeNested(
 }
 
 /** Map keys are always plain strings, regardless of `returnBuffers`. */
-export function decodeRedisKey(value: RedisValue): string {
+export function decodeRedisKey(
+  value: RedisValue,
+  options: Pick<DecodeRedisValueOptions, 'parseDouble' | 'profile'> = {},
+): string {
   switch (value.kind) {
     case 'simple-string':
       return value.value
@@ -290,15 +312,16 @@ export function decodeRedisKey(value: RedisValue): string {
     case 'verbatim':
       return value.value.toString('utf8')
     case 'integer':
-    case 'double':
     case 'big-number':
+      return String(value.value)
+    case 'double':
       // JavaScript's spelling, not Redis's, and deliberately so. A numeric key
       // only arrives here from a RESP3 map, and real node-redis parses a RESP3
       // `,inf` key to a number before keying the object with `String()` —
       // `{ Infinity: 1 }`. At RESP2 the same key is an array item, decoded by
       // the `double` arm to `'inf'`. (A curated method's object also comes
       // through here, but its keys are hash fields: always bulk strings.)
-      return String(value.value)
+      return String(decodeResp3Double(value, options))
     case 'boolean':
       return String(value.value)
     default:
