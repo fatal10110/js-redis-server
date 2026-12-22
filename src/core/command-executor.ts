@@ -221,7 +221,9 @@ export class CommandExecutor {
    * network client.
    *
    * Errors thrown during *planning* (unknown command, arity) are caught here
-   * and converted into a RESP error reply. Every command is planned the way
+   * and converted into a RESP error reply, unless a policy that real Redis
+   * checks ahead of the lookup refuses the command
+   * ({@link ExecutionPolicy.onLookupError}). Every command is planned the way
    * Redis's `processCommand` sees it (see {@link planForQueue}): the
    * command's own argument check runs in `call()`, after the policy chain,
    * so its error is the plan's `deferredError`. Execution-time errors are
@@ -316,6 +318,7 @@ export class CommandExecutor {
     ctx: RedisExecutionContext,
   ): RedisResult {
     const definition = this.registry.get(rawCommand.toString())
+    const refusal = this.lookupErrorRefusal(definition, ctx)
     // EXEC itself with bad arity (e.g. `EXEC foo`) discards the transaction
     // immediately and replies EXECABORT, matching Redis' execCommandAbort, even
     // without MULTI (the watched keys are dropped too). It is distinct from a
@@ -336,12 +339,27 @@ export class CommandExecutor {
         ctx,
         {},
       )
-      const abortError = new ExecCommandAbortError(err.message)
-      return RedisResult.error(abortError.message, abortError.code)
+      return (
+        refusal ?? RedisResult.fromError(new ExecCommandAbortError(err.message))
+      )
     }
 
     ctx.session.markTransactionDirty()
-    return RedisResult.fromError(err)
+    return refusal ?? RedisResult.fromError(err)
+  }
+
+  /** What a policy answers instead of a lookup error, if any does. */
+  private lookupErrorRefusal(
+    definition: CommandDefinition<unknown> | undefined,
+    ctx: RedisExecutionContext,
+  ): RedisResult | undefined {
+    for (const policy of this.policies) {
+      const refusal = policy.onLookupError?.(definition, ctx)
+      if (refusal) {
+        return refusal
+      }
+    }
+    return undefined
   }
 
   /**

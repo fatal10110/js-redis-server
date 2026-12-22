@@ -1,4 +1,4 @@
-import type { CommandPlan } from '../command-definition'
+import type { CommandDefinition, CommandPlan } from '../command-definition'
 import type { RedisExecutionContext } from '../redis-context'
 import type { RedisResult } from '../redis-result'
 
@@ -15,6 +15,18 @@ export interface ExecutionPolicy {
    * shows a refused one.
    */
   readonly rejectsBeforeCall?: boolean
+
+  /**
+   * Runs when the command lookup refuses a client's command (unknown command
+   * or subcommand, wrong arity), so there is no plan for `beforeExecute`: a
+   * policy whose check real Redis makes ahead of the lookup's returns its own
+   * refusal to answer instead. `definition` is `undefined` for an unknown
+   * command.
+   */
+  onLookupError?(
+    definition: CommandDefinition<unknown> | undefined,
+    ctx: RedisExecutionContext,
+  ): PolicyResult
 
   /**
    * Runs before the command's own `execute`. Returning a {@link RedisResult}

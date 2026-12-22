@@ -162,6 +162,7 @@ export type FeatureId =
   | 'hash.field-ttl-nearest-second'
   | 'hash.field-ttl-count-first'
   | 'hsetex.extended-args'
+  | 'auth.before-command-lookup'
   | 'timeout.ceil-ms'
   | 'lpos.rank-range-check'
   | 'geo.unit-case-folding'
