@@ -97,10 +97,11 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // included; 6.2 takes any long long, `value is not an integer or out of
   // range` otherwise, and ID 0 means no id filter. Valkey forked with 7.0's.
   'client.kill.id-positive': { redis: '7.0.0', valkey: '7.2.0' },
-  // Valkey 9.0 takes a list of ids after one CLIENT KILL ID and stops at the
-  // first non-integer (`parseClientFiltersOrReply`): `ID 1 2` kills both,
-  // `ID abc` is a syntax error and a trailing `ID` matches nothing.
-  'client.kill.id-list': { valkey: '9.0.0' },
+  // Valkey 8.1 takes a list of ids after one CLIENT KILL ID and stops at the
+  // first non-integer (`parseClientFiltersOrReply`, valkey@8.1.0
+  // networking.c:3614): `ID 1 2` kills both, `ID abc` is a syntax error and a
+  // trailing `ID` matches nothing.
+  'client.kill.id-list': { valkey: '8.1.0' },
   // Valkey 8.0 accepts `primary` as a client type name next to `master`
   // (`getClientTypeByName`); Redis and Valkey 7.2 answer `Unknown client type`.
   'client.kill.type-primary': { valkey: '8.0.0' },
@@ -908,4 +909,15 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // goes by the command's pubsub flag, which SUNSUBSCRIBE has. Same probes
   // (#696).
   'cluster.sunsubscribe-routed-as-key': { redis: '7.4.0' },
+  // CLIENT LIST takes the filters of CLIENT KILL, combined and with ID as a set
+  // (valkey@8.1.0 networking.c:3797); before, TYPE with one value or ID with a
+  // list, an id that is no integer being `Invalid client ID`. Probed on
+  // redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey-server 8.0.0,
+  // 8.1.0, 9.0.0 (#714).
+  'client.list.kill-filters': { valkey: '8.1.0' },
+  // INFO's `# Latencystats` (redis@7.0.0 server.c; absent from 6.2.14), and
+  // `# Threads` and `# Keysizes`, which are in the default selection of Redis
+  // 8.0 (redis@8.0.0 server.c:6036) and in no Valkey. Same probes (#714).
+  'info.latencystats': { redis: '7.0.0', valkey: '7.2.0' },
+  'info.redis8-sections': { redis: '8.0.0' },
 }

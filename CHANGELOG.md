@@ -276,6 +276,24 @@ so the PR body is not a durable home for a breaking-change note.
   command defined with one build of `core` reports its argument errors on an
   executor of the other, and `instanceof` with an exported error class holds for
   an error any of the builds threw.
+- `CLIENT LIST` takes `TYPE` and `ID` ([#714]), with the errors of each version;
+  they were a wrong number of arguments. The Valkey 9.0 profile combines the
+  `CLIENT KILL` filters there, as Valkey does from 8.1.
+- INFO prints the sections of the profile's version in the real order ([#714]):
+  `everything` is no longer empty, `all` adds `commandstats` and `latencystats`,
+  the default selection has `Modules` and `Errorstats` (and `Threads` and
+  `Keysizes` on Redis 8.0), several sections come once each, and `INFO sentinel`
+  is empty. `tcp_port`, `process_id`, `connected_clients` and
+  `rejected_connections` are the server's own, and `maxclients`, `maxmemory`,
+  `maxmemory_human` and `maxmemory_policy` are new.
+- `CONFIG SET maxclients` is enforced ([#714]): a TCP connection past the limit
+  gets `-ERR max number of clients reached` and is closed.
+- `CONFIG GET` and `CONFIG SET` know `port`, `bind`, `appendfsync` and
+  `cluster-enabled` ([#714]). The listener cannot be moved: another `port` or
+  `bind` fails as on a real server that cannot listen there.
+- `PUBSUB NUMPAT` counts a pattern several clients subscribe to once ([#714]).
+- `COMMAND LIST FILTERBY ACLCAT` filters by ACL category on Redis 7.0+ and
+  Valkey, where it was a syntax error ([#714]).
 
 ### Added
 
@@ -2861,6 +2879,7 @@ requests they contain.
 [#709]: https://github.com/fatal10110/js-redis-server/issues/709
 [#710]: https://github.com/fatal10110/js-redis-server/issues/710
 [#711]: https://github.com/fatal10110/js-redis-server/issues/711
+[#714]: https://github.com/fatal10110/js-redis-server/issues/714
 [unreleased]: https://github.com/fatal10110/js-redis-server/compare/v0.5.0...HEAD
 [0.5.0]: https://github.com/fatal10110/js-redis-server/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/fatal10110/js-redis-server/compare/v0.3.0...v0.4.0

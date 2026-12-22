@@ -198,27 +198,31 @@ function commandList(
   args: CommandArgs,
   ctx: RedisExecutionContext,
 ): RedisResult {
-  let names = allCommandInfos(ctx).map(info => info.name)
+  let infos = allCommandInfos(ctx)
 
   if (args.args.length > 0) {
-    if (
-      args.args.length !== 3 ||
-      !equalsAscii(args.args[0], 'filterby') ||
-      (!equalsAscii(args.args[1], 'pattern') &&
-        !equalsAscii(args.args[1], 'module'))
-    ) {
+    if (args.args.length !== 3 || !equalsAscii(args.args[0], 'filterby')) {
       throw errors.syntax()
     }
 
-    if (equalsAscii(args.args[1], 'module')) {
-      names = []
+    const [, filter, value] = args.args
+    if (equalsAscii(filter, 'module')) {
+      infos = []
+    } else if (equalsAscii(filter, 'aclcat')) {
+      // Named without the `@`; an unknown category matches nothing.
+      const category = `@${asciiLowerCase(value.toString('latin1'))}`
+      infos = infos.filter(info => info.categories.includes(category))
+    } else if (equalsAscii(filter, 'pattern')) {
+      const pattern = value.toString()
+      infos = infos.filter(info => globMatches(pattern, info.name))
     } else {
-      const pattern = args.args[2].toString()
-      names = names.filter(name => globMatches(pattern, name))
+      throw errors.syntax()
     }
   }
 
-  return RedisResult.create(RedisValue.array(names.map(bulkString)))
+  return RedisResult.create(
+    RedisValue.array(infos.map(info => bulkString(info.name))),
+  )
 }
 
 function commandInfoSubcommand(
