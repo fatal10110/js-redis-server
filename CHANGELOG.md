@@ -158,6 +158,30 @@ so the PR body is not a durable home for a breaking-change note.
   isn't allowed for a DENY BLOCKING client` instead of subscribing.
 - A client blocked in BLPOP and the like no longer makes every write to its keys
   copy the whole value ([#691]).
+- GEO commands read a sorted set with any scores ([#687]). A fractional,
+  infinite or huge score, such as the distances `STOREDIST` writes, answered
+  `internal server error` and closed the connection, and a negative one gave a
+  position off the map. Every score now decodes to the position real servers
+  give.
+- GEO searches scan the same geohash cells as real Redis ([#707]). A center at
+  longitude 180 no longer finds members across the antimeridian, a negative
+  score is never found, and unsorted replies (and `COUNT n ANY`) come in the
+  order of the cells. Positions are clamped to the coordinate limits, so
+  `GEOADD k 180 0 a` reads back as `180`, and members at the same distance keep
+  their order under `DESC`.
+- `STOREDIST` scores are computed with the C library's rounding of sin, cos and
+  asin rather than V8's ([#707]): about 0.3% of them still differ from a real
+  server in the last digit, down from about 6%.
+- ZINTER, ZINTERSTORE, ZUNION and ZUNIONSTORE combine their sources from the
+  smallest to the largest, and an intersection ignores a NaN (`inf` with weight
+  0) from any source but the first of them ([#707]).
+- The ZUNION family and ZINTERCARD answer `WRONGTYPE` before any error in the
+  options after the keys ([#707]). `WEIGHTS` with fewer arguments after it than
+  there are keys is a `syntax error`, whatever those arguments are.
+- ZRANGE, ZREVRANGE and ZRANGESTORE by rank accept, and ignore, a `LIMIT` whose
+  count is -1 ([#707]).
+- ZSCAN on Redis 7.0 spells a large integral score of a small sorted set as an
+  integer, `100000000000000000` rather than `1e+17` ([#707]).
 - WATCH follows key expiry as real servers do ([#699]). A watched key that
   expires before EXEC aborts it even when nothing has removed the key yet; it
   used to depend on the 100 ms expiry sweep. From Redis 7.0 and on every Valkey,
@@ -2726,6 +2750,8 @@ requests they contain.
 [#718]: https://github.com/fatal10110/js-redis-server/issues/718
 [#691]: https://github.com/fatal10110/js-redis-server/issues/691
 [#708]: https://github.com/fatal10110/js-redis-server/issues/708
+[#687]: https://github.com/fatal10110/js-redis-server/issues/687
+[#707]: https://github.com/fatal10110/js-redis-server/issues/707
 [#699]: https://github.com/fatal10110/js-redis-server/issues/699
 [unreleased]: https://github.com/fatal10110/js-redis-server/compare/v0.5.0...HEAD
 [0.5.0]: https://github.com/fatal10110/js-redis-server/compare/v0.4.0...v0.5.0
