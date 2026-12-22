@@ -395,8 +395,8 @@ function formatClientLine(
 /**
  * The `flags=` letters, in `catClientInfoString`'s order, for the states this
  * server models: `O` MONITOR, `P` subscribed, `x` in MULTI (until its EXEC
- * has run), `b` blocked, `d` a WATCHed key changed, `r` READONLY (cluster),
- * `e` CLIENT NO-EVICT, `T` CLIENT NO-TOUCH; `N` for none.
+ * has run), `b` blocked, `d` a WATCHed key changed, `c` a close still pending
+ * (QUIT under CLIENT REPLY OFF), `r` READONLY (cluster), `e` CLIENT NO-EVICT, `T` CLIENT NO-TOUCH; `N` for none.
  */
 function clientFlags(
   session: RedisClientSession,
@@ -412,6 +412,7 @@ function clientFlags(
   if (tracking.brokenRedirect) flags += 'R'
   if (tracking.bcast) flags += 'B'
   if (session.isWatchDirty()) flags += 'd'
+  if (session.closePending) flags += 'c'
   if (session.clusterReadOnly) flags += 'r'
   if (noEvictClients.has(session)) flags += 'e'
   if (noTouchClients.has(session)) flags += 'T'
@@ -1327,7 +1328,7 @@ export const clientCommand = defineCommand({
 
       for (const victim of victims) {
         if (victim !== ctx.session) {
-          victim.disconnect('client kill')
+          victim.kill('client kill')
         }
       }
 
@@ -1340,10 +1341,7 @@ export const clientCommand = defineCommand({
 
       // `disconnect` keeps what the client had already pipelined from
       // running, also when EXEC runs this and hands it on with its own reply.
-      return RedisResult.create(reply, {
-        disconnect: true,
-        afterReply: () => ctx.session.disconnect('client kill'),
-      })
+      return RedisResult.create(reply, { disconnect: true })
     }
 
     if (subcommand === 'id') {

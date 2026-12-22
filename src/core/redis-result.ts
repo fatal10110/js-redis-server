@@ -10,6 +10,18 @@ export type RedisResultOptions = {
    * replies of the same batch that are not written yet.
    */
   dropOutput?: boolean
+  /**
+   * In place of `close` / `disconnect` when CLIENT REPLY dropped the reply of
+   * the closing command: real Redis closes once that reply is written
+   * (`CLIENT_CLOSE_AFTER_REPLY`), so with none the connection stays open, its
+   * input ignored.
+   */
+  closePending?: boolean
+  /**
+   * An EXEC array cut short by a CLIENT KILL of its own connection: the header
+   * counts more items than follow, so no client gets this reply.
+   */
+  incomplete?: boolean
   afterReply?: () => void
   /**
    * Frames `encoded` already carries after `value` — the 2nd..Nth confirmation

@@ -87,7 +87,19 @@ export interface RedisClientSession {
   resetPushProducers(): void
   readonly monitoring: boolean
   startMonitor(frame: (event: RedisMonitorCommandEvent) => RedisResult): void
+  /** Close the connection once the output made so far is written. */
   disconnect(reason?: string): void
+  /**
+   * CLIENT KILL by another client (`freeClient`): the connection is gone at
+   * once. Its blocked command is not served any more, and output not written
+   * yet is dropped.
+   */
+  kill(reason?: string): void
+  /**
+   * A command closed the connection but its reply was dropped (CLIENT REPLY),
+   * so it stays open (`flags=c`), with its input ignored.
+   */
+  readonly closePending: boolean
   /**
    * Report an exception that is a bug in this server, not a Redis error: to
    * the connection's logger, else to `console.error`.
