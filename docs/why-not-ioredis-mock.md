@@ -8,7 +8,7 @@ same fault line: they fake the **client API**, not the **protocol**. That
 choice causes most of the pain people run into.
 
 `js-redis-server` takes the other path: it's a real RESP2/RESP3 server that
-runs in-memory, in-process, with zero external dependencies. Your client talks
+runs in-memory, in-process, with no external services to install. Your client talks
 to it exactly like it would talk to real Redis — because as far as the wire is
 concerned, it *is* Redis.
 
@@ -58,8 +58,9 @@ Practically, that means:
   etc. come from the same code paths real Redis uses to generate them, because
   the server is generating real RESP error replies, not JS exceptions shaped
   to look like them.
-- **Zero external dependencies, in-process** — no Docker, no real Redis
-  install, spins up and tears down in milliseconds inside your test suite.
+- **In-process, no external services** — no Docker, no real Redis install,
+  spins up and tears down in milliseconds inside your test suite. Its one
+  runtime npm dependency is `lua-redis-wasm`, which runs Lua scripts.
 
 ## Who this is for
 

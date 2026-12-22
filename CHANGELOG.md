@@ -431,6 +431,14 @@ so the PR body is not a durable home for a breaking-change note.
   and `SINTERCARD ... LIMIT` stops at its limit. On a sorted set of 100,000
   members `ZRANGE z 0 9` takes about 0.1 ms instead of 22. A single
   `SRANDMEMBER`, `HRANDFIELD` or `ZRANDMEMBER` no longer copies the collection.
+- Docs: `docs/API.md` states what the Valkey presets target (Valkey 8.0.0 and
+  9.0.0, not a release line) and that `HGETDEL` is modeled from Valkey 9.1.0
+  ([#656]).
+- Docs: stale statements corrected (Node.js 22.6+, what `createIoredisMock`
+  returns on `ioredis@6`, the one runtime dependency, the mock test backend in
+  `AGENTS.md`), `docs/ARCHITECTURE.md` links name symbols instead of line
+  numbers, and `docs/TESTING.md` shows expiry under `node:test` fake timers
+  ([#720]).
 
 ### Added
 
@@ -3044,3 +3052,5 @@ requests they contain.
 [0.5.0]: https://github.com/fatal10110/js-redis-server/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/fatal10110/js-redis-server/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/fatal10110/js-redis-server/releases/tag/v0.3.0
+[#656]: https://github.com/fatal10110/js-redis-server/issues/656
+[#720]: https://github.com/fatal10110/js-redis-server/issues/720
