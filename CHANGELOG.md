@@ -226,6 +226,13 @@ so the PR body is not a durable home for a breaking-change note.
   duplicates, with ioredis 5 and 6 ([#697]). ioredis' cluster subscriber
   connection opened a real TCP socket to the node's address, so the call failed or
   reached whatever listened there.
+- `createInMemoryClient()`, `createInMemoryRedis()` and `createNodeRedisMock()`
+  no longer share memory with the keyspace ([#709]). Reusing a `Buffer` after
+  passing it to RPUSH, SADD, ZADD, HSET, XADD, LSET and others used to change the
+  stored value, and could leave a hash whose HGETALL listed a field HEXISTS
+  denied; with `returnBuffers: true`, so did writing to a `Buffer` read by HGET,
+  HGETALL and the other hash reads. Arguments and replies are now copies, as they
+  are over a socket.
 
 ### Added
 
@@ -2795,6 +2802,7 @@ requests they contain.
 [#717]: https://github.com/fatal10110/js-redis-server/issues/717
 [#695]: https://github.com/fatal10110/js-redis-server/issues/695
 [#697]: https://github.com/fatal10110/js-redis-server/issues/697
+[#709]: https://github.com/fatal10110/js-redis-server/issues/709
 [unreleased]: https://github.com/fatal10110/js-redis-server/compare/v0.5.0...HEAD
 [0.5.0]: https://github.com/fatal10110/js-redis-server/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/fatal10110/js-redis-server/compare/v0.3.0...v0.4.0
