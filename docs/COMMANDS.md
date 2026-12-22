@@ -753,8 +753,10 @@ exceptions:
 
 Subscribed connections enforce Redis' restricted command mode: only subscribe,
 unsubscribe, `PING`, `RESET`, and `QUIT` are accepted until all subscriptions
-are removed. Pub/Sub state is process-local to the `RedisServerState` instance;
-cluster-wide fan-out between separate mock cluster nodes is not implemented.
+are removed. Subscriptions belong to the node a client subscribed on. In a
+cluster `PUBLISH` reaches the subscribers of every node, and its reply counts
+those of the publishing node only; `SPUBLISH`, keyspace notifications and the
+`PUBSUB` counters stay on their node.
 
 #### Keyspace notifications
 

@@ -253,6 +253,7 @@ function createClusterNodeStates(
     )
   }
 
+  RedisServerState.connectClusterNodes([...states.values()])
   return states
 }
 
