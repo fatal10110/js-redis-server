@@ -331,7 +331,13 @@ function: a key with an empty first hash tag (`{}{foo}`) hashes whole. The
 that, so those clients get a `MOVED` for such keys, as from a real cluster
 ([testing guide](TESTING.md#cluster-mocks)). Replicas never "own" a slot for
 routing purposes — a keyed command sent directly to a replica is redirected to
-its master. Inside
+its master, unless the client sent `READONLY` and the command is not a write, or
+it is a shard pub/sub command. A keyless write (`FLUSHALL`, `FUNCTION LOAD`), and
+any write a script on a replica makes, is refused with `-READONLY`; whether a
+call is a write is
+[`isWriteCommand`](../src/core/write-command.ts), which reads the real command
+table and the flags a script or function declares. Function libraries replicate
+to the replicas like the keyspace does ([`src/cluster.ts`](../src/cluster.ts)). Inside
 a transaction, the slot of the _first_ keyed command is pinned per-session in a
 `WeakMap` so every subsequent queued command must hash to the same slot.
 

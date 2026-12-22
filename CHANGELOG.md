@@ -220,8 +220,8 @@ so the PR body is not a durable home for a breaking-change note.
 - In a cluster, PUBLISH from any node, master or replica, reaches the channel
   and pattern subscribers of every node, also from MULTI and from a script
   ([#695]); it reached the publishing node only. The reply still counts the
-  receivers of that node, and keyspace notifications, SPUBLISH and the PUBSUB
-  counters stay on their node, as on every supported Redis and Valkey version.
+  receivers of that node, and keyspace notifications and the PUBSUB counters
+  stay on their node, as on every supported Redis and Valkey version.
 - `subscribe` and `psubscribe` work on `createIoredisMock({ cluster })` and on its
   duplicates, with ioredis 5 and 6 ([#697]). ioredis' cluster subscriber
   connection opened a real TCP socket to the node's address, so the call failed or
@@ -241,6 +241,18 @@ so the PR body is not a durable home for a breaking-change note.
   state still starts over on each call.
 - `FUNCTION RESTORE` of an existing library answers `Library x already exists`,
   without quotes, as real servers do ([#694]).
+- A cluster replica refuses writes without a key (`FLUSHALL`, `FLUSHDB`,
+  `FUNCTION LOAD` / `DELETE` / `RESTORE` / `FLUSH`), the writes of a script, and a
+  script or function that does not declare `no-writes`, with `-READONLY You can't
+  write against a read only replica.` ([#696]). It ran them, and lost the data its
+  master still had.
+- A cluster replica serves what real ones do instead of answering `MOVED`
+  ([#696]): `EVAL`, `EVALSHA`, `FCALL` and `WATCH` for a client that sent
+  `READONLY`, and `SSUBSCRIBE` and `SPUBLISH` for any client. `SPUBLISH` reaches
+  the shard subscribers of the master and of every replica, and function
+  libraries replicate. As on real servers, `EXEC` of a queued `SPUBLISH` is still
+  `MOVED` on Redis 7.0 / 7.2, and `SUNSUBSCRIBE` is routed like a keyed command on
+  Redis 7.4+.
 - `createInMemoryClient()`, `createInMemoryRedis()` and `createNodeRedisMock()`
   no longer share memory with the keyspace ([#709]). Reusing a `Buffer` after
   passing it to RPUSH, SADD, ZADD, HSET, XADD, LSET and others used to change the
@@ -2858,6 +2870,7 @@ requests they contain.
 [#699]: https://github.com/fatal10110/js-redis-server/issues/699
 [#717]: https://github.com/fatal10110/js-redis-server/issues/717
 [#695]: https://github.com/fatal10110/js-redis-server/issues/695
+[#696]: https://github.com/fatal10110/js-redis-server/issues/696
 [#697]: https://github.com/fatal10110/js-redis-server/issues/697
 [#693]: https://github.com/fatal10110/js-redis-server/issues/693
 [#694]: https://github.com/fatal10110/js-redis-server/issues/694

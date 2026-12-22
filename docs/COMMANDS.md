@@ -766,8 +766,10 @@ Subscribed connections enforce Redis' restricted command mode: only subscribe,
 unsubscribe, `PING`, `RESET`, and `QUIT` are accepted until all subscriptions
 are removed. Subscriptions belong to the node a client subscribed on. In a
 cluster `PUBLISH` reaches the subscribers of every node, and its reply counts
-those of the publishing node only; `SPUBLISH`, keyspace notifications and the
-`PUBSUB` counters stay on their node.
+those of the publishing node only. `SPUBLISH` does the same within the shard, a
+master and its replicas, any of which takes `SSUBSCRIBE` and `SPUBLISH` for the
+shard's slots. Keyspace notifications and the `PUBSUB` counters stay on their
+node.
 
 #### Keyspace notifications
 

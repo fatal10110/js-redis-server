@@ -900,4 +900,18 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // ...` instead of `Library names ...` (valkey@8.1.0 functions.c:1028-1037).
   // Same probes (#693).
   'function.names-checked-after-load': { valkey: '8.1.0' },
+  // EXEC of a queue with a shard pub/sub command is routed as one itself, so a
+  // replica serves it and its channels are not looked up as keys of a slot
+  // open for resharding: `pubsubshard_included` counts the queue from redis
+  // 7.4.0 (cluster.c:1009-1014) and valkey 8.0.0 (cluster.c:1019). Redis 7.0 /
+  // 7.2 and valkey 7.2 (cluster.c:7285) look at EXEC only: MOVED, ASK. Probed
+  // on 3-node clusters of redis 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey
+  // 8.0.0, 9.0.0 (#696).
+  'cluster.exec-shard-pubsub': { redis: '7.4.0', valkey: '8.0.0' },
+  // The same redis change counts the commands that publish to or subscribe
+  // channels, which leaves SUNSUBSCRIBE out: its channels are routed like keys
+  // (a replica answers MOVED without READONLY, a migrating slot ASK). Valkey
+  // goes by the command's pubsub flag, which SUNSUBSCRIBE has. Same probes
+  // (#696).
+  'cluster.sunsubscribe-routed-as-key': { redis: '7.4.0' },
 }

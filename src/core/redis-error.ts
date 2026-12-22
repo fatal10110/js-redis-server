@@ -754,6 +754,12 @@ export const errors = Object.freeze({
     new RedisCommandError(
       'Please specify two strings: STRINGS or KEYS options are mandatory',
     ),
+  /** A write sent to a replica (`shared.roslaveerr`). */
+  readOnlyReplica: () =>
+    new RedisCommandError(
+      "You can't write against a read only replica.",
+      'READONLY',
+    ),
 })
 
 /**

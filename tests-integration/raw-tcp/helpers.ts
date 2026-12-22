@@ -136,3 +136,33 @@ export async function rawSlotOwner(
   }
   return { host: host ?? '127.0.0.1', port }
 }
+
+/**
+ * The port of `key`'s master, and of that master's replicas. From CLUSTER
+ * NODES: CLUSTER SLOTS leaves out a replica whose replication offset has not
+ * been gossiped yet (redis@8.0.0 src/cluster.c:1405-1421).
+ */
+export async function rawShard(
+  ports: number[],
+  key: string,
+): Promise<{ master: number; replicas: number[] }> {
+  const master = (await rawSlotOwner(ports, key)).port
+  const conn = await RawRedisConnection.connect('127.0.0.1', ports[0])
+  try {
+    conn.write(commandFrame('CLUSTER', 'NODES'))
+    const nodes = respText(await conn.readFrame())
+      .trim()
+      .split('\n')
+      .map(line => {
+        const [id, address, , masterId] = line.split(' ')
+        return { id, port: Number(/:(\d+)@/.exec(address)?.[1]), masterId }
+      })
+    const owner = nodes.find(node => node.port === master)
+    assert.ok(owner)
+    const replicas = nodes.filter(node => node.masterId === owner.id)
+    assert.ok(replicas.length > 0)
+    return { master, replicas: replicas.map(node => node.port) }
+  } finally {
+    conn.close()
+  }
+}
