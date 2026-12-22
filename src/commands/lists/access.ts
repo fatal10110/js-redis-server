@@ -14,7 +14,7 @@ export const llenCommand = defineCommand({
   flags: ['readonly', 'fast'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const list = ctx.db.getList(args.key)
+    const list = ctx.db.readList(args.key)
     return integer(list ? list.values.length : 0)
   },
 })
@@ -29,7 +29,7 @@ export const lrangeCommand = defineCommand({
   flags: ['readonly'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const list = ctx.db.getList(args.key)
+    const list = ctx.db.readList(args.key)
     if (!list || list.values.length === 0) return array([])
 
     let start = resolveIndex(args.start, list.values.length)
@@ -54,7 +54,7 @@ export const lindexCommand = defineCommand({
   flags: ['readonly'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const list = ctx.db.getList(args.key)
+    const list = ctx.db.readList(args.key)
     if (!list) return bulk(null)
 
     const length = BigInt(list.values.length)
@@ -76,7 +76,7 @@ export const lsetCommand = defineCommand({
   flags: ['write'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const list = ctx.db.getList(args.key)
+    const list = ctx.db.readList(args.key)
     if (!list) throw errors.noSuchKey()
 
     const index = parseInt64Token(args.index)
@@ -112,7 +112,7 @@ export const lremCommand = defineCommand({
       throw errors.longMinOutOfRange()
     }
 
-    const list = ctx.db.getList(args.key)
+    const list = ctx.db.readList(args.key)
     if (!list) return integer(0)
 
     const count = clampInt64(args.count)
@@ -135,7 +135,7 @@ export const ltrimCommand = defineCommand({
   flags: ['write'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const list = ctx.db.getList(args.key)
+    const list = ctx.db.readList(args.key)
     if (!list) return ok()
 
     const result = ctx.db.updateList(args.key, list => {

@@ -453,6 +453,12 @@ the master's replicated deletion. `getLiveEntry` still calls
 [`evictIfExpired`](../src/state/database.ts) on reads that encounter an
 expired key before the next sweep. Either path deletes the entry and emits an
 `evict` mutation event so `WATCH` observes expiry exactly like a real delete.
+The sweep keeps a lower bound on the earliest key deadline and on each hash's
+earliest field deadline, so a tick with nothing due walks no key.
+Commands look values up with `RedisDatabase.read*()`, which returns the stored
+value itself behind a read-only type (`StoredView`); `get*()` returns a deep
+copy. A stored `Buffer` is replaced, never changed in place, so a reply can
+hold it until it is encoded (#690).
 A `flush` reaches the per-key listeners of the keys it removed only.
 Every mutation (`write`/`delete`/`expire`/`persist`/`evict`/`flush`/`notify`/`propagate`)
 flows through [`RedisMutationBus.emit`](../src/state/mutation-events.ts#L102),

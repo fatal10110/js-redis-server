@@ -39,7 +39,7 @@ export const lpushxCommand = defineCommand({
   flags: ['write', 'denyoom', 'fast'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const list = ctx.db.getList(args.key)
+    const list = ctx.db.readList(args.key)
     if (!list) return integer(0)
 
     const len = ctx.db.updateList(args.key, list => list.pushLeft(args.values))
@@ -56,7 +56,7 @@ export const rpushxCommand = defineCommand({
   flags: ['write', 'denyoom', 'fast'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const list = ctx.db.getList(args.key)
+    const list = ctx.db.readList(args.key)
     if (!list) return integer(0)
 
     const len = ctx.db.updateList(args.key, list => list.pushRight(args.values))

@@ -76,7 +76,7 @@ function executeGeoRadiusByMember(
   ctx: RedisExecutionContext,
 ) {
   const profile = ctx.server.profile
-  const zset = ctx.db.getSortedSet(args.key)
+  const zset = ctx.db.readSortedSet(args.key)
   let center: GeoCenter | undefined
   let by: GeoBy | undefined
   if (zset) {

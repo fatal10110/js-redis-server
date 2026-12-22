@@ -65,11 +65,14 @@ export class TrackedHashData {
   /**
    * @param onFieldExpiry told every field deadline this write sets, so the
    *   database can schedule active field expiry without rescanning the hash.
+   * @param mayHaveExpired false when no field can be past its deadline, so
+   *   `size` and `entries()` need not walk the hash to drop expired ones.
    */
   constructor(
     private readonly hash: RedisHashData,
     private readonly tracker: KeyspaceMutationTracker,
     private readonly onFieldExpiry: (expiresAt: Int64) => void = () => {},
+    private readonly mayHaveExpired: () => boolean = () => true,
   ) {}
 
   get size(): number {
@@ -189,6 +192,8 @@ export class TrackedHashData {
   }
 
   private deleteExpiredFields(): void {
+    if (!this.mayHaveExpired()) return
+
     const now = Date.now()
     let deleted = false
 

@@ -108,7 +108,7 @@ export const setCommand = defineCommand({
 
     if (args.get) {
       if (existingType === 'string') {
-        oldValue = ctx.db.getString(args.key)
+        oldValue = ctx.db.readString(args.key)
       } else if (existingType !== null) {
         throw new WrongTypeRedisError()
       }
@@ -171,7 +171,7 @@ export const mgetCommand = defineCommand({
       RedisValue.array(
         args.keys.map(key => {
           const value =
-            ctx.db.getType(key) === 'string' ? ctx.db.getString(key) : null
+            ctx.db.getType(key) === 'string' ? ctx.db.readString(key) : null
           return RedisValue.bulkString(value)
         }),
       ),
@@ -520,12 +520,12 @@ export const setrangeCommand = defineCommand({
 
     const current = existing ?? Buffer.alloc(0)
     const requiredSize = Number(args.offset) + args.value.length
-    const target =
-      requiredSize > current.length
-        ? allocateStringBuffer(requiredSize)
-        : current
-
-    if (target !== current) {
+    // Never the stored buffer itself, which an earlier reply may still hold.
+    const grown = requiredSize > current.length
+    const target = grown
+      ? allocateStringBuffer(requiredSize)
+      : Buffer.from(current)
+    if (grown) {
       current.copy(target, 0)
     }
 

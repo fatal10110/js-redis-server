@@ -5,6 +5,7 @@ import type { StreamLagRules } from '../../state/stream-groups'
 import type {
   RedisStreamConsumerGroup,
   RedisStreamData,
+  StoredView,
   StreamId,
 } from '../../state/data-types'
 import { bufferId, cloneStreamId, maxStreamId } from './ids'
@@ -44,7 +45,15 @@ export function updateMaxDeletedId(
 export function streamGroup(
   stream: RedisStreamData,
   groupName: Buffer,
-): RedisStreamConsumerGroup | null {
+): RedisStreamConsumerGroup | null
+export function streamGroup(
+  stream: StoredView<RedisStreamData>,
+  groupName: Buffer,
+): StoredView<RedisStreamConsumerGroup> | null
+export function streamGroup(
+  stream: StoredView<RedisStreamData>,
+  groupName: Buffer,
+): StoredView<RedisStreamConsumerGroup> | null {
   return stream.groups.get(bufferId(groupName)) ?? null
 }
 
@@ -53,7 +62,19 @@ export function requireStreamGroup(
   key: Buffer,
   groupName: Buffer,
   commandName?: string,
-): RedisStreamConsumerGroup {
+): RedisStreamConsumerGroup
+export function requireStreamGroup(
+  stream: StoredView<RedisStreamData> | null,
+  key: Buffer,
+  groupName: Buffer,
+  commandName?: string,
+): StoredView<RedisStreamConsumerGroup>
+export function requireStreamGroup(
+  stream: StoredView<RedisStreamData> | null,
+  key: Buffer,
+  groupName: Buffer,
+  commandName?: string,
+): StoredView<RedisStreamConsumerGroup> {
   const group = stream ? streamGroup(stream, groupName) : null
   if (!group) {
     throw errors.noSuchStreamGroup(key, groupName, commandName)
@@ -102,7 +123,7 @@ export function createConsumerIfMissing(
 }
 
 export function consumerPendingCount(
-  group: RedisStreamConsumerGroup,
+  group: StoredView<RedisStreamConsumerGroup>,
   consumerId: string,
 ): number {
   let count = 0

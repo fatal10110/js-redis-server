@@ -26,6 +26,7 @@ import {
   type RedisDatabase,
   type RedisServerState,
   type RedisSetData,
+  type StoredView,
 } from '../state'
 import {
   addSetMember,
@@ -50,7 +51,7 @@ export function setEncodingRules(server: RedisServerState): SetEncodingRules {
 }
 
 function getSetMembers(db: RedisDatabase, key: Buffer): Set<string> {
-  const setData = db.getSet(key) // throws WrongTypeRedisError if wrong type
+  const setData = db.readSet(key) // throws WrongTypeRedisError if wrong type
   if (!setData) return new Set()
   return new Set(setData.members.keys())
 }
@@ -73,8 +74,8 @@ function computeInter(sets: Set<string>[]): Set<string> {
  * set, so it empties the result.
  */
 function intersectInOrder(db: RedisDatabase, keys: Buffer[]): Buffer[] {
-  const sets = keys.map(key => db.getSet(key))
-  const present: RedisSetData[] = []
+  const sets = keys.map(key => db.readSet(key))
+  const present: StoredView<RedisSetData>[] = []
   for (const set of sets) {
     if (!set) return []
     present.push(set)
@@ -106,7 +107,7 @@ function unionOrDiff(
 ): RedisSetData {
   const { db } = ctx
   const rules = setEncodingRules(ctx.server)
-  const sets = keys.map(key => db.getSet(key)) // WRONGTYPE for every key first
+  const sets = keys.map(key => db.readSet(key)) // WRONGTYPE for every key first
   const hashtable =
     !store &&
     ctx.server.profile.has('set.union-diff-hashtable') &&
@@ -270,7 +271,7 @@ export const sremCommand = defineCommand({
         if (set.deleteMember(member)) removed++
       }
     })
-    if (removed > 0 && (ctx.db.getSet(args.key)?.members.size ?? 0) === 0) {
+    if (removed > 0 && (ctx.db.readSet(args.key)?.members.size ?? 0) === 0) {
       ctx.db.delete(args.key)
     }
     return integer(removed)
@@ -287,7 +288,7 @@ export const scardCommand = defineCommand({
   flags: ['readonly', 'fast'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const set = ctx.db.getSet(args.key)
+    const set = ctx.db.readSet(args.key)
     return integer(set?.members.size ?? 0)
   },
 })
@@ -302,7 +303,7 @@ export const smembersCommand = defineCommand({
   flags: ['readonly'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const set = ctx.db.getSet(args.key)
+    const set = ctx.db.readSet(args.key)
     if (!set) return setMembers([])
     return setMembers(set.members.values())
   },
@@ -318,7 +319,7 @@ export const sismemberCommand = defineCommand({
   flags: ['readonly', 'fast'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const set = ctx.db.getSet(args.key)
+    const set = ctx.db.readSet(args.key)
     if (!set) return integer(0)
     return integer(set.members.has(args.member.toString('hex')) ? 1 : 0)
   },
@@ -335,7 +336,7 @@ export const smismemberCommand = defineCommand({
   flags: ['readonly', 'fast'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const set = ctx.db.getSet(args.key)
+    const set = ctx.db.readSet(args.key)
 
     return array(
       args.members.map(member =>
@@ -423,7 +424,7 @@ export const srandmemberCommand = defineCommand({
     // The count is checked before the key is looked up.
     const count =
       args.count && clampRandomCount(parseRandomCount(args.count), false)
-    const set = ctx.db.getSet(args.key)
+    const set = ctx.db.readSet(args.key)
 
     if (count === undefined) {
       if (!set || set.members.size === 0) return bulk(null)
@@ -528,7 +529,7 @@ export const smoveCommand = defineCommand({
     // Same key: real Redis only reports membership, touching nothing.
     if (args.source.equals(args.destination)) {
       return integer(
-        ctx.db.getSet(args.source)?.members.has(args.member.toString('hex'))
+        ctx.db.readSet(args.source)?.members.has(args.member.toString('hex'))
           ? 1
           : 0,
       )

@@ -1,4 +1,9 @@
-import type { HashEncoding, RedisHashData, RedisHashField } from './data-types'
+import type {
+  HashEncoding,
+  RedisHashData,
+  RedisHashField,
+  StoredView,
+} from './data-types'
 
 export type { HashEncoding }
 
@@ -43,7 +48,7 @@ export const DEFAULT_HASH_ENCODING_RULES: HashEncodingRules = {
 }
 
 /** The encoding a real server would hold `hash` in. */
-export function hashEncoding(hash: RedisHashData): HashEncoding {
+export function hashEncoding(hash: StoredView<RedisHashData>): HashEncoding {
   return hash.encoding ?? 'listpack'
 }
 

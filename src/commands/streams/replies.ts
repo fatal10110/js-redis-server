@@ -20,7 +20,10 @@ export function streamIdValue(id: StreamId): RedisValue {
   return bulkString(formatStreamId(id))
 }
 
-export function entryToReply(id: StreamId, fields: Buffer[]): RedisValue {
+export function entryToReply(
+  id: StreamId,
+  fields: readonly Buffer[],
+): RedisValue {
   return RedisValue.array([
     RedisValue.bulkString(Buffer.from(formatStreamId(id))),
     RedisValue.array(fields.map(part => RedisValue.bulkString(part))),

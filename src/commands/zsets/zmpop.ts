@@ -121,7 +121,7 @@ export function tryZsetMultiPop(
   db: RedisDatabase,
 ): RedisResult | null {
   for (const key of keys) {
-    const zset = db.getSortedSet(key)
+    const zset = db.readSortedSet(key)
     if (!zset || zset.members.size === 0) continue
 
     const sorted = getSortedMembers(zset)

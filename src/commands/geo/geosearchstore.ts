@@ -47,7 +47,7 @@ export const geosearchstoreCommand = defineCommand({
   flags: ['write', 'denyoom'],
   keys: args => [args.destination, args.source],
   execute: (args, ctx) => {
-    const zset = ctx.db.getSortedSet(args.source)
+    const zset = ctx.db.readSortedSet(args.source)
     // Each FROMMEMBER is looked up where it stood, then any argument error
     // is raised; a missing source deletes the destination and replies `:0`
     // without a lookup.

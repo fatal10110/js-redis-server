@@ -95,7 +95,7 @@ export const zrangebyscoreCommand = defineCommand({
   execute: (args, ctx) => {
     const min = parseScoreBoundArg(args.first, ctx.server.profile)
     const max = parseScoreBoundArg(args.second, ctx.server.profile)
-    const zset = ctx.db.getSortedSet(args.key)
+    const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return array([])
     const matched = getSortedMembers(zset).filter(m =>
       scoreWithinBounds(m.score, min, max),
@@ -116,7 +116,7 @@ export const zrevrangebyscoreCommand = defineCommand({
     // ZREVRANGEBYSCORE takes bounds as `max min`.
     const max = parseScoreBoundArg(args.first, ctx.server.profile)
     const min = parseScoreBoundArg(args.second, ctx.server.profile)
-    const zset = ctx.db.getSortedSet(args.key)
+    const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return array([])
     const matched = getSortedMembers(zset)
       .filter(m => scoreWithinBounds(m.score, min, max))
@@ -159,7 +159,7 @@ export const zremrangebyrankCommand = defineCommand({
   flags: ['write'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const zset = ctx.db.getSortedSet(args.key)
+    const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return integer(0)
     const sorted = getSortedMembers(zset)
     const len = sorted.length
@@ -188,7 +188,7 @@ export const zcountCommand = defineCommand({
   execute: (args, ctx) => {
     const min = parseScoreBoundArg(args.min, ctx.server.profile)
     const max = parseScoreBoundArg(args.max, ctx.server.profile)
-    const zset = ctx.db.getSortedSet(args.key)
+    const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return integer(0)
     let count = 0
     for (const entry of zset.members.values()) {

@@ -91,9 +91,10 @@ function getHllOrThrow(db: RedisDatabase, key: Buffer): Hll | null {
   if (!isHyperLogLogValue(existing)) {
     throw errors.invalidHll()
   }
-  const countStored = (existing[0]! & HLL_COUNT_STORED) !== 0
-  existing[0]! &= ~HLL_COUNT_STORED
-  return { registers: existing, countStored }
+  const registers = Buffer.from(existing)
+  const countStored = (registers[0]! & HLL_COUNT_STORED) !== 0
+  registers[0]! &= ~HLL_COUNT_STORED
+  return { registers, countStored }
 }
 
 // --- PFADD -------------------------------------------------------------

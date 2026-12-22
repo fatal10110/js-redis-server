@@ -6,7 +6,11 @@ import { redisGlobMatch } from '../core/glob'
 import { RedisResult } from '../core/redis-result'
 import { RedisValue } from '../core/redis-value'
 import type { CompatibilityProfile } from '../core/compatibility'
-import type { RedisDataTypeName } from '../state'
+import type {
+  RedisDataTypeName,
+  RedisHashField,
+  RedisSortedSetMember,
+} from '../state'
 import { formatLongDoubleAuto } from '../core/double-format'
 import { hashEncoding } from '../state/hash-encoding'
 import { setEncoding } from '../state/set-encoding'
@@ -48,10 +52,15 @@ type ScanPageOptions = ScanFilter & {
   count?: number
 }
 
-type ScanItem = {
-  matchValue: Buffer
-  values: RedisValue[]
-  type?: RedisDataTypeName
+/**
+ * What a scan walks: the stored items in storage order, and how to read one.
+ * An item's reply is built only once it is known to be on the page (#690).
+ */
+type ScanSource<TItem> = {
+  items: readonly TItem[]
+  id: (item: TItem) => Buffer
+  reply: (item: TItem) => RedisValue[]
+  type?: (item: TItem) => RedisDataTypeName
 }
 
 export const keysCommand = defineCommand({
@@ -65,9 +74,9 @@ export const keysCommand = defineCommand({
     const matches = createMatcher(args.pattern, ctx.server.profile)
     return array(
       ctx.db
-        .entriesSnapshot()
-        .filter(entry => matches(entry.key))
-        .map(entry => RedisValue.bulkString(entry.key)),
+        .keys()
+        .filter(matches)
+        .map(key => RedisValue.bulkString(key)),
     )
   },
 })
@@ -77,15 +86,16 @@ export const scanCommand = defineCommand({
   schema: createScanOptionsSchema(),
   flags: ['readonly', 'random'],
   keys: () => [],
-  execute: (args, ctx) => {
-    const items = ctx.db.entriesSnapshot().map(entry => ({
-      matchValue: entry.key,
-      values: [RedisValue.bulkString(entry.key)],
-      type: entry.value.type,
-    }))
-
-    return pagedScanResult(items, args)
-  },
+  execute: (args, ctx) =>
+    pagedScanResult(
+      {
+        items: ctx.db.readEntries(),
+        id: entry => entry.key,
+        reply: entry => [RedisValue.bulkString(entry.key)],
+        type: entry => entry.value.type,
+      },
+      args,
+    ),
 })
 
 export const hscanCommand = defineCommand({
@@ -94,7 +104,7 @@ export const hscanCommand = defineCommand({
   flags: ['readonly', 'random'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const hash = ctx.db.getHash(args.key)
+    const hash = ctx.db.readHash(args.key)
     if (!hash) {
       return emptyScanResult()
     }
@@ -108,16 +118,18 @@ export const hscanCommand = defineCommand({
     const entries = ctx.db.updateHash(args.key, hash =>
       Array.from(hash.entries()),
     )
-    const items: ScanItem[] = entries.map(({ field, value }) => ({
-      matchValue: field,
-      values: options.noValues
-        ? [RedisValue.bulkString(field)]
-        : [RedisValue.bulkString(field), RedisValue.bulkString(value)],
-    }))
+    const source: ScanSource<RedisHashField> = {
+      items: entries,
+      id: ({ field }) => field,
+      reply: ({ field, value }) =>
+        options.noValues
+          ? [RedisValue.bulkString(field)]
+          : [RedisValue.bulkString(field), RedisValue.bulkString(value)],
+    }
 
     return hashEncoding(hash) === 'hashtable'
-      ? pagedScanResult(items, { cursor: args.cursor, ...options })
-      : wholeScanResult(items, options)
+      ? pagedScanResult(source, { cursor: args.cursor, ...options })
+      : wholeScanResult(source, options)
   },
 })
 
@@ -127,7 +139,7 @@ export const sscanCommand = defineCommand({
   flags: ['readonly', 'random'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const set = ctx.db.getSet(args.key)
+    const set = ctx.db.readSet(args.key)
     if (!set) {
       return emptyScanResult()
     }
@@ -138,17 +150,15 @@ export const sscanCommand = defineCommand({
       'sscan',
       ctx.server.profile,
     )
-    const items: ScanItem[] = []
-    for (const member of set.members.values()) {
-      items.push({
-        matchValue: member,
-        values: [RedisValue.bulkString(member)],
-      })
+    const source: ScanSource<Buffer> = {
+      items: Array.from(set.members.values()),
+      id: member => member,
+      reply: member => [RedisValue.bulkString(member)],
     }
 
     return setEncoding(set) === 'hashtable'
-      ? pagedScanResult(items, { cursor: args.cursor, ...options })
-      : wholeScanResult(items, options)
+      ? pagedScanResult(source, { cursor: args.cursor, ...options })
+      : wholeScanResult(source, options)
   },
 })
 
@@ -176,7 +186,7 @@ export const zscanCommand = defineCommand({
   flags: ['readonly', 'random'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const zset = ctx.db.getSortedSet(args.key)
+    const zset = ctx.db.readSortedSet(args.key)
     if (!zset) {
       return emptyScanResult()
     }
@@ -191,22 +201,21 @@ export const zscanCommand = defineCommand({
     // is stored; a skiplist's scanCallback() spells it with
     // ld2string(…, LD_STR_AUTO), `%.17Lg`, on every version (#512).
     const skiplist = zsetEncoding(zset) === 'skiplist'
-    const items: ScanItem[] = []
-    for (const entry of zsetScanOrder(zset)) {
-      const score = skiplist
-        ? Buffer.from(formatLongDoubleAuto(entry.score))
-        : listpackScoreBuffer(entry.score, ctx.server.profile)
-      items.push({
-        matchValue: entry.member,
-        values: options.noScores
-          ? [RedisValue.bulkString(entry.member)]
-          : [RedisValue.bulkString(entry.member), RedisValue.bulkString(score)],
-      })
+    const source: ScanSource<RedisSortedSetMember> = {
+      items: zsetScanOrder(zset),
+      id: ({ member }) => member,
+      reply: ({ member, score }) => {
+        if (options.noScores) return [RedisValue.bulkString(member)]
+        const text = skiplist
+          ? Buffer.from(formatLongDoubleAuto(score))
+          : listpackScoreBuffer(score, ctx.server.profile)
+        return [RedisValue.bulkString(member), RedisValue.bulkString(text)]
+      },
     }
 
     return skiplist
-      ? pagedScanResult(items, { cursor: args.cursor, ...options })
-      : wholeScanResult(items, options)
+      ? pagedScanResult(source, { cursor: args.cursor, ...options })
+      : wholeScanResult(source, options)
   },
 })
 
@@ -390,7 +399,7 @@ function createMatcher(
 
 /** `shared.emptyscan`: the reply for a keyed scan whose key does not exist. */
 function emptyScanResult(): RedisResult {
-  return wholeScanResult([], {})
+  return scanReply([], 0)
 }
 
 /**
@@ -398,8 +407,11 @@ function emptyScanResult(): RedisResult {
  * every element at once with cursor 0, whatever cursor and COUNT were given.
  * `scanGenericCommand()` pages only a hashtable or a skiplist (#657).
  */
-function wholeScanResult(items: ScanItem[], filter: ScanFilter): RedisResult {
-  return scanReply(items, 0, filter)
+function wholeScanResult<TItem>(
+  source: ScanSource<TItem>,
+  filter: ScanFilter,
+): RedisResult {
+  return scanReply(pageReply(source, source.items, filter), 0)
 }
 
 /**
@@ -414,61 +426,62 @@ function wholeScanResult(items: ScanItem[], filter: ScanFilter): RedisResult {
  * position go out together, as a bucket does. Within a page they keep their
  * storage order.
  */
-function pagedScanResult(
-  items: ScanItem[],
+function pagedScanResult<TItem>(
+  source: ScanSource<TItem>,
   options: ScanPageOptions,
 ): RedisResult {
+  const { items, id } = source
   const from = Number(options.cursor)
-  const left = items
-    .map(item => ({ item, position: scanPosition(item.matchValue) }))
-    .filter(({ position }) => position >= from)
-  const count = options.count ?? DEFAULT_SCAN_COUNT
-  const positions = left.map(({ position }) => position).sort((a, b) => a - b)
-  const last = positions[Math.min(count, positions.length) - 1]
-  const nextCursor = positions.find(position => position > last) ?? 0
-  const page = left
-    .filter(({ position }) => position <= last)
-    .map(({ item }) => item)
+  const positions = new Uint32Array(items.length)
+  for (let i = 0; i < items.length; i++) {
+    positions[i] = scanPosition(id(items[i]))
+  }
 
-  return scanReply(page, nextCursor, options)
+  const left = positions.filter(position => position >= from).sort()
+  if (left.length === 0) return scanReply([], 0)
+
+  const count = options.count ?? DEFAULT_SCAN_COUNT
+  let end = Math.min(count, left.length) - 1
+  const last = left[end]
+  while (left[end] === last) end++
+  const page = items.filter(
+    (_, i) => positions[i] >= from && positions[i] <= last,
+  )
+
+  return scanReply(pageReply(source, page, options), left[end] ?? 0)
 }
 
 /** An element's fixed place in the scan order: its 32-bit FNV-1a hash. */
 function scanPosition(id: Buffer): number {
   let hash = 0x811c9dc5
-  for (const byte of id) {
-    hash = Math.imul(hash ^ byte, 0x01000193)
+  for (let i = 0; i < id.length; i++) {
+    hash = Math.imul(hash ^ id[i], 0x01000193)
   }
   return hash >>> 0
 }
 
-function scanReply(
-  page: ScanItem[],
-  nextCursor: number,
-  filter: ScanFilter,
-): RedisResult {
-  const values = page
-    .filter(item => matchesScanItem(item, filter))
-    .flatMap(item => item.values)
+/** The replies of the page's items that pass MATCH and TYPE. */
+function pageReply<TItem>(
+  source: ScanSource<TItem>,
+  page: readonly TItem[],
+  { match, type }: ScanFilter,
+): RedisValue[] {
+  return page
+    .filter(
+      item =>
+        (match === undefined || match(source.id(item))) &&
+        (type === undefined || source.type?.(item) === type),
+    )
+    .flatMap(source.reply)
+}
 
+function scanReply(values: RedisValue[], nextCursor: number): RedisResult {
   return RedisResult.create(
     RedisValue.array([
       RedisValue.bulkString(Buffer.from(nextCursor.toString())),
       RedisValue.array(values),
     ]),
   )
-}
-
-function matchesScanItem(item: ScanItem, options: ScanFilter): boolean {
-  if (options.match !== undefined && !options.match(item.matchValue)) {
-    return false
-  }
-
-  if (options.type !== undefined && item.type !== options.type) {
-    return false
-  }
-
-  return true
 }
 
 const DEFAULT_SCAN_COUNT = 10

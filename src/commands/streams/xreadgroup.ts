@@ -64,7 +64,7 @@ function resolveGroupStreams(
   ctx: RedisExecutionContext,
 ): XreadGroupStream[] {
   return streams.map(({ key, rawId }) => {
-    requireStreamGroup(ctx.db.getStream(key), key, groupName, 'XREADGROUP')
+    requireStreamGroup(ctx.db.readStream(key), key, groupName, 'XREADGROUP')
     if (rawId === '>') return { key, id: '>' }
     if (
       rawId === '$' ||
@@ -127,7 +127,7 @@ function readGroupEntries(
   const results: [RedisValue, RedisValue][] = []
 
   for (const { key } of streams) {
-    requireStreamGroup(ctx.db.getStream(key), key, groupName, 'XREADGROUP')
+    requireStreamGroup(ctx.db.readStream(key), key, groupName, 'XREADGROUP')
   }
 
   // 7.2+ creates the consumer before it looks for anything to deliver.
@@ -164,7 +164,7 @@ function hasUndelivered(
   key: Buffer,
   groupName: Buffer,
 ): boolean {
-  const stream = ctx.db.getStream(key)
+  const stream = ctx.db.readStream(key)
   const group = requireStreamGroup(stream, key, groupName, 'XREADGROUP')
   const last = stream?.entries[stream.entries.length - 1]
   return (
@@ -186,7 +186,8 @@ function serveReadyStream(
   noack: boolean,
   ctx: RedisExecutionContext,
 ): RedisResult | null {
-  const stream = ctx.db.getType(key) === 'stream' ? ctx.db.getStream(key) : null
+  const stream =
+    ctx.db.getType(key) === 'stream' ? ctx.db.readStream(key) : null
   if (!stream) {
     if (!ctx.server.profile.has('xreadgroup.unblocked-error')) return null
     throw new RedisCommandError('the stream key no longer exists', 'UNBLOCKED')

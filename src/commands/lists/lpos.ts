@@ -79,7 +79,7 @@ export const lposCommand = defineCommand({
   keys: args => [args.key],
   execute: (args, ctx) => {
     const hasCount = args.count !== undefined
-    const list = ctx.db.getList(args.key)
+    const list = ctx.db.readList(args.key)
     if (!list || list.values.length === 0) {
       return hasCount ? array([]) : bulk(null)
     }

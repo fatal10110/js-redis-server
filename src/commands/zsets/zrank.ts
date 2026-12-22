@@ -62,7 +62,7 @@ export const zrankCommand = defineCommand({
   introspection: zrankIntrospection,
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const zset = ctx.db.getSortedSet(args.key)
+    const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return RedisResult.nil()
     const hex = args.member.toString('hex')
     const entry = zset.members.get(hex)
@@ -80,7 +80,7 @@ export const zrevrankCommand = defineCommand({
   introspection: zrankIntrospection,
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const zset = ctx.db.getSortedSet(args.key)
+    const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return RedisResult.nil()
     const hex = args.member.toString('hex')
     const entry = zset.members.get(hex)

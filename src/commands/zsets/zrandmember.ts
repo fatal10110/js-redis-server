@@ -62,7 +62,7 @@ export const zrandmemberCommand = defineCommand({
   flags: ['readonly'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const zset = ctx.db.getSortedSet(args.key)
+    const zset = ctx.db.readSortedSet(args.key)
 
     if (args.count === undefined) {
       if (!zset || zset.members.size === 0) return bulk(null)

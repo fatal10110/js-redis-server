@@ -160,7 +160,7 @@ const notZsetOrSet: Refuses = type => type !== 'zset' && type !== 'set'
 const notString: Refuses = type => type !== 'string'
 const notStream: Refuses = type => type !== 'stream'
 const notHyperLogLog: Refuses = (type, key, db) => {
-  const value = type === 'string' ? db.getString(key) : null
+  const value = type === 'string' ? db.readString(key) : null
   return value === null || !isHyperLogLogValue(value)
 }
 
@@ -194,7 +194,8 @@ const REFUSES: Readonly<Record<string, Refuses>> = {
   xreadgroup: (type, key, db, plan) => {
     const { group } = (plan.args as { args: { group: Buffer } }).args
     return (
-      type !== 'stream' || !db.getStream(key)?.groups.has(group.toString('hex'))
+      type !== 'stream' ||
+      !db.readStream(key)?.groups.has(group.toString('hex'))
     )
   },
 }

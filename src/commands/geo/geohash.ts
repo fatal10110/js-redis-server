@@ -10,7 +10,7 @@ export const geohashCommand = defineCommand({
   flags: ['readonly'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const zset = ctx.db.getSortedSet(args.key)
+    const zset = ctx.db.readSortedSet(args.key)
     const items = args.members.map(member => {
       const entry = zset?.members.get(member.toString('hex'))
       if (!entry) return RedisValue.null()

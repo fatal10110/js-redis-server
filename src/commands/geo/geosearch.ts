@@ -37,7 +37,7 @@ export const geosearchCommand = defineCommand({
   flags: ['readonly'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const zset = ctx.db.getSortedSet(args.key)
+    const zset = ctx.db.readSortedSet(args.key)
     // Each FROMMEMBER is looked up where it stood, then any argument error
     // is raised; a missing key replies `*0` without a lookup.
     const resolved = resolveGeoSearch(zset, args.search, ctx.server.profile)

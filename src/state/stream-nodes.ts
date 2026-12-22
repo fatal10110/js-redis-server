@@ -2,6 +2,7 @@ import type {
   RedisStreamData,
   RedisStreamEntry,
   RedisStreamNode,
+  StoredView,
   StreamId,
 } from './data-types'
 import {
@@ -24,7 +25,9 @@ export const STREAM_ITEM_FLAG_DELETED = 1
 export const STREAM_ITEM_FLAG_SAMEFIELDS = 2
 
 /** The master entry opening a node: counters, then the first entry's fields. */
-export function streamMasterElements(entry: RedisStreamEntry): PackedElement[] {
+export function streamMasterElements(
+  entry: StoredView<RedisStreamEntry>,
+): PackedElement[] {
   const fields = streamFieldNames(entry)
   return [1n, 0n, BigInt(fields.length), ...fields, 0n]
 }
@@ -32,7 +35,7 @@ export function streamMasterElements(entry: RedisStreamEntry): PackedElement[] {
 /** What `streamAppendItem()` adds to a node's listpack for `entry`. */
 export function streamEntryElements(
   master: { id: StreamId; fields: readonly Buffer[] },
-  entry: RedisStreamEntry,
+  entry: StoredView<RedisStreamEntry>,
 ): PackedElement[] {
   const names = streamFieldNames(entry)
   const pairs = names.length
@@ -53,7 +56,9 @@ export function streamEntryElements(
   return elements
 }
 
-export function streamFieldNames(entry: RedisStreamEntry): Buffer[] {
+export function streamFieldNames(
+  entry: StoredView<RedisStreamEntry>,
+): Buffer[] {
   return entry.fields.filter((_, i) => i % 2 === 0)
 }
 

@@ -404,6 +404,14 @@ so the PR body is not a durable home for a breaking-change note.
   `SRANDMEMBER s -60000000` used to kill the process. Counts below -(2^32 - 1)
   answer picks instead of `value is out of range`, an error Redis never sends for
   them.
+- Read-only commands, `SCAN` / `KEYS` / `RANDOMKEY` / `DBSIZE` and the expiry
+  sweep no longer copy the values they look at ([#690]). `HGET`, `HLEN`,
+  `SISMEMBER`, `SCARD`, `ZSCORE`, `ZCARD`, `LLEN` and `LINDEX` cost the same
+  whatever the size of the collection, and a full `SCAN` of 20,000 keys takes
+  about 4 seconds instead of nearly 40. `/core`: `RedisDatabase` has `read*()`
+  methods that return the stored value behind a read-only type, next to the
+  copying `get*()`; a `Buffer` in a command's `RedisResult` may be the stored
+  one, so do not write to it.
 
 ### Added
 
@@ -2975,6 +2983,7 @@ requests they contain.
 [#686]: https://github.com/fatal10110/js-redis-server/issues/686
 [#688]: https://github.com/fatal10110/js-redis-server/issues/688
 [#689]: https://github.com/fatal10110/js-redis-server/issues/689
+[#690]: https://github.com/fatal10110/js-redis-server/issues/690
 [#700]: https://github.com/fatal10110/js-redis-server/issues/700
 [#701]: https://github.com/fatal10110/js-redis-server/issues/701
 [#704]: https://github.com/fatal10110/js-redis-server/issues/704

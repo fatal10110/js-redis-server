@@ -16,6 +16,7 @@ import {
 import type {
   RedisSortedSetData,
   RedisSortedSetMember,
+  StoredView,
 } from '../../state/data-types'
 import { georadiusGetKeys } from '../../core/key-specs'
 import { array, parseClampedInt64Token } from '../helpers'
@@ -308,7 +309,7 @@ export function parseGeoSearchArgs(
  * Returns null for a missing key, else the query and its center.
  */
 export function resolveGeoSearch(
-  zset: RedisSortedSetData | null | undefined,
+  zset: StoredView<RedisSortedSetData> | null | undefined,
   parsed: GeoSearchParse,
   profile: CompatibilityProfile,
 ): { query: GeoSearchQuery; center: GeoCenter } | null {
@@ -455,7 +456,7 @@ function withinBy(
 }
 
 export function resolveCenterFromMember(
-  zset: RedisSortedSetData,
+  zset: StoredView<RedisSortedSetData>,
   member: Buffer,
   profile: CompatibilityProfile,
 ): GeoCenter {
@@ -471,7 +472,7 @@ export function resolveCenterFromMember(
  * the antimeridian from longitude 180) is not found, however near it decodes.
  */
 export function collectMatches(
-  zset: RedisSortedSetData | null,
+  zset: StoredView<RedisSortedSetData> | null,
   center: GeoCenter,
   by: GeoBy,
   profile: CompatibilityProfile,

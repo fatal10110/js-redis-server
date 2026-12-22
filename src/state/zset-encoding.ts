@@ -1,6 +1,7 @@
 import type {
   RedisSortedSetData,
   RedisSortedSetMember,
+  StoredView,
   ZsetEncoding,
 } from './data-types'
 
@@ -63,7 +64,9 @@ export const DEFAULT_ZSET_ENCODING_RULES: ZsetEncodingRules = {
 }
 
 /** The encoding a real server would hold `zset` in. */
-export function zsetEncoding(zset: RedisSortedSetData): ZsetEncoding {
+export function zsetEncoding(
+  zset: StoredView<RedisSortedSetData>,
+): ZsetEncoding {
   return zset.encoding ?? 'listpack'
 }
 
@@ -202,7 +205,7 @@ export function storedZsetByInsertion(
  * mock keeps insertion order.
  */
 export function zsetScanOrder(
-  zset: RedisSortedSetData,
+  zset: StoredView<RedisSortedSetData>,
 ): RedisSortedSetMember[] {
   const entries = Array.from(zset.members.values())
   if (zsetEncoding(zset) === 'skiplist') return entries

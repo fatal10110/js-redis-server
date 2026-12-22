@@ -177,7 +177,7 @@ function selectZrangeMembers(
     // parse index bounds up front so a bad index errors even on a missing key
     const startIdx = parseClampedInt64Token(args.min)
     const stopIdx = parseClampedInt64Token(args.max)
-    const zset = ctx.db.getSortedSet(args.key)
+    const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return []
     return sliceByIndex(getSortedMembers(zset), startIdx, stopIdx, args.rev)
   }
@@ -185,7 +185,7 @@ function selectZrangeMembers(
   if (args.by === 'score') {
     const min = parseScoreBoundArg(minTok, ctx.server.profile)
     const max = parseScoreBoundArg(maxTok, ctx.server.profile)
-    const zset = ctx.db.getSortedSet(args.key)
+    const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return []
     let matched = getSortedMembers(zset).filter(m =>
       scoreWithinBounds(m.score, min, max),
@@ -197,7 +197,7 @@ function selectZrangeMembers(
   // BYLEX
   const min = parseLexBoundArg(minTok)
   const max = parseLexBoundArg(maxTok)
-  const zset = ctx.db.getSortedSet(args.key)
+  const zset = ctx.db.readSortedSet(args.key)
   if (!zset) return []
   let matched = getLexSortedMembers(zset).filter(m =>
     lexMemberWithinBounds(m.member, min, max),

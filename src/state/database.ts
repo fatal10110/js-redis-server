@@ -12,6 +12,7 @@ import {
   type RedisSetData,
   type RedisSortedSetData,
   type RedisStreamData,
+  type StoredView,
 } from './data-types'
 import {
   ExpirationState,
@@ -68,6 +69,14 @@ export class RedisDatabase {
    * exact earliest deadline — or drops the key once no field has a TTL.
    */
   private readonly hashFieldExpiry = new Map<string, Int64>()
+  /**
+   * A lower bound on the earliest key deadline, absent when no key has one, so
+   * a sweep with nothing due costs O(1) (#690). Like {@link hashFieldExpiry}
+   * it may be too early, never too late: a write that sets a deadline lowers
+   * it, and the next due sweep that finds nothing expired resets it. An
+   * object, because a {@link withOrigin} view must not assign to `this`.
+   */
+  private readonly keyExpiry: { due?: Int64 } = {}
 
   constructor(public readonly id: number) {}
 
@@ -101,29 +110,66 @@ export class RedisDatabase {
     }) as RedisDatabase
   }
 
+  /**
+   * The value of `key` as a private copy the caller may change. It costs a
+   * full clone, so a command that only looks at the value uses {@link read}.
+   */
   get(key: Buffer): RedisDataValue | null {
-    const entry = this.getLiveEntry(key)
-    if (!entry) {
-      return null
-    }
-
-    return cloneRedisDataValue(entry.value)
+    const value = this.read(key)
+    return value && cloneRedisDataValue(value)
   }
 
+  /** {@link get} for a string: a copy, or null for any other type. */
   getString(key: Buffer): Buffer | null {
-    const value = this.get(key)
-    if (!value || value.type !== 'string') {
-      return null
-    }
+    const value = this.readString(key)
+    return value && Buffer.from(value)
+  }
 
-    return Buffer.from(value.value)
+  /**
+   * The stored value of `key` itself, not a copy (#690). It is for looking
+   * only: never write to it or to a Buffer in it (see {@link StoredView}), and
+   * do not keep it past a write to the key or an `await`, since it changes
+   * with the key.
+   */
+  read(key: Buffer): StoredView<RedisDataValue> | null {
+    return this.getLiveEntry(key)?.value ?? null
+  }
+
+  /** {@link read} for a string; null for any other type. */
+  readString(key: Buffer): Buffer | null {
+    const value = this.read(key)
+    return value?.type === 'string' ? value.value : null
+  }
+
+  readHash(key: Buffer): StoredView<RedisHashData> | null {
+    return this.readTyped<RedisHashData>(key, 'hash')
+  }
+
+  readList(key: Buffer): StoredView<RedisListData> | null {
+    return this.readTyped<RedisListData>(key, 'list')
+  }
+
+  readSet(key: Buffer): StoredView<RedisSetData> | null {
+    return this.readTyped<RedisSetData>(key, 'set')
+  }
+
+  readSortedSet(key: Buffer): StoredView<RedisSortedSetData> | null {
+    return this.readTyped<RedisSortedSetData>(key, 'zset')
+  }
+
+  readStream(key: Buffer): StoredView<RedisStreamData> | null {
+    return this.readTyped<RedisStreamData>(key, 'stream')
   }
 
   getType(key: Buffer): RedisDataValue['type'] | null {
     return this.getLiveEntry(key)?.value.type ?? null
   }
 
-  set(key: Buffer, value: RedisDataValue, options?: SetOptions): void {
+  set(
+    key: Buffer,
+    value: StoredView<RedisDataValue>,
+    options?: SetOptions,
+  ): void {
     const id = keyId(key)
     const existing = this.getLiveEntry(key)
     const expiresAt = options?.keepTtl
@@ -136,6 +182,7 @@ export class RedisDatabase {
     }
 
     this.entries.set(id, entry)
+    if (expiresAt !== undefined) this.noteKeyExpiry(expiresAt)
     this.hashFieldExpiry.delete(id)
     if (entry.value.type === 'hash') {
       for (const field of entry.value.fields.values()) {
@@ -222,6 +269,7 @@ export class RedisDatabase {
     }
 
     entry.expiresAt = expiresAt
+    this.noteKeyExpiry(expiresAt)
     this.emit({
       type: 'expire',
       database: this.id,
@@ -393,8 +441,11 @@ export class RedisDatabase {
       createHashData,
       mutator,
       (value, tracker) =>
-        new TrackedHashData(value, tracker, expiresAt =>
-          this.noteHashFieldExpiry(id, expiresAt),
+        new TrackedHashData(
+          value,
+          tracker,
+          expiresAt => this.noteHashFieldExpiry(id, expiresAt),
+          () => this.isHashFieldDue(id),
         ),
     )
   }
@@ -471,8 +522,7 @@ export class RedisDatabase {
    */
   private purgeExpiredHashFields(key: Buffer, now = Date.now()): void {
     const id = keyId(key)
-    const due = this.hashFieldExpiry.get(id)
-    if (due === undefined || due > now) {
+    if (!this.isHashFieldDue(id, now)) {
       return
     }
 
@@ -513,6 +563,20 @@ export class RedisDatabase {
     )
   }
 
+  // Whether a field of the hash may be expired; false means none is.
+  private isHashFieldDue(id: string, now = Date.now()): boolean {
+    const due = this.hashFieldExpiry.get(id)
+    return due !== undefined && due <= now
+  }
+
+  // Lower the earliest-key-deadline bound to `expiresAt` if earlier.
+  private noteKeyExpiry(expiresAt: Int64): void {
+    const { due } = this.keyExpiry
+    if (due === undefined || expiresAt < due) {
+      this.keyExpiry.due = expiresAt
+    }
+  }
+
   // Lower the key's earliest-field-deadline bound to `expiresAt` if earlier.
   private noteHashFieldExpiry(id: string, expiresAt: Int64): void {
     const due = this.hashFieldExpiry.get(id)
@@ -525,10 +589,18 @@ export class RedisDatabase {
     key: Buffer,
     expectedType: TValue['type'],
   ): TValue | null {
-    const value = this.get(key)
+    const value = this.readTyped<TValue>(key, expectedType)
+    return value && (cloneRedisDataValue(value) as TValue)
+  }
+
+  private readTyped<TValue extends RedisDataValue>(
+    key: Buffer,
+    expectedType: TValue['type'],
+  ): StoredView<TValue> | null {
+    const value = this.read(key)
     if (!value) return null
     if (value.type !== expectedType) throw new WrongTypeRedisError()
-    return value as TValue
+    return value as StoredView<TValue>
   }
 
   private updateTyped<TValue extends RedisDataValue, TTracked, TResult>(
@@ -547,6 +619,7 @@ export class RedisDatabase {
     const flushed = new Set(this.entries.keys())
     this.entries.clear()
     this.hashFieldExpiry.clear()
+    delete this.keyExpiry.due
     this.emit({ type: 'flush', database: this.id }, flushed)
   }
 
@@ -627,29 +700,30 @@ export class RedisDatabase {
     return entry !== undefined && isPastDeadline(entry, now)
   }
 
-  /** Every key, after an active-expiry sweep, in insertion order. */
+  /**
+   * Every key, after an active-expiry sweep, in insertion order: the stored
+   * Buffers, which are never changed in place.
+   */
   keys(): Buffer[] {
-    this.sweepExpired()
-    const keys: Buffer[] = []
-    for (const entry of this.entries.values()) {
-      keys.push(entry.key)
-    }
-    return keys
+    return this.readEntries().map(entry => entry.key)
   }
 
-  entriesSnapshot(): KeyspaceEntry[] {
+  /**
+   * Every stored entry itself, not a copy, after an active-expiry sweep, in
+   * insertion order. For looking only, like {@link read}.
+   */
+  readEntries(): StoredView<KeyspaceEntry>[] {
     this.sweepExpired()
-    const entries: KeyspaceEntry[] = []
+    return Array.from(this.entries.values())
+  }
 
-    for (const entry of this.entries.values()) {
-      entries.push({
-        key: Buffer.from(entry.key),
-        value: cloneRedisDataValue(entry.value),
-        expiresAt: entry.expiresAt,
-      })
-    }
-
-    return entries
+  /** Every entry as a private copy, after an active-expiry sweep. */
+  entriesSnapshot(): KeyspaceEntry[] {
+    return this.readEntries().map(entry => ({
+      key: Buffer.from(entry.key),
+      value: cloneRedisDataValue(entry.value),
+      expiresAt: entry.expiresAt,
+    }))
   }
 
   /**
@@ -660,7 +734,7 @@ export class RedisDatabase {
   sweepExpired(now = Date.now()): number {
     let count = 0
 
-    for (const entry of Array.from(this.entries.values())) {
+    for (const entry of this.dueEntries(now)) {
       if (this.evictIfExpired(entry, now)) {
         count += 1
       }
@@ -679,6 +753,31 @@ export class RedisDatabase {
     }
 
     return count
+  }
+
+  /**
+   * The entries past their deadline, in insertion order. The bound is reset
+   * only when there are none, so it never hides one still to be evicted.
+   */
+  private dueEntries(now: number): KeyspaceEntry[] {
+    const { due } = this.keyExpiry
+    if (due === undefined || due > now) {
+      return []
+    }
+
+    const expired: KeyspaceEntry[] = []
+    let next: Int64 | undefined
+    for (const entry of this.entries.values()) {
+      if (entry.expiresAt === undefined) continue
+      if (isPastDeadline(entry, now)) expired.push(entry)
+      else if (next === undefined || entry.expiresAt < next) {
+        next = entry.expiresAt
+      }
+    }
+    if (expired.length === 0) {
+      this.keyExpiry.due = next
+    }
+    return expired
   }
 
   subscribe(listener: RedisMutationListener): Unsubscribe {

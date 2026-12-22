@@ -1,5 +1,5 @@
 import { parseInt64 } from '../core/int64'
-import type { RedisSetData } from './data-types'
+import type { RedisSetData, StoredView } from './data-types'
 
 // Real Redis stores a set of integers as an intset, which keeps its members
 // sorted by value; any other set is a listpack (insertion order) or, when
@@ -43,7 +43,7 @@ export const DEFAULT_SET_ENCODING_RULES: SetEncodingRules = {
 }
 
 /** The encoding a real server would hold `set` in. */
-export function setEncoding(set: RedisSetData): SetEncoding {
+export function setEncoding(set: StoredView<RedisSetData>): SetEncoding {
   if (set.intset) return 'intset'
   return set.hashtable ? 'hashtable' : 'listpack'
 }

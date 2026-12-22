@@ -121,7 +121,7 @@ export function ensureStringOrMissing(
     throw new WrongTypeRedisError()
   }
 
-  return db.getString(key)
+  return db.readString(key)
 }
 
 export function typeName(type: RedisDataTypeName | null): string {

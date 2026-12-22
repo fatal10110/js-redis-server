@@ -138,7 +138,24 @@ export type RedisDataValue =
   | RedisSortedSetData
   | RedisStreamData
 
-export function cloneRedisDataValue(value: RedisDataValue): RedisDataValue {
+/**
+ * A stored value as a reader sees it: every container and property is
+ * read-only, at any depth. TypeScript cannot say the same of a Buffer, so that
+ * part is a rule: the bytes of a stored Buffer are never changed in place. A
+ * writer stores a new Buffer, and a reply may hold the old one until it is
+ * encoded (at EXEC, for a queued command).
+ */
+export type StoredView<T> = T extends Buffer
+  ? T
+  : T extends Map<infer K, infer V>
+    ? ReadonlyMap<K, StoredView<V>>
+    : T extends (infer I)[]
+      ? readonly StoredView<I>[]
+      : { readonly [P in keyof T]: StoredView<T[P]> }
+
+export function cloneRedisDataValue(
+  value: StoredView<RedisDataValue>,
+): RedisDataValue {
   switch (value.type) {
     case 'string':
       return { type: 'string', value: Buffer.from(value.value) }

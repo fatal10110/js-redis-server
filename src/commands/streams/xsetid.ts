@@ -77,7 +77,7 @@ function parseXsetidOptions(
 }
 
 function requireStream(key: Buffer, ctx: RedisExecutionContext) {
-  const stream = ctx.db.getStream(key)
+  const stream = ctx.db.readStream(key)
   if (!stream) throw errors.noSuchKey()
   return stream
 }

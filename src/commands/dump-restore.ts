@@ -29,7 +29,7 @@ export const dumpCommand = defineCommand({
   flags: ['readonly'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const value = ctx.db.get(args.key)
+    const value = ctx.db.read(args.key)
     if (!value) return bulk(null)
     return bulk(
       createDumpPayload(

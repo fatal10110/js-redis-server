@@ -4,6 +4,7 @@ import type {
   RedisStreamData,
   RedisStreamEntry,
   RedisStreamPendingEntry,
+  StoredView,
   StreamId,
 } from './data-types'
 import { compareStreamId } from './stream-ids'
@@ -22,7 +23,13 @@ export function findEntry(
 
 export function pendingEntriesSorted(
   group: RedisStreamConsumerGroup,
-): RedisStreamPendingEntry[] {
+): RedisStreamPendingEntry[]
+export function pendingEntriesSorted(
+  group: StoredView<RedisStreamConsumerGroup>,
+): StoredView<RedisStreamPendingEntry>[]
+export function pendingEntriesSorted(
+  group: StoredView<RedisStreamConsumerGroup>,
+): StoredView<RedisStreamPendingEntry>[] {
   return Array.from(group.pending.values()).sort((a, b) =>
     compareStreamId(a.id, b.id),
   )
@@ -76,7 +83,7 @@ function isZeroId(id: StreamId): boolean {
 }
 
 /** Real Redis' `first_id`: the first entry's id, 0-0 for an empty stream. */
-export function streamFirstId(stream: RedisStreamData): StreamId {
+export function streamFirstId(stream: StoredView<RedisStreamData>): StreamId {
   return stream.entries[0]?.id ?? MIN_STREAM_ID
 }
 
@@ -85,7 +92,7 @@ export function streamFirstId(stream: RedisStreamData): StreamId {
  * XDEL may lie at or after `start`.
  */
 export function streamRangeHasTombstones(
-  stream: RedisStreamData,
+  stream: StoredView<RedisStreamData>,
   start: StreamId,
   rules: StreamLagRules,
 ): boolean {
@@ -106,7 +113,7 @@ export function streamRangeHasTombstones(
  * be known.
  */
 export function streamEstimateEntriesRead(
-  stream: RedisStreamData,
+  stream: StoredView<RedisStreamData>,
   id: StreamId,
   rules: StreamLagRules,
 ): bigint | null {
@@ -143,8 +150,8 @@ export function streamEstimateEntriesRead(
 
 /** `streamReplyWithCGLag`: the group's lag, or null (a nil reply) when unknown. */
 export function streamGroupLag(
-  stream: RedisStreamData,
-  group: RedisStreamConsumerGroup,
+  stream: StoredView<RedisStreamData>,
+  group: StoredView<RedisStreamConsumerGroup>,
   rules: StreamLagRules,
 ): bigint | null {
   if (stream.entriesAdded === 0n) return 0n
@@ -182,8 +189,8 @@ export function streamGroupLag(
  * `streamReplyWithRange`.
  */
 export function streamEntriesReadAfterDelivery(
-  stream: RedisStreamData,
-  group: RedisStreamConsumerGroup,
+  stream: StoredView<RedisStreamData>,
+  group: StoredView<RedisStreamConsumerGroup>,
   id: StreamId,
   rules: StreamLagRules,
 ): bigint | null {

@@ -34,7 +34,7 @@ export const linsertCommand = defineCommand({
   flags: ['write', 'denyoom'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const list = ctx.db.getList(args.key)
+    const list = ctx.db.readList(args.key)
     if (!list) return integer(0)
 
     const length = ctx.db.updateList(args.key, list =>
