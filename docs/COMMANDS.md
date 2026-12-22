@@ -559,12 +559,12 @@ with `GT` or `LT`.
 
 ## 9. Stream Commands
 
-- [x] `XADD key [NOMKSTREAM] [MAXLEN|MINID [~] threshold [LIMIT count]] <ID|*> field value [field value ...]` - Append an entry to a stream
+- [x] `XADD key [NOMKSTREAM] [MAXLEN|MINID [=|~] threshold [LIMIT count]] <ID|*> field value [field value ...]` - Append an entry to a stream
 - [x] `XLEN key` - Return the number of entries
 - [x] `XRANGE key start end [COUNT count]` - Return entries in ascending ID order
 - [x] `XREVRANGE key end start [COUNT count]` - Return entries in descending ID order
 - [x] `XDEL key ID [ID ...]` - Remove entries by ID
-- [x] `XTRIM key MAXLEN|MINID [~] threshold [LIMIT count]` - Trim a stream to a size or minimum ID
+- [x] `XTRIM key MAXLEN|MINID [=|~] threshold [LIMIT count]` - Trim a stream to a size or minimum ID
 - [x] `XREAD [COUNT count] [BLOCK milliseconds] STREAMS key [key ...] id|+ [id|+ ...]` - Read entries, optionally blocking for new ones (RESP3 map / RESP2 array of stream-entry pairs); Redis 7.4+ and Valkey 8.0+ profiles accept `+` to return the latest entry from each stream
 - [x] `XGROUP CREATE|SETID|DESTROY|CREATECONSUMER|DELCONSUMER|HELP ...` - Manage stream consumer groups and consumers
 - [x] `XREADGROUP GROUP group consumer [COUNT count] [BLOCK milliseconds] [NOACK] STREAMS key [key ...] id [id ...]` - Read entries through a consumer group and track pending delivery; a blocked call is unblocked with `NOGROUP` when its stream is deleted (DEL, expiry, RENAME, FLUSHDB) or its group destroyed, and with `WRONGTYPE` when the stream is overwritten with another type
@@ -580,7 +580,7 @@ with `GT` or `LT`.
 
 #### Notes / gaps vs. real Redis
 
-- Approximate (`~`) `XADD`/`XTRIM` trim specs use a simplified mock heuristic that may leave one extra eligible entry; `LIMIT count` is accepted for Redis-compatible parsing and treated as a trimming hint.
+- Approximate (`~`) `XADD`/`XTRIM` trimming removes whole stream nodes only and honours `LIMIT`, as real Redis does. Nodes always split at the default `stream-node-max-entries` (100) and `stream-node-max-bytes` (4096), which cannot be configured, and `DUMP` writes them without the entries deleted from them.
 - [ ] Stream radix-tree statistics in `XINFO STREAM` are approximated for mock compatibility rather than mirroring Redis internals
 - [ ] A consumer group's `lag` (`XINFO GROUPS`, `XINFO STREAM FULL`) counts the entries after its last-delivered ID instead of Redis' `entries-read`-based estimate, so it can differ after `XGROUP SETID ... ENTRIESREAD`, an `XCLAIM LASTID` past the delivered entries, or deletions (#528)
 

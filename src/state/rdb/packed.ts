@@ -48,6 +48,8 @@ function readIntLE(buf: Buffer, offset: number, size: number): bigint {
 
 const LP_HEADER_SIZE = 6
 const LP_EOF = 0xff
+/** `lpBytes()` of a listpack without elements: header and end marker. */
+export const LISTPACK_EMPTY_BYTES = LP_HEADER_SIZE + 1
 
 function lpEncodeBacklen(length: number): Buffer {
   if (length <= 127) return Buffer.from([length])

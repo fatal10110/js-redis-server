@@ -6,45 +6,41 @@ import { bulk } from '../helpers'
 import {
   compareStreamId,
   formatStreamId,
+  MAX_ID,
   MAX_UINT64,
-  MIN_ID,
+  parseExactId,
   parseUint64,
 } from './ids'
-import { applyTrim, createTrimSpecSchema } from './trim'
+import { applyTrim, parseStreamTrimOptions, type TrimSpec } from './trim'
 
-// XADD id: "*", "<ms>-*", "<ms>-<seq>", or "<ms>" (seq defaults to 0).
-function resolveXaddId(spec: string, lastId: StreamId): StreamId {
-  if (spec === '*') {
-    return nextAutoId(lastId)
-  }
+// XADD id: "*", "<ms>-*" (seq null), "<ms>-<seq>", or "<ms>" (seq is 0).
+type XaddId = '*' | { ms: bigint; seq: bigint | null }
 
-  const dash = spec.indexOf('-')
-  if (dash === -1) {
-    const ms = parseUint64(spec)
+function parseXaddId(spec: string): XaddId {
+  if (spec === '*') return '*'
+
+  if (spec.endsWith('-*')) {
+    const ms = parseUint64(spec.slice(0, -2))
     if (ms === null) throw errors.invalidStreamId()
-    return { ms, seq: 0n }
+    return { ms, seq: null }
   }
 
-  const ms = parseUint64(spec.slice(0, dash))
-  if (ms === null) throw errors.invalidStreamId()
+  return parseExactId(spec)
+}
 
-  const seqPart = spec.slice(dash + 1)
-  if (seqPart === '*') {
-    return nextSeqForMs(ms, lastId)
-  }
-
-  const seq = parseUint64(seqPart)
-  if (seq === null) throw errors.invalidStreamId()
-  return { ms, seq }
+function resolveXaddId(id: XaddId, lastId: StreamId): StreamId {
+  if (id === '*') return nextAutoId(lastId)
+  if (id.seq === null) return nextSeqForMs(id.ms, lastId)
+  return { ms: id.ms, seq: id.seq }
 }
 
 function nextAutoId(lastId: StreamId): StreamId {
   const now = BigInt(Date.now())
   if (now > lastId.ms) return { ms: now, seq: 0n }
   if (lastId.seq < MAX_UINT64) return { ms: lastId.ms, seq: lastId.seq + 1n }
-  if (lastId.ms < MAX_UINT64) return { ms: lastId.ms + 1n, seq: 0n }
 
-  throw errors.streamIdExhausted()
+  // Not the last possible ID: XADD refuses that before asking for the next.
+  return { ms: lastId.ms + 1n, seq: 0n }
 }
 
 function nextSeqForMs(ms: bigint, lastId: StreamId): StreamId {
@@ -57,6 +53,46 @@ function nextSeqForMs(ms: bigint, lastId: StreamId): StreamId {
   return { ms, seq: lastId.seq + 1n }
 }
 
+type XaddOptions = {
+  id: XaddId
+  nomkstream: boolean
+  trim: TrimSpec | undefined
+}
+
+// Everything between the key and the fields: the options, then the ID.
+function createXaddOptionsSchema() {
+  return t.custom<XaddOptions>({ min: 1 }, (input, index, ctx) => {
+    // Below XADD's table arity (-5) nothing is parsed.
+    if (input.length + 1 < 5) {
+      throw new WrongNumberOfArgumentsError(ctx.commandName)
+    }
+
+    let id: XaddId | undefined
+    const { trim, nomkstream, nextIndex } = parseStreamTrimOptions(
+      input,
+      index,
+      {
+        xadd: true,
+        parseOther: token => {
+          id = parseXaddId(token.toString())
+        },
+      },
+    )
+    // Options only: the missing ID shows as missing fields.
+    if (id === undefined) throw fieldPairsError(ctx)
+    return { value: { id, nomkstream, trim }, nextIndex: nextIndex + 1 }
+  })
+}
+
+// Past XADD's table arity (-5), a missing or odd field/value tail is XADD's
+// own check, which 6.2 words `wrong number of arguments for XADD`
+// (`XADD s MAXLEN 10 *`, `XADD s * f v x`).
+function fieldPairsError(ctx: ParseContext): Error {
+  return ctx.profile.has('error.odd-pairs-arity-wording')
+    ? new WrongNumberOfArgumentsError(ctx.commandName)
+    : errors.legacyOddPairs('XADD')
+}
+
 type FieldList = Buffer[]
 
 // Parses the trailing `field value [field value ...]` of XADD into a flat
@@ -65,27 +101,19 @@ function createStreamFieldsSchema() {
   return t.custom<FieldList>(
     { min: 2 },
     (input: readonly Buffer[], index: number, ctx: ParseContext) => {
-      // Past XADD's table arity (-5), a missing or odd field/value tail is
-      // XADD's own check, which 6.2 words `wrong number of arguments for
-      // XADD` (`XADD s MAXLEN 10 *`, `XADD s * f v x`).
-      const pairsError = () =>
-        input.length + 1 >= 5 &&
-        !ctx.profile.has('error.odd-pairs-arity-wording')
-          ? errors.legacyOddPairs('XADD')
-          : new WrongNumberOfArgumentsError(ctx.commandName)
       const fields: FieldList = []
       let cursor = index
       while (cursor < input.length) {
         const field = input[cursor]
         const value = input[cursor + 1]
         if (value === undefined) {
-          throw pairsError()
+          throw fieldPairsError(ctx)
         }
         fields.push(field, value)
         cursor += 2
       }
       if (fields.length === 0) {
-        throw pairsError()
+        throw fieldPairsError(ctx)
       }
       return { value: fields, nextIndex: cursor }
     },
@@ -96,41 +124,48 @@ export const xaddCommand = defineCommand({
   name: 'xadd',
   schema: t.object({
     key: t.key(),
-    nomkstream: t.optional(t.keyword('NOMKSTREAM')),
-    trim: t.optional(createTrimSpecSchema()),
-    id: t.string(),
+    options: createXaddOptionsSchema(),
     fields: createStreamFieldsSchema(),
   }),
   flags: ['write', 'denyoom', 'fast'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    if (args.nomkstream !== undefined && ctx.db.getType(args.key) === null) {
+    const { id, nomkstream, trim } = args.options
+    // An explicit 0-0 is refused before the key is looked up.
+    if (id !== '*' && id.ms === 0n && id.seq === 0n) {
+      throw errors.streamIdNotGreaterThanZero()
+    }
+
+    if (nomkstream && ctx.db.getType(args.key) === null) {
       return bulk(null)
     }
 
-    const id = ctx.db.updateStream(args.key, stream => {
-      const next = resolveXaddId(args.id, stream.lastId)
-
-      // An id must be > 0-0 and strictly greater than the stream's last id.
-      // lastId is 0-0 for a brand-new stream and is retained even after XDEL
-      // empties the stream, so this single comparison covers every case.
-      if (compareStreamId(next, MIN_ID) <= 0) {
-        throw errors.streamIdNotGreaterThanZero()
+    const added = ctx.db.updateStream(args.key, stream => {
+      if (compareStreamId(stream.lastId, MAX_ID) === 0) {
+        throw errors.streamIdExhausted()
       }
+
+      const next = resolveXaddId(id, stream.lastId)
+
+      // An id must be strictly greater than the stream's last id. lastId is
+      // 0-0 for a brand-new stream and is retained even after XDEL empties the
+      // stream, so this single comparison covers every case.
       if (compareStreamId(next, stream.lastId) <= 0) {
         throw errors.streamIdEqualOrSmaller()
       }
 
       stream.appendEntry(next, args.fields)
-
-      if (args.trim !== undefined) {
-        const trim = args.trim
-        stream.trim(value => applyTrim(value, trim))
-      }
-
-      return next
+      const trimmed = trim ? stream.trim(value => applyTrim(value, trim)) : 0
+      return { id: next, trimmed }
     })
 
-    return bulk(Buffer.from(formatStreamId(id)))
+    // The trim is part of the `xadd` write, and announced after it.
+    if (added.trimmed > 0) {
+      ctx.db
+        .withOrigin('xtrim')
+        .updateStream(args.key, stream => stream.announceTrim())
+    }
+
+    return bulk(Buffer.from(formatStreamId(added.id)))
   },
 })

@@ -88,10 +88,27 @@ export type RedisStreamConsumerGroup = {
   pending: Map<string, RedisStreamPendingEntry>
 }
 
+/** One listpack node of a stream, as a real server lays its entries out. */
+export type RedisStreamNode = {
+  // The node's first entry: later ones are encoded relative to it.
+  masterId: StreamId
+  masterFields: Buffer[]
+  // The last entry ever added to the node, deleted or not.
+  lastId: StreamId
+  // Live entries, and deleted ones still taking up room in the node.
+  entries: number
+  deleted: number
+  // Size of the listpack.
+  bytes: number
+}
+
 export type RedisStreamData = {
   type: 'stream'
   // Entries kept in ascending id order (append-only; ids are monotonic).
   entries: RedisStreamEntry[]
+  // Node layout of `entries`, for `~` trimming; read it through
+  // `streamNodes()`, which builds a missing one.
+  nodes?: RedisStreamNode[]
   // Highest id ever added; drives `*` / `ms-*` id generation. 0-0 when empty.
   lastId: StreamId
   entriesAdded: bigint
@@ -162,6 +179,14 @@ export function cloneRedisDataValue(value: RedisDataValue): RedisDataValue {
           id: { ms: entry.id.ms, seq: entry.id.seq },
           fields: entry.fields.map(part => Buffer.from(part)),
         })),
+        ...(value.nodes && {
+          nodes: value.nodes.map(node => ({
+            ...node,
+            masterId: { ms: node.masterId.ms, seq: node.masterId.seq },
+            masterFields: node.masterFields.map(field => Buffer.from(field)),
+            lastId: { ms: node.lastId.ms, seq: node.lastId.seq },
+          })),
+        }),
         lastId: { ms: value.lastId.ms, seq: value.lastId.seq },
         entriesAdded: value.entriesAdded,
         maxDeletedEntryId: {
