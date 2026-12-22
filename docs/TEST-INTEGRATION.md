@@ -256,7 +256,7 @@ The `docker-compose.test.yml` file defines three services, all on the official `
 ### Cluster Configuration
 
 - 3 master nodes + 3 replica nodes (6 total), formed with `--cluster-replicas 1`.
-- Ports: 30000-30005 by default, or the six given by `REDIS_CLUSTER_PORT_RANGE` (bus ports, client port + 10000, stay container-internal).
+- Ports: 30000-30005 by default, or the six given by `REDIS_CLUSTER_PORT_RANGE` (bus ports, client port + 10000, stay container-internal). The compose service sets the container's ephemeral port range to 1024-9999 and reserves the client ports, so the kernel cannot give one of the node ports to another socket before its node binds it.
 - All six `redis-server` processes run in **one** container so they reach each other over 127.0.0.1 and the host port map is 1:1.
 - Mac-compatible networking via `--cluster-announce-ip 127.0.0.1`, so MOVED/ASK redirects resolve from the host.
 - Startup is driven by [`docker/redis-cluster-init.sh`](../docker/redis-cluster-init.sh), mounted read-only into the container. It wipes each node's data directory (below), waits for **all six** nodes to answer `INFO cluster` and report `cluster_enabled:1`, then retries `redis-cli --cluster create` (up to 3 times, resetting the nodes between attempts) until the readiness gate below passes.
