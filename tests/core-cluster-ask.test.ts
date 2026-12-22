@@ -19,6 +19,8 @@ function show(value: RedisValue): string {
       return `+${value.value}`
     case 'bulk-string':
       return value.value === null ? 'nil' : value.value.toString()
+    case 'verbatim':
+      return value.value.toString()
     case 'integer':
       return `:${value.value}`
     case 'null':
@@ -26,6 +28,8 @@ function show(value: RedisValue): string {
       return 'nil'
     case 'array':
       return `[${value.items.map(show).join(',')}]`
+    case 'map':
+      return `{${value.entries.flat().map(show).join(',')}}`
     default:
       return JSON.stringify(value)
   }
@@ -531,7 +535,7 @@ describe('CLUSTER SETSLOT / KEYSLOT / COUNTKEYSINSLOT / GETKEYSINSLOT (#85)', ()
     assert.match(nodes, /master-1 [^\n]* connected 3300 8192-16383\n/)
     assert.strictEqual(
       await onA('CLUSTER', 'SLOTS'),
-      '[[:0,:3299,[127.0.0.1,:7000,master-0,[]]],[:3300,:3300,[127.0.0.1,:7001,master-1,[]]],[:3301,:8191,[127.0.0.1,:7000,master-0,[]]],[:8192,:16383,[127.0.0.1,:7001,master-1,[]]]]',
+      '[[:0,:3299,[127.0.0.1,:7000,master-0,{}]],[:3300,:3300,[127.0.0.1,:7001,master-1,{}]],[:3301,:8191,[127.0.0.1,:7000,master-0,{}]],[:8192,:16383,[127.0.0.1,:7001,master-1,{}]]]',
     )
   })
 })

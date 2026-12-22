@@ -308,6 +308,12 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey 8.0.0, 8.1.0, 9.0.0.
   'cluster.info-links-buffer-line': { redis: '7.0.0', valkey: '7.2.0' },
   'cluster.info-node-fail-counts': { valkey: '9.0.0' },
+  // A CLUSTER SLOTS node entry ends with a map of the endpoints other than the
+  // preferred one from redis 7.0.0 (cluster.c:4943 addNodeToNodeReply) and
+  // valkey 7.2 (cluster.c:5598); 6.2.14 stops at the node id (cluster.c:4361).
+  // Probed on redis 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey 8.0.0,
+  // 9.0.0 one-node clusters (#712).
+  'cluster.slots-node-metadata': { redis: '7.0.0', valkey: '7.2.0' },
   // Valkey 9.0 checks that every key hashes to one slot before it looks the
   // slot up (`READ_FLAGS_CROSSSLOT`, cluster.c getNodeByQuery), so an
   // unserved first key followed by a key in another slot answers CROSSSLOT.
