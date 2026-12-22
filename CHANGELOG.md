@@ -182,6 +182,14 @@ so the PR body is not a durable home for a breaking-change note.
   count is -1 ([#707]).
 - ZSCAN on Redis 7.0 spells a large integral score of a small sorted set as an
   integer, `100000000000000000` rather than `1e+17` ([#707]).
+- Glob patterns take a real server's time whatever their number of `*`
+  ([#692]): `KEYS a*a*a*…*b` blocked the event loop for seconds and thousands
+  of `*` ended in `ERR internal server error`. The empty string matches only the
+  empty pattern: `KEYS **`, `SCAN 0 MATCH **`, HSCAN, SSCAN and ZSCAN no longer
+  return an empty key, field or member (a lone `*` still does), and no
+  `PSUBSCRIBE *` or `PUBSUB CHANNELS *` sees the empty channel. More than 1000
+  runs of `*` match nothing from Redis 6.2.16 / 7.2.6 / 7.4.1 and Valkey
+  7.2.7 / 8.0.1. New `FeatureId` member `glob.nesting-limit`.
 - WATCH follows key expiry as real servers do ([#699]). A watched key that
   expires before EXEC aborts it even when nothing has removed the key yet; it
   used to depend on the 100 ms expiry sweep. From Redis 7.0 and on every Valkey,
@@ -2752,6 +2760,7 @@ requests they contain.
 [#708]: https://github.com/fatal10110/js-redis-server/issues/708
 [#687]: https://github.com/fatal10110/js-redis-server/issues/687
 [#707]: https://github.com/fatal10110/js-redis-server/issues/707
+[#692]: https://github.com/fatal10110/js-redis-server/issues/692
 [#699]: https://github.com/fatal10110/js-redis-server/issues/699
 [unreleased]: https://github.com/fatal10110/js-redis-server/compare/v0.5.0...HEAD
 [0.5.0]: https://github.com/fatal10110/js-redis-server/compare/v0.4.0...v0.5.0

@@ -1,3 +1,7 @@
+import {
+  resolveCompatibilityProfile,
+  type CompatibilityProfile,
+} from '../core/compatibility'
 import { redisGlobMatch } from '../core/glob'
 import type { Unsubscribe } from './mutation-events'
 
@@ -33,6 +37,11 @@ export class RedisPubSubBroker {
     Map<symbol, ChannelSubscriber>
   >()
   private readonly patterns = new Map<string, Map<symbol, PatternSubscriber>>()
+
+  /** `profile` selects how patterns match (`glob.nesting-limit`). */
+  constructor(
+    private readonly profile: CompatibilityProfile = resolveCompatibilityProfile(),
+  ) {}
 
   subscribe(
     channel: Buffer,
@@ -113,7 +122,7 @@ export class RedisPubSubBroker {
 
     for (const subscribers of Array.from(this.patterns.values())) {
       for (const subscriber of Array.from(subscribers.values())) {
-        if (!redisGlobMatch(subscriber.pattern, channel)) {
+        if (!redisGlobMatch(subscriber.pattern, channel, this.profile)) {
           continue
         }
 
@@ -157,7 +166,7 @@ export class RedisPubSubBroker {
         continue
       }
 
-      if (pattern && !redisGlobMatch(pattern, first.channel)) {
+      if (pattern && !redisGlobMatch(pattern, first.channel, this.profile)) {
         continue
       }
 
@@ -176,7 +185,7 @@ export class RedisPubSubBroker {
         continue
       }
 
-      if (pattern && !redisGlobMatch(pattern, first.channel)) {
+      if (pattern && !redisGlobMatch(pattern, first.channel, this.profile)) {
         continue
       }
 

@@ -1,95 +1,111 @@
+import type { CompatibilityProfile } from './compatibility'
+
 /**
- * Redis's `stringmatchlen()`. `nocase` folds ASCII letters as its `nocase`
- * argument does (`tolower()` on both sides, ranges included): FUNCTION LIST
- * LIBRARYNAME matches that way (redis@7.0.15 functions.c:543, #583).
+ * Redis's `stringmatchlen()` (redis@7.4.4 util.c:57-191). `nocase` folds ASCII
+ * letters as its `nocase` argument does (`tolower()` on both sides, ranges
+ * included): FUNCTION LIST LIBRARYNAME matches that way (redis@7.0.15
+ * functions.c:543, #583).
+ *
+ * The empty string matches only the empty pattern, not even `*`: a command that
+ * lists it for `*` skips the matcher for that pattern, as KEYS and SCAN do.
+ *
+ * Only the last `*` seen is ever retried. Real servers recurse per `*` but stop
+ * the same way (`skipLongerMatches`), so the time is bounded by the pattern
+ * length times the value length (#692).
  */
 export function redisGlobMatch(
   pattern: Buffer,
   value: Buffer,
+  profile: CompatibilityProfile,
   options: { nocase?: boolean } = {},
 ): boolean {
-  return matchGlob(pattern, 0, value, 0, options.nocase === true)
-}
+  if (value.length === 0) {
+    return pattern.length === 0
+  }
 
-function matchGlob(
-  pattern: Buffer,
-  patternIndex: number,
-  value: Buffer,
-  valueIndex: number,
-  nocase: boolean,
-): boolean {
-  const fold = nocase ? asciiToLower : identity
+  const fold = options.nocase === true ? asciiToLower : identity
+  const maxStarGroups = profile.has('glob.nesting-limit')
+    ? MAX_STAR_GROUPS
+    : Infinity
+  let starGroups = 0
+  let patternCursor = 0
+  let valueCursor = 0
+  // Where to resume after a mismatch: the pattern after the last `*`, and the
+  // value position that `*` currently ends at.
+  let retryPattern = -1
+  let retryValue = 0
 
-  let patternCursor = patternIndex
-  let valueCursor = valueIndex
-
-  while (patternCursor < pattern.length && valueCursor < value.length) {
-    const token = pattern[patternCursor]
-
-    if (token === STAR) {
-      while (pattern[patternCursor + 1] === STAR) {
-        patternCursor++
-      }
-
-      if (patternCursor + 1 === pattern.length) {
+  while (valueCursor < value.length) {
+    if (pattern[patternCursor] === STAR) {
+      patternCursor = skipStars(pattern, patternCursor)
+      if (patternCursor === pattern.length) {
         return true
       }
 
-      for (
-        let nextValueCursor = valueCursor;
-        nextValueCursor < value.length;
-        nextValueCursor++
-      ) {
-        if (
-          matchGlob(pattern, patternCursor + 1, value, nextValueCursor, nocase)
-        ) {
-          return true
-        }
-      }
-
-      return false
-    }
-
-    if (token === QUESTION_MARK) {
-      patternCursor++
-      valueCursor++
-      continue
-    }
-
-    if (token === OPEN_BRACKET) {
-      const characterClass = matchCharacterClass(
-        pattern,
-        patternCursor,
-        value[valueCursor],
-        fold,
-      )
-
-      if (!characterClass.matches) {
+      starGroups++
+      if (starGroups > maxStarGroups) {
         return false
       }
 
-      patternCursor = characterClass.nextPatternIndex
+      retryPattern = patternCursor
+      retryValue = valueCursor
+      continue
+    }
+
+    const next = matchByte(pattern, patternCursor, value[valueCursor], fold)
+    if (next !== -1) {
+      patternCursor = next
       valueCursor++
       continue
     }
 
-    if (token === BACKSLASH && patternCursor + 1 < pattern.length) {
-      patternCursor++
-    }
-
-    if (fold(pattern[patternCursor]) !== fold(value[valueCursor])) {
+    if (retryPattern === -1) {
       return false
     }
 
-    patternCursor++
-    valueCursor++
+    retryValue++
+    patternCursor = retryPattern
+    valueCursor = retryValue
   }
 
-  while (pattern[patternCursor] === STAR) {
-    patternCursor++
+  return skipStars(pattern, patternCursor) === pattern.length
+}
+
+function skipStars(pattern: Buffer, index: number): number {
+  let cursor = index
+  while (pattern[cursor] === STAR) {
+    cursor++
+  }
+  return cursor
+}
+
+/**
+ * Matches one byte against the pattern element at `index`, which is not a `*`.
+ * Returns the index of the next element, or -1 when the byte does not match.
+ */
+function matchByte(
+  pattern: Buffer,
+  index: number,
+  value: number,
+  fold: (byte: number) => number,
+): number {
+  if (index === pattern.length) {
+    return -1
   }
 
-  return patternCursor === pattern.length && valueCursor === value.length
+  const token = pattern[index]
+  if (token === QUESTION_MARK) {
+    return index + 1
+  }
+
+  if (token === OPEN_BRACKET) {
+    const characterClass = matchCharacterClass(pattern, index, value, fold)
+    return characterClass.matches ? characterClass.nextPatternIndex : -1
+  }
+
+  const literal =
+    token === BACKSLASH && index + 1 < pattern.length ? index + 1 : index
+  return fold(pattern[literal]) === fold(value) ? literal + 1 : -1
 }
 
 function matchCharacterClass(
@@ -168,6 +184,12 @@ function asciiToLower(byte: number): number {
 function identity(byte: number): number {
   return byte
 }
+
+/**
+ * `if (nesting > 1000) return 0`: one level per run of `*` that does not end
+ * the pattern.
+ */
+const MAX_STAR_GROUPS = 1000
 
 const BACKSLASH = '\\'.charCodeAt(0)
 const CARET = '^'.charCodeAt(0)

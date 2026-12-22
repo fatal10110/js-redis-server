@@ -1,5 +1,9 @@
 import { describe, test } from 'node:test'
 import assert from 'node:assert'
+import {
+  resolveCompatibilityProfile,
+  type CompatibilitySpec,
+} from '../src/core/compatibility'
 import { redisGlobMatch } from '../src/core/glob'
 
 describe('redisGlobMatch', () => {
@@ -23,9 +27,12 @@ describe('redisGlobMatch', () => {
 
   test('nocase folds ASCII letters on both sides, ranges included', () => {
     const nocase = (pattern: string, value: string) =>
-      redisGlobMatch(Buffer.from(pattern), Buffer.from(value), {
-        nocase: true,
-      })
+      redisGlobMatch(
+        Buffer.from(pattern),
+        Buffer.from(value),
+        resolveCompatibilityProfile(),
+        { nocase: true },
+      )
     assert.strictEqual(nocase('MY*', 'mylib'), true)
     assert.strictEqual(nocase('my?IB', 'MYLIB'), true)
     assert.strictEqual(nocase('[A-Z]ylib', 'mylib'), true)
@@ -39,8 +46,62 @@ describe('redisGlobMatch', () => {
     assert.strictEqual(matches('MY*', 'mylib'), false)
     assert.strictEqual(matches('[A-Z]ylib', 'mylib'), false)
   })
+
+  test('retries only as far as the last star has to grow', () => {
+    assert.strictEqual(matches('*ab', 'aab'), true)
+    assert.strictEqual(matches('a*b*c', 'abxbbc'), true)
+    assert.strictEqual(matches('a*b*c', 'abxbbcd'), false)
+    assert.strictEqual(matches('*a?c*', 'xaabcx'), true)
+    assert.strictEqual(matches('*[ab]b', 'abab'), true)
+    assert.strictEqual(matches('a**', 'a'), true)
+    assert.strictEqual(matches('*a', 'ab'), false)
+    assert.strictEqual(matches('', 'a'), false)
+  })
+
+  test('the empty string matches only the empty pattern', () => {
+    assert.strictEqual(matches('', ''), true)
+    for (const pattern of ['*', '**', '?', '[^a]', 'a']) {
+      assert.strictEqual(matches(pattern, ''), false, pattern)
+    }
+  })
+
+  test('takes patterns with many stars', () => {
+    assert.strictEqual(matches(`${'a*'.repeat(60)}b`, 'a'.repeat(200)), false)
+    const value = 'a'.repeat(15000)
+    assert.strictEqual(matches('*a'.repeat(15000), value, 'redis-7.0'), true)
+    assert.strictEqual(matches('*a'.repeat(15001), value, 'redis-7.0'), false)
+  })
+
+  test('more than 1000 star groups match nothing from the limiting patch on', () => {
+    const value = 'a'.repeat(1001)
+    const over = '*a'.repeat(1001)
+    for (const [flavor, without, limited] of [
+      ['redis', '6.2.15', '6.2.16'],
+      ['redis', '7.2.5', '7.2.6'],
+      ['redis', '7.4.0', '7.4.1'],
+      ['redis', '7.0.15', '8.0.0'],
+      ['valkey', '7.2.6', '7.2.7'],
+      ['valkey', '8.0.0', '8.0.1'],
+      ['valkey', '8.0.0', '8.1.0'],
+    ] as const) {
+      const before = { flavor, version: without }
+      const after = { flavor, version: limited }
+      assert.strictEqual(matches(over, value, before), true, without)
+      assert.strictEqual(matches(over, value, after), false, limited)
+      assert.strictEqual(matches('*a'.repeat(1000), value, after), true)
+      assert.strictEqual(matches(`${'*a'.repeat(1000)}*`, value, after), true)
+    }
+  })
 })
 
-function matches(pattern: string, value: string): boolean {
-  return redisGlobMatch(Buffer.from(pattern), Buffer.from(value))
+function matches(
+  pattern: string,
+  value: string,
+  compatibility?: CompatibilitySpec,
+): boolean {
+  return redisGlobMatch(
+    Buffer.from(pattern),
+    Buffer.from(value),
+    resolveCompatibilityProfile(compatibility),
+  )
 }

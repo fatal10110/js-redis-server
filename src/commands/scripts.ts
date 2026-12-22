@@ -650,9 +650,14 @@ function functionList(
   const libraries = ctx.server.functionRegistry.list().filter(
     library =>
       libraryName === undefined ||
-      redisGlobMatch(libraryName, Buffer.from(library.name), {
-        nocase: true,
-      }),
+      redisGlobMatch(
+        libraryName,
+        Buffer.from(library.name),
+        ctx.server.profile,
+        {
+          nocase: true,
+        },
+      ),
   )
   return array(
     libraries.map(library => functionLibraryReply(library, withCode)),
