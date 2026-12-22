@@ -200,6 +200,23 @@ export class ClientTrackingTable {
     }
   }
 
+  /**
+   * `session` closed: drop it from every key it read. Real Redis keeps the
+   * client's id until the key changes and then finds no such client; a
+   * session kept here would stay in memory instead (#715). Only for a close:
+   * OFF and RESET leave the keys, which count again once tracking is back on.
+   */
+  forget(session: RedisClientSession): void {
+    if (!this.states.has(session)) {
+      return
+    }
+    for (const [id, { clients }] of this.table) {
+      if (clients.delete(session) && clients.size === 0) {
+        this.table.delete(id)
+      }
+    }
+  }
+
   /** CLIENT CACHING YES | NO. */
   setCaching(session: RedisClientSession, mode: string): void {
     const state = this.states.get(session)
