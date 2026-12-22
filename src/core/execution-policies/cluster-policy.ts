@@ -6,8 +6,11 @@ import {
   RedisCrossSlotError,
   RedisMovedError,
   RedisTryAgainError,
+  errors,
 } from '../redis-error'
 import type { RedisClientSession, ScriptSlotPin } from '../redis-context'
+import type { CompatibilityProfile } from '../compatibility'
+import { isWriteCommand } from '../write-command'
 import type { RedisClusterTopology, RedisDatabase } from '../../state'
 
 export type ClusterPolicyOptions = {
@@ -18,11 +21,19 @@ export type ClusterPolicyOptions = {
 /** The queue of a transaction touches more than one slot. */
 const CROSS_SLOT = -1
 
-const PUBSUB_SHARD_COMMANDS = new Set([
-  'spublish',
-  'ssubscribe',
-  'sunsubscribe',
-])
+/**
+ * Whether getNodeByQuery takes the command for a shard pub/sub one: its
+ * channels are not looked up as keys, and a replica serves it for its
+ * master's slots without READONLY.
+ */
+function isShardPubSub(name: string, profile: CompatibilityProfile): boolean {
+  return (
+    name === 'spublish' ||
+    name === 'ssubscribe' ||
+    (name === 'sunsubscribe' &&
+      !profile.has('cluster.sunsubscribe-routed-as-key'))
+  )
+}
 
 /** What EXEC routes the whole queue by, as `getNodeByQuery` does for EXEC. */
 type QueuedRouting = {
@@ -32,7 +43,7 @@ type QueuedRouting = {
    * replica then redirects EXEC to its master.
    */
   write: boolean
-  /** A queued command is a shard pub/sub command: its channels are not keys. */
+  /** A queued command is a shard pub/sub one ({@link isShardPubSub}). */
   pubsubShard: boolean
 }
 
@@ -58,6 +69,20 @@ export function createClusterPolicy(
       }
 
       const capabilities = plan.definition.capabilities
+      const write = isWriteCommand(plan, ctx.server)
+      const shardPubSub = isShardPubSub(
+        plan.definition.name,
+        ctx.server.profile,
+      )
+
+      // A replica takes no writes. A script's command is refused before its
+      // keys are routed (`scriptVerifyWriteCommandAllow`), a client's after
+      // (processCommand), so a client's keyed write is MOVED to the master.
+      const refusedWrite =
+        write && topology.getNode(options.localNodeId)?.role === 'replica'
+      if (refusedWrite && ctx.inScript) {
+        throw errors.readOnlyReplica()
+      }
 
       // The cluster refusals below are the command's own, so inside MULTI the
       // command is queued and the check runs when EXEC replays it (the session
@@ -140,16 +165,21 @@ export function createClusterPolicy(
             ctx.server.profile.has('transaction.refusal-empties-queue')
           )
         ) {
+          const queuedShardPubSub =
+            queued.pubsubShard &&
+            ctx.server.profile.has('cluster.exec-shard-pubsub')
           try {
             validateClusterSlot(topology, options.localNodeId, queued.keys, {
               db: ctx.db,
               asking: ctx.session.clusterAsking,
               migration: 'keys',
-              pubsubShard: queued.pubsubShard,
+              pubsubShard: queuedShardPubSub,
               mixedKeysTryAgain: ctx.server.profile.has(
                 'cluster.migrating-mixed-keys-tryagain',
               ),
-              allowReplicaRead: ctx.session.clusterReadOnly && !queued.write,
+              allowReplicaRead:
+                (ctx.session.clusterReadOnly || queuedShardPubSub) &&
+                !queued.write,
             })
           } catch (err) {
             ctx.session.discardTransaction()
@@ -184,13 +214,12 @@ export function createClusterPolicy(
               ? 'defer'
               : 'keys',
           isMigrate: plan.definition.name === 'migrate',
-          pubsubShard: PUBSUB_SHARD_COMMANDS.has(plan.definition.name),
+          pubsubShard: shardPubSub,
           mixedKeysTryAgain: ctx.server.profile.has(
             'cluster.migrating-mixed-keys-tryagain',
           ),
           allowReplicaRead:
-            ctx.session.clusterReadOnly &&
-            plan.definition.flags.includes('readonly'),
+            replay || ((ctx.session.clusterReadOnly || shardPubSub) && !write),
           crossSlotFirst: ctx.server.profile.has(
             'cluster.crossslot-before-unserved',
           ),
@@ -199,6 +228,10 @@ export function createClusterPolicy(
 
       if (slot !== null && ctx.scriptSlot) {
         pinScriptSlot(ctx.scriptSlot, slot)
+      }
+
+      if (refusedWrite) {
+        throw errors.readOnlyReplica()
       }
 
       // MOVE refuses the cluster in its own command proc, so a key on
@@ -242,8 +275,8 @@ export function createClusterPolicy(
         transactionKeys.set(ctx.session, queued)
       }
       queued.keys.push(...plan.keys)
-      queued.write ||= plan.definition.flags.includes('write')
-      queued.pubsubShard ||= PUBSUB_SHARD_COMMANDS.has(plan.definition.name)
+      queued.write ||= write
+      queued.pubsubShard ||= shardPubSub
     },
   }
 }
@@ -282,6 +315,7 @@ type SlotRouting = {
   pubsubShard?: boolean
   /** Present and missing keys of a MIGRATING slot are TRYAGAIN (7.0.3+). */
   mixedKeysTryAgain: boolean
+  /** A replica serves the slots of its master. */
   allowReplicaRead?: boolean
   crossSlotFirst?: boolean
 }

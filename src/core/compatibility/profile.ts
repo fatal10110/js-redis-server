@@ -152,6 +152,8 @@ export type FeatureId =
   | 'watch.ignores-expired-key'
   | 'function.register-server-wording'
   | 'function.names-checked-after-load'
+  | 'cluster.exec-shard-pubsub'
+  | 'cluster.sunsubscribe-routed-as-key'
   | 'timeout.ceil-ms'
   | 'lpos.rank-range-check'
   | 'geo.unit-case-folding'

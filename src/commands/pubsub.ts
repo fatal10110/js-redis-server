@@ -127,7 +127,7 @@ export const spublishCommand = defineCommand({
   flags: ['pubsub', 'fast'],
   keys: args => [args.channel],
   execute: (args, ctx) =>
-    integer(ctx.server.pubsubBroker.spublish(args.channel, args.message)),
+    integer(ctx.server.spublish(args.channel, args.message)),
 })
 
 export const pubsubCommand = defineCommand({

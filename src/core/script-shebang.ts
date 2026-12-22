@@ -55,12 +55,56 @@ export function parseScriptShebang(
   script: Buffer,
   profile: CompatibilityProfile,
 ): ParsedScript {
+  const shebang = readShebang(script, profile)
+  if (!shebang) {
+    return { body: script, flags: null }
+  }
+
+  if (profile.has('script.shebang-engine-lookup')) {
+    const name = shebang.engine.subarray(2)
+    if (asciiLowerCase(name.toString('latin1')) !== 'lua') {
+      throw scriptError(
+        "Could not find scripting engine '",
+        Buffer.concat([name, Buffer.from("'")]),
+      )
+    }
+  }
+
+  return { body: script.subarray(shebang.end), flags: shebang.flags }
+}
+
+/**
+ * The flags a script declares, as Redis reads them before it runs the command
+ * (`evalGetCommandFlags`): `null` without a shebang, and for one Redis cannot
+ * read. The engine's name is part of that only where the shebang must be
+ * `#!lua`; with `script.shebang-engine-lookup` it is looked up later, so an
+ * unknown engine's script has flags too (valkey@8.1.0:src/eval.c:218-307).
+ */
+export function scriptDeclaredFlags(
+  script: Buffer,
+  profile: CompatibilityProfile,
+): readonly ScriptShebangFlag[] | null {
+  try {
+    return readShebang(script, profile)?.flags ?? null
+  } catch (err) {
+    if (err instanceof RedisCommandError) {
+      return null
+    }
+    throw err
+  }
+}
+
+/** `evalExtractShebangFlags`: `null` for a script without a shebang line. */
+function readShebang(
+  script: Buffer,
+  profile: CompatibilityProfile,
+): { engine: Buffer; flags: ScriptShebangFlag[]; end: number } | null {
   if (
     !profile.has('script.shebang') ||
     script[0] !== 0x23 /* # */ ||
     script[1] !== 0x21 /* ! */
   ) {
-    return { body: script, flags: null }
+    return null
   }
 
   // Redis finds the line feed with strchr(), which also stops at a NUL byte.
@@ -74,9 +118,11 @@ export function parseScriptShebang(
     throw new RedisCommandError('Invalid engine in script shebang')
   }
 
-  const engineLookup = profile.has('script.shebang-engine-lookup')
   const engine = parts[0]
-  if (!engineLookup && !engine.equals(LUA_SHEBANG)) {
+  if (
+    !profile.has('script.shebang-engine-lookup') &&
+    !engine.equals(LUA_SHEBANG)
+  ) {
     throw scriptError('Unexpected engine in script shebang: ', engine)
   }
 
@@ -96,17 +142,7 @@ export function parseScriptShebang(
     }
   }
 
-  if (engineLookup) {
-    const name = engine.subarray(2)
-    if (asciiLowerCase(name.toString('latin1')) !== 'lua') {
-      throw scriptError(
-        "Could not find scripting engine '",
-        Buffer.concat([name, Buffer.from("'")]),
-      )
-    }
-  }
-
-  return { body: script.subarray(end), flags }
+  return { engine, flags, end }
 }
 
 const LUA_SHEBANG = Buffer.from('#!lua')

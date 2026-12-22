@@ -89,6 +89,8 @@ export class RedisServerState {
   protoMaxBulkLen = DEFAULT_PROTO_MAX_BULK_LEN
   /** The other nodes of this server's cluster; none on a standalone server. */
   private clusterPeers: readonly RedisServerState[] = []
+  /** The peers of this node's shard: its master and that master's replicas. */
+  private shardPeers: readonly RedisServerState[] = []
   private readonly clientSessions = new Set<RedisClientSession>()
   private activeExpiryTimer: ReturnType<typeof setTimeout> | null = null
   private closed = false
@@ -146,10 +148,21 @@ export class RedisServerState {
     return this.clusterTopology.nodes.length > 0
   }
 
-  /** Join the nodes of a cluster, so {@link publish} reaches all of them. */
-  static connectClusterNodes(nodes: readonly RedisServerState[]): void {
-    for (const node of nodes) {
-      node.clusterPeers = nodes.filter(peer => peer !== node)
+  /**
+   * Join the nodes of a cluster, by node id, so {@link publish} reaches all of
+   * them and {@link spublish} those of the shard.
+   */
+  static connectClusterNodes(
+    nodes: ReadonlyMap<string, RedisServerState>,
+  ): void {
+    for (const [id, node] of nodes) {
+      const masterOf = (nodeId: string) =>
+        node.clusterTopology.getNode(nodeId)?.masterId ?? nodeId
+      const peers = [...nodes].filter(([peerId]) => peerId !== id)
+      node.clusterPeers = peers.map(([, peer]) => peer)
+      node.shardPeers = peers
+        .filter(([peerId]) => masterOf(peerId) === masterOf(id))
+        .map(([, peer]) => peer)
     }
   }
 
@@ -157,13 +170,29 @@ export class RedisServerState {
    * PUBLISH: deliver to this server's subscribers and, on a cluster node, to
    * those of every other node. Returns the receivers of this server only, as
    * real Redis replies (`pubsubPublishMessageAndPropagateToCluster`,
-   * redis@7.4.4:src/pubsub.c:588-608). What stays on its node, keyspace
-   * notifications and SPUBLISH, goes to {@link pubsubBroker} instead.
+   * redis@7.4.4:src/pubsub.c:588-608). Keyspace notifications stay on their
+   * node: they go to {@link pubsubBroker} instead.
    */
   publish(channel: Buffer, message: Buffer): number {
     const receivers = this.pubsubBroker.publish(channel, message)
     for (const peer of this.clusterPeers) {
-      void peer.receiveClusterPublish(channel, message)
+      void peer.receiveClusterMessage(() =>
+        peer.pubsubBroker.publish(channel, message),
+      )
+    }
+    return receivers
+  }
+
+  /**
+   * SPUBLISH: like {@link publish}, to the nodes of this node's shard only
+   * (`clusterPropagatePublish`, redis@7.2.4:src/cluster.c:3865-3888).
+   */
+  spublish(channel: Buffer, message: Buffer): number {
+    const receivers = this.pubsubBroker.spublish(channel, message)
+    for (const peer of this.shardPeers) {
+      void peer.receiveClusterMessage(() =>
+        peer.pubsubBroker.spublish(channel, message),
+      )
     }
     return receivers
   }
@@ -172,13 +201,10 @@ export class RedisServerState {
    * A message off the cluster bus. Like any other event of a single-threaded
    * server it is handled between two commands, hence the turn.
    */
-  private async receiveClusterPublish(
-    channel: Buffer,
-    message: Buffer,
-  ): Promise<void> {
+  private async receiveClusterMessage(deliver: () => void): Promise<void> {
     const turn = await this.turnQueue.waitTurn()
     try {
-      this.pubsubBroker.publish(channel, message)
+      deliver()
     } finally {
       turn.release()
     }
