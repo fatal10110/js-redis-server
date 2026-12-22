@@ -11,6 +11,7 @@ import {
 import type { ExecutionPolicy } from '../core/execution-policies'
 import {
   createAuthPolicy,
+  createClusterCommandPolicy,
   createNoMultiPolicy,
   createMonitorClientPolicy,
   createClientPausePolicy,
@@ -106,10 +107,11 @@ export function createRedisCommandExecutor(options?: {
     policies: [
       createAuthPolicy(),
       createNoMultiPolicy(),
-      createSubscribedModePolicy(),
       ...(options?.policies ?? []),
+      createSubscribedModePolicy(),
       createMonitorClientPolicy(),
       createClientPausePolicy(),
+      createClusterCommandPolicy(),
       createTransactionPolicy(),
     ],
   })

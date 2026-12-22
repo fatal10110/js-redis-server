@@ -8,9 +8,11 @@ import {
   RedisTryAgainError,
   errors,
 } from '../redis-error'
+import { RedisResult } from '../redis-result'
+import type { CommandPlan } from '../command-definition'
 import type { RedisClientSession, ScriptSlotPin } from '../redis-context'
 import type { CompatibilityProfile } from '../compatibility'
-import { isWriteCommand } from '../write-command'
+import { commandTableFlags, isWriteCommand } from '../write-command'
 import type { RedisClusterTopology, RedisDatabase } from '../../state'
 
 export type ClusterPolicyOptions = {
@@ -21,18 +23,30 @@ export type ClusterPolicyOptions = {
 /** The queue of a transaction touches more than one slot. */
 const CROSS_SLOT = -1
 
+/** Redis's CMD_CHANNEL_PUBLISH and CMD_CHANNEL_SUBSCRIBE commands. */
+const PUBLISH_OR_SUBSCRIBE: ReadonlySet<string> = new Set([
+  'publish',
+  'spublish',
+  'subscribe',
+  'psubscribe',
+  'ssubscribe',
+])
+
 /**
- * Whether getNodeByQuery takes the command for a shard pub/sub one: its
- * channels are not looked up as keys, and a replica serves it for its
- * master's slots without READONLY.
+ * Whether getNodeByQuery takes the command for a shard pub/sub one
+ * (`pubsubshard_included`): its channels are not looked up as keys, and a
+ * replica serves it for its master's slots without READONLY. Any pub/sub
+ * command counts, not only a shard one: that shows in EXEC, which goes by its
+ * queue, as the others have no channel to route. The flag is the subcommand's
+ * own: `PUBSUB HELP` does not have it.
  */
-function isShardPubSub(name: string, profile: CompatibilityProfile): boolean {
-  return (
-    name === 'spublish' ||
-    name === 'ssubscribe' ||
-    (name === 'sunsubscribe' &&
-      !profile.has('cluster.sunsubscribe-routed-as-key'))
-  )
+function countsAsShardPubSub(
+  plan: CommandPlan,
+  profile: CompatibilityProfile,
+): boolean {
+  return profile.has('cluster.sunsubscribe-routed-as-key')
+    ? PUBLISH_OR_SUBSCRIBE.has(plan.definition.name)
+    : commandTableFlags(plan, profile).includes('pubsub')
 }
 
 /** What EXEC routes the whole queue by, as `getNodeByQuery` does for EXEC. */
@@ -43,10 +57,17 @@ type QueuedRouting = {
    * replica then redirects EXEC to its master.
    */
   write: boolean
-  /** A queued command is a shard pub/sub one ({@link isShardPubSub}). */
-  pubsubShard: boolean
+  /** A queued command is a pub/sub one ({@link countsAsShardPubSub}). */
+  pubSub: boolean
+  /** How many of `keys` were queued ahead of the first pub/sub command. */
+  keysBeforePubSub: number
 }
 
+/**
+ * Cluster routing, and a replica's refusal of writes: what `processCommand`
+ * checks before it looks at the subscribed context. A command's own refusal of
+ * cluster mode is {@link createClusterCommandPolicy}'s.
+ */
 export function createClusterPolicy(
   options: ClusterPolicyOptions,
 ): ExecutionPolicy {
@@ -56,6 +77,7 @@ export function createClusterPolicy(
 
   return {
     name: 'cluster',
+    rejectsBeforeCall: true,
     beforeExecute(plan, ctx) {
       const topology = options.topology ?? ctx.server.clusterTopology
 
@@ -70,10 +92,7 @@ export function createClusterPolicy(
 
       const capabilities = plan.definition.capabilities
       const write = isWriteCommand(plan, ctx.server)
-      const shardPubSub = isShardPubSub(
-        plan.definition.name,
-        ctx.server.profile,
-      )
+      const shardPubSub = countsAsShardPubSub(plan, ctx.server.profile)
 
       // A replica takes no writes. A script's command is refused before its
       // keys are routed (`scriptVerifyWriteCommandAllow`), a client's after
@@ -84,32 +103,7 @@ export function createClusterPolicy(
         throw errors.readOnlyReplica()
       }
 
-      // The cluster refusals below are the command's own, so inside MULTI the
-      // command is queued and the check runs when EXEC replays it (the session
-      // is no longer in 'transaction' mode then): `MULTI; MOVE k 1; EXEC` answers
-      // `MOVE is not allowed in cluster mode` in its EXEC slot. A Valkey 9
-      // cluster has databases, so there the command runs and its own
-      // `DB index is out of range` answers instead.
       const queueing = ctx.session.mode === 'transaction'
-      const multiDb = ctx.server.profile.has('cluster.multi-db')
-
-      // Cluster mode has a single logical database (0). DB 0 is a no-op and
-      // accepted; any non-zero index is rejected like real Redis unless the
-      // selected profile models Valkey's cluster multi-DB support. A queued
-      // plan whose parse failed has no `args` and answers its own error.
-      if (
-        capabilities?.clusterMode === 'singleDb' &&
-        !queueing &&
-        !multiDb &&
-        !plan.deferredError
-      ) {
-        const index = (plan.args as { database: number }).database
-        if (index !== 0) {
-          throw new RedisCommandError(
-            `${plan.definition.name.toUpperCase()} is not allowed in cluster mode`,
-          )
-        }
-      }
 
       // A transaction boundary resets the per-session queue slot: 'begin'
       // (MULTI) starts fresh, 'end' (EXEC/DISCARD) releases it once the
@@ -165,21 +159,26 @@ export function createClusterPolicy(
             ctx.server.profile.has('transaction.refusal-empties-queue')
           )
         ) {
-          const queuedShardPubSub =
-            queued.pubsubShard &&
-            ctx.server.profile.has('cluster.exec-shard-pubsub')
+          const queuedPubSub =
+            queued.pubSub && ctx.server.profile.has('cluster.exec-shard-pubsub')
+          // Redis notices the pub/sub command as it walks the queue, so it has
+          // looked up the keys ahead of it; Valkey knows from the start.
+          const lookedUpKeys = ctx.server.profile.has(
+            'cluster.exec-pubsub-in-queue-order',
+          )
+            ? queued.keysBeforePubSub
+            : 0
           try {
             validateClusterSlot(topology, options.localNodeId, queued.keys, {
               db: ctx.db,
               asking: ctx.session.clusterAsking,
               migration: 'keys',
-              pubsubShard: queuedShardPubSub,
+              lookedUpKeys: queuedPubSub ? lookedUpKeys : undefined,
               mixedKeysTryAgain: ctx.server.profile.has(
                 'cluster.migrating-mixed-keys-tryagain',
               ),
               allowReplicaRead:
-                (ctx.session.clusterReadOnly || queuedShardPubSub) &&
-                !queued.write,
+                (ctx.session.clusterReadOnly || queuedPubSub) && !queued.write,
             })
           } catch (err) {
             ctx.session.discardTransaction()
@@ -199,11 +198,9 @@ export function createClusterPolicy(
       // runs queued commands without routing them again; a script's own
       // calls are still checked. Valkey 9.0 looks the keys up only at EXEC.
       const replay = ctx.transactionReplay === true && ctx.inScript !== true
-      const slot = validateClusterSlot(
-        topology,
-        options.localNodeId,
-        plan.keys,
-        {
+      let slot: number | null
+      try {
+        slot = validateClusterSlot(topology, options.localNodeId, plan.keys, {
           db: ctx.db,
           asking:
             ctx.session.clusterAsking ||
@@ -214,7 +211,7 @@ export function createClusterPolicy(
               ? 'defer'
               : 'keys',
           isMigrate: plan.definition.name === 'migrate',
-          pubsubShard: shardPubSub,
+          lookedUpKeys: shardPubSub ? 0 : undefined,
           mixedKeysTryAgain: ctx.server.profile.has(
             'cluster.migrating-mixed-keys-tryagain',
           ),
@@ -223,27 +220,22 @@ export function createClusterPolicy(
           crossSlotFirst: ctx.server.profile.has(
             'cluster.crossslot-before-unserved',
           ),
-        },
-      )
+        })
+      } catch (err) {
+        // The refusal is processCommand's (`flagTransaction`), so it aborts
+        // the transaction for WATCH too, whose own errors do not.
+        if (queueing) {
+          ctx.session.markTransactionDirty()
+        }
+        throw err
+      }
 
       if (slot !== null && ctx.scriptSlot) {
         pinScriptSlot(ctx.scriptSlot, slot)
       }
 
       if (refusedWrite) {
-        throw errors.readOnlyReplica()
-      }
-
-      // MOVE refuses the cluster in its own command proc, so a key on
-      // another node is MOVED first, and a local `MOVE k x` is refused before
-      // its database argument is parsed (a parse error waits in the plan).
-      const forbidden =
-        capabilities?.clusterMode === 'forbidden' ||
-        (capabilities?.clusterMode === 'multiDbOnly' && !multiDb)
-      if (forbidden && !queueing) {
-        throw new RedisCommandError(
-          `${plan.definition.name.toUpperCase()} is not allowed in cluster mode`,
-        )
+        return RedisResult.fromError(errors.readOnlyReplica())
       }
 
       // Inside MULTI, remember which slot the queue touches; EXEC refuses a
@@ -252,8 +244,8 @@ export function createClusterPolicy(
       // transaction is dirty), so it takes no part. From 7.0 a touched WATCH
       // stops queueing too (CLIENT_DIRTY_CAS), so EXEC answers nil.
       if (
-        slot === null ||
         !queueing ||
+        (slot === null && !shardPubSub) ||
         plan.definition.flags.includes('transaction') ||
         ctx.session.isTransactionDirty() ||
         (ctx.session.isWatchDirty() &&
@@ -262,21 +254,73 @@ export function createClusterPolicy(
         return
       }
 
-      const queuedSlot = transactionSlots.get(ctx.session)
-      if (queuedSlot === undefined) {
-        transactionSlots.set(ctx.session, slot)
-      } else if (queuedSlot !== slot) {
-        transactionSlots.set(ctx.session, CROSS_SLOT)
+      if (slot !== null) {
+        const queuedSlot = transactionSlots.get(ctx.session)
+        if (queuedSlot === undefined) {
+          transactionSlots.set(ctx.session, slot)
+        } else if (queuedSlot !== slot) {
+          transactionSlots.set(ctx.session, CROSS_SLOT)
+        }
       }
 
       let queued = transactionKeys.get(ctx.session)
       if (!queued) {
-        queued = { keys: [], write: false, pubsubShard: false }
+        queued = { keys: [], write: false, pubSub: false, keysBeforePubSub: 0 }
         transactionKeys.set(ctx.session, queued)
       }
       queued.keys.push(...plan.keys)
       queued.write ||= write
-      queued.pubsubShard ||= shardPubSub
+      queued.pubSub ||= shardPubSub
+      if (!queued.pubSub) {
+        queued.keysBeforePubSub = queued.keys.length
+      }
+    },
+  }
+}
+
+/**
+ * The refusals of cluster mode a command makes itself, in its own proc: MOVE,
+ * and SELECT of another database than 0. They come after everything
+ * `processCommand` checks (routing, the subscribed context, CLIENT PAUSE), and
+ * inside MULTI only when EXEC runs the command: `MULTI; MOVE k 1; EXEC`
+ * answers `MOVE is not allowed in cluster mode` in its EXEC slot.
+ */
+export function createClusterCommandPolicy(): ExecutionPolicy {
+  return {
+    name: 'cluster-command',
+    beforeExecute(plan, ctx) {
+      const clusterMode = plan.definition.capabilities?.clusterMode
+      if (
+        !clusterMode ||
+        !ctx.server.clusterEnabled ||
+        ctx.session.mode === 'transaction'
+      ) {
+        return
+      }
+
+      // A Valkey 9 cluster has databases, so there the command runs and its
+      // own `DB index is out of range` answers instead.
+      if (
+        clusterMode !== 'forbidden' &&
+        ctx.server.profile.has('cluster.multi-db')
+      ) {
+        return
+      }
+
+      // DB 0 is the one database of a cluster, so SELECT accepts it. MOVE is
+      // refused before its database argument is parsed (a parse error waits in
+      // the plan, which then has no `args`); SELECT's own parse error wins.
+      if (
+        clusterMode === 'singleDb' &&
+        (plan.deferredError ||
+          (plan.args as { database: number }).database === 0)
+      ) {
+        return
+      }
+
+      throw new RedisCommandError(
+        `${plan.definition.name.toUpperCase()} is not allowed in cluster mode`,
+      )
     },
   }
 }
@@ -311,8 +355,12 @@ type SlotRouting = {
   migration: 'keys' | 'defer' | 'serve'
   /** MIGRATE always runs on a node with the slot open. */
   isMigrate?: boolean
-  /** Shard channels are not keys: they are never looked up. */
-  pubsubShard?: boolean
+  /**
+   * How many of the keys, from the first, are looked up: all by default. Shard
+   * channels are not keys, and a pub/sub command in EXEC's queue exempts the
+   * keys too ({@link countsAsShardPubSub}).
+   */
+  lookedUpKeys?: number
   /** Present and missing keys of a MIGRATING slot are TRYAGAIN (7.0.3+). */
   mixedKeysTryAgain: boolean
   /** A replica serves the slots of its master. */
@@ -381,11 +429,12 @@ function validateClusterSlot(
     let existing = 0
     let multipleKeys = false
     const now = Date.now()
-    for (const key of keys) {
+    const lookedUpKeys = options.lookedUpKeys ?? keys.length
+    for (const [index, key] of keys.entries()) {
       if (importing && !multipleKeys && !key.equals(keys[0])) {
         multipleKeys = true
       }
-      if (options.pubsubShard) {
+      if (index >= lookedUpKeys) {
         continue
       }
       if (options.db.peekExists(key, now)) {

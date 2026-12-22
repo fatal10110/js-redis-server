@@ -22,13 +22,23 @@ export function isWriteCommand(
     return !scriptFlags.includes('no-writes')
   }
 
+  return commandTableFlags(plan, server.profile).includes('write')
+}
+
+/**
+ * The flags of the real command table's entry a call resolves to
+ * (`container|subcommand` from 7.0); a command the real table does not have
+ * answers with its own flags.
+ */
+export function commandTableFlags(
+  plan: CommandPlan,
+  profile: CompatibilityProfile,
+): readonly string[] {
   const { definition } = plan
   const name =
-    lookupSubcommandEntry(definition, plan.rawArgs, server.profile)?.name ??
+    lookupSubcommandEntry(definition, plan.rawArgs, profile)?.name ??
     definition.name
-  const flags: readonly string[] =
-    commandTableEntry(name, server.profile)?.flags ?? definition.flags
-  return flags.includes('write')
+  return commandTableEntry(name, profile)?.flags ?? definition.flags
 }
 
 /**

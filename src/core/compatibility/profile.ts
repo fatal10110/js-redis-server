@@ -156,6 +156,7 @@ export type FeatureId =
   | 'function.names-checked-after-load'
   | 'cluster.exec-shard-pubsub'
   | 'cluster.sunsubscribe-routed-as-key'
+  | 'cluster.exec-pubsub-in-queue-order'
   | 'client.list.kill-filters'
   | 'info.latencystats'
   | 'info.redis8-sections'
