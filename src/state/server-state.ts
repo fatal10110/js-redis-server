@@ -110,6 +110,7 @@ export class RedisServerState {
   /** The peers of this node's shard: its master and that master's replicas. */
   private shardPeers: readonly RedisServerState[] = []
   private readonly clientSessions = new Set<RedisClientSession>()
+  private lastClientId = 0
   private activeExpiryTimer: ReturnType<typeof setTimeout> | null = null
   private closed = false
   private readonly activeExpiryIntervalMs: number | false | undefined
@@ -281,6 +282,12 @@ export class RedisServerState {
     }
 
     return database
+  }
+
+  /** The CLIENT ID of a client that connects now (`server.next_client_id`). */
+  allocateClientId(): number {
+    this.lastClientId++
+    return this.lastClientId
   }
 
   registerClientSession(session: RedisClientSession): Unsubscribe {

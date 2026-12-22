@@ -5,6 +5,7 @@ import {
   createAbortError,
   createDefaultParkHandler,
   createNonBlockingParkHandler,
+  type ClientAttributes,
   type ClientSessionMode,
   type ParkHandler,
   type ParkRequest,
@@ -175,9 +176,17 @@ const PUBSUB_KIND_ENTRIES = Object.entries(PUBSUB_KINDS) as [
  * deadlock — see {@link createTurnAwareParkHandler}.
  */
 export class ClientSession implements RedisClientSession {
-  private static nextId = 0
-
   readonly id: string
+  readonly clientId: number
+  readonly attributes: ClientAttributes = {
+    name: null,
+    libraryName: null,
+    libraryVersion: null,
+    noEvict: false,
+    noTouch: false,
+    blockedCommands: 0,
+    reply: { off: false, skip: false, skipNext: false },
+  }
   readonly clientAddress?: string
   readonly localAddress?: string
   readonly fd?: number
@@ -205,8 +214,8 @@ export class ClientSession implements RedisClientSession {
   private transactionDirty = false
   /** Active WATCH registrations, keyed by `db:keyHex`. */
   private readonly watches = new Map<string, WatchRegistration>()
-  /** Subset of watched keys mutated since WATCH — non-empty fails the next EXEC. */
-  private readonly dirtyWatches = new Set<string>()
+  /** A watched key changed since WATCH: the next EXEC fails. */
+  private watchDirty = false
   /** Active pub/sub registrations per kind, keyed by `channelOrPatternHex`. */
   private readonly pubsubSubscriptions: Record<
     PubSubKind,
@@ -262,13 +271,14 @@ export class ClientSession implements RedisClientSession {
   private multiStateAllocated = false
 
   constructor(options: ClientSessionOptions) {
-    this.id = options.id ?? `client-${++ClientSession.nextId}`
+    this.server = options.server
+    this.clientId = this.server.allocateClientId()
+    this.id = options.id ?? `client-${this.clientId}`
     this.clientAddress = options.clientAddress
     this.localAddress = options.localAddress
     this.fd = options.fd
     this.connectedAtMs = Date.now()
     this.lastInteraction = this.connectedAtMs
-    this.server = options.server
     this.executor = options.executor
     this.selectedDatabaseId = options.database ?? 0
     this.nodeRole = options.nodeRole
@@ -678,9 +688,14 @@ export class ClientSession implements RedisClientSession {
 
   /**
    * WATCH the given keys for optimistic locking. Each key is subscribed in the
-   * keyspace; any mutation flips its entry into {@link dirtyWatches}, which a
-   * subsequent EXEC checks via {@link isWatchDirty}. Already-watched keys are
-   * skipped so re-WATCHing is idempotent.
+   * keyspace; any mutation dirties the session, which a subsequent EXEC checks
+   * via {@link isWatchDirty}. Already-watched keys are skipped so re-WATCHing
+   * is idempotent.
+   *
+   * The first touch also drops every watch (`touchWatchedKey`), and a dirty
+   * session registers no more; a flush only dirties
+   * (`touchAllWatchedKeysInDb`). Redis does both from 7.0, but only `watch=`
+   * (7.4+) shows it, so there is no gate.
    *
    * From 7.0 the removal of a key that had already expired when WATCH ran is
    * no change (`wk->expired`, `watch.ignores-expired-key`): it was logically
@@ -688,6 +703,10 @@ export class ClientSession implements RedisClientSession {
    */
   watch(keys: readonly Buffer[]): void {
     this.multiStateAllocated = true
+    if (this.watchDirty) {
+      return
+    }
+
     const database = this.selectedDatabaseId
     const db = this.db
     const ignoresExpired = this.server.profile.has('watch.ignores-expired-key')
@@ -710,7 +729,10 @@ export class ClientSession implements RedisClientSession {
             watch.expiredAtWatch = false
             return
           }
-          this.dirtyWatches.add(id)
+          this.watchDirty = true
+          if (event.type !== 'flush') {
+            this.dropWatches()
+          }
         }),
       }
       this.watches.set(id, watch)
@@ -719,17 +741,21 @@ export class ClientSession implements RedisClientSession {
 
   /** UNWATCH / cleanup: drop every keyspace subscription and clear dirty state. */
   unwatch(): void {
+    this.dropWatches()
+    this.watchDirty = false
+  }
+
+  private dropWatches(): void {
     for (const watch of this.watches.values()) {
       watch.unsubscribe()
     }
 
     this.watches.clear()
-    this.dirtyWatches.clear()
   }
 
   /** True if any watched key was mutated since WATCH — EXEC must return nil. */
   isWatchDirty(): boolean {
-    return this.dirtyWatches.size > 0
+    return this.watchDirty
   }
 
   /**

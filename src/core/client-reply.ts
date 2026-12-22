@@ -2,25 +2,6 @@ import type { RedisClientSession } from './redis-context'
 import { RedisResult } from './redis-result'
 
 /**
- * CLIENT REPLY state of one connection, as real Redis' client flags:
- * `CLIENT_REPLY_OFF`, `CLIENT_REPLY_SKIP` (this command's reply is dropped)
- * and `CLIENT_REPLY_SKIP_NEXT` (set by CLIENT REPLY SKIP, armed for the next
- * command when this one is done).
- */
-type ReplyState = { off: boolean; skip: boolean; skipNext: boolean }
-
-const replyStates = new WeakMap<RedisClientSession, ReplyState>()
-
-function stateOf(session: RedisClientSession): ReplyState {
-  let state = replyStates.get(session)
-  if (!state) {
-    state = { off: false, skip: false, skipNext: false }
-    replyStates.set(session, state)
-  }
-  return state
-}
-
-/**
  * `CLIENT REPLY ON|OFF|SKIP` (networking.c `clientCommand`). ON clears OFF
  * and the pending skip before it answers; SKIP does nothing while OFF.
  */
@@ -28,7 +9,7 @@ export function setClientReplyMode(
   session: RedisClientSession,
   mode: 'on' | 'off' | 'skip',
 ): void {
-  const state = stateOf(session)
+  const state = session.attributes.reply
   if (mode === 'on') {
     state.off = false
     state.skip = false
@@ -45,17 +26,15 @@ export function setClientReplyMode(
  * CLIENT REPLY SKIP is not answered.
  */
 export function resetClientReplyMode(session: RedisClientSession): void {
-  const state = replyStates.get(session)
-  if (state) {
-    state.off = false
-    state.skipNext = false
-  }
+  const state = session.attributes.reply
+  state.off = false
+  state.skipNext = false
 }
 
 /** Whether the reply of the command about to run is dropped (OFF or a skip). */
 export function dropsReply(session: RedisClientSession): boolean {
-  const state = replyStates.get(session)
-  return state !== undefined && (state.off || state.skip)
+  const state = session.attributes.reply
+  return state.off || state.skip
 }
 
 /**
@@ -76,11 +55,7 @@ export function applyClientReplyMode(
   result: RedisResult,
   droppedFromStart: boolean,
 ): RedisResult {
-  const state = replyStates.get(session)
-  if (!state) {
-    return result
-  }
-
+  const state = session.attributes.reply
   const suppress = state.off || state.skip
   state.skip = state.skipNext
   state.skipNext = false
