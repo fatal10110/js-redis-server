@@ -3278,7 +3278,9 @@ function parseNodeRedisDouble(text: string): number {
 
   let double = 0
   for (const digit of integer) {
-    double = double * 10 + Number(digit)
+    // The order matters: past 2^53, adding the byte and then subtracting the
+    // `0` rounds twice, as the decoder does; adding the digit rounds once.
+    double = double * 10 + digit.charCodeAt(0) - 48
   }
   for (const [index, multiplier] of DOUBLE_DECIMAL_MULTIPLIERS.entries()) {
     if (index >= fraction.length) {
