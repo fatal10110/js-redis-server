@@ -60,24 +60,27 @@ function parseZrangeOptions(
   let withScores = false
   let limit: LexLimit | undefined
 
+  // BYSCORE, BYLEX and REV are refused when given again; WITHSCORES and LIMIT
+  // may repeat, and the last LIMIT wins.
   while (cursor < input.length) {
     const option = asciiUpperCase(input[cursor]!.toString())
 
     if (option === 'BYSCORE') {
-      if (by === 'lex') throw errors.syntax()
+      if (by !== 'index') throw errors.syntax()
       by = 'score'
       cursor++
       continue
     }
 
     if (option === 'BYLEX') {
-      if (by === 'score') throw errors.syntax()
+      if (by !== 'index') throw errors.syntax()
       by = 'lex'
       cursor++
       continue
     }
 
     if (option === 'REV') {
+      if (rev) throw errors.syntax()
       rev = true
       cursor++
       continue
