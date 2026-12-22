@@ -19,8 +19,9 @@ type XaddId = '*' | { ms: bigint; seq: bigint | null }
 function parseXaddId(spec: string): XaddId {
   if (spec === '*') return '*'
 
-  if (spec.endsWith('-*')) {
-    const ms = parseUint64(spec.slice(0, -2))
+  const dash = spec.indexOf('-')
+  if (dash !== -1 && spec.slice(dash) === '-*') {
+    const ms = parseUint64(spec.slice(0, dash))
     if (ms === null) throw errors.invalidStreamId()
     return { ms, seq: null }
   }
