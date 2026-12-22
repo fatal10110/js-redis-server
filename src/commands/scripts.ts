@@ -13,8 +13,10 @@ import { RedisCommandError, errors } from '../core/redis-error'
 import {
   isCompileError,
   luaReplyToRedisValue,
+  renderFunctionError,
   renderScriptError,
   type LuaReplyValue,
+  type RedisLuaRuntime,
 } from '../core/lua-runtime'
 import type { RedisExecutionContext } from '../core/redis-context'
 import { RedisResult } from '../core/redis-result'
@@ -26,7 +28,7 @@ import {
   type ParsedScript,
 } from '../core/script-shebang'
 import {
-  parseFunctionLibrary,
+  parseFunctionDump,
   parseFunctionLibraryMetadata,
   type RedisFunctionDefinition,
   type RedisFunctionLibrary,
@@ -452,12 +454,6 @@ async function runLuaScript(
     readOnly?: boolean
     /** EVALSHA / EVALSHA_RO: the script's SHA, as the client sent it. */
     sha?: string
-    /**
-     * Whether the script keeps to one slot on a cluster node. A function
-     * says so from its flags; otherwise a shebang script does unless it
-     * declares `allow-cross-slot-keys`, and a script without one does not.
-     */
-    singleSlot?: boolean
   } = {},
 ): Promise<RedisResult> {
   // A shebang Redis refuses fails before anything is compiled or cached.
@@ -490,9 +486,10 @@ async function runLuaScript(
     return RedisResult.fromError(refusal)
   }
 
+  // On a cluster node a shebang script keeps to one slot unless it declares
+  // `allow-cross-slot-keys`; a script without a shebang does not.
   const singleSlot =
-    options.singleSlot ??
-    (parsed.flags !== null && !parsed.flags.includes('allow-cross-slot-keys'))
+    parsed.flags !== null && !parsed.flags.includes('allow-cross-slot-keys')
   // What the engine throws (a fault, a script its heap cannot hold) is this
   // server's own failure: the executor answers it as an internal error, and
   // the next call gets a fresh runtime after a fault (#539).
@@ -558,9 +555,9 @@ function scriptSha(script: Buffer): string {
 
 /**
  * Redis's order (`functionsCreateWithLibraryCtx`): the metadata, an existing
- * library without REPLACE, then the code must compile, and only then must it
- * register a function. A library that does not compile is refused and
- * nothing changes, REPLACE included (#538).
+ * library without REPLACE, then the code must compile, run without an error
+ * and register a function whose name no other library has. A library that is
+ * refused changes nothing, REPLACE included (#538).
  */
 async function functionLoad(
   args: FunctionArgs,
@@ -587,16 +584,56 @@ async function functionLoad(
     throw new RedisCommandError(`Library '${name}' already exists`)
   }
   const runtime = await ctx.server.getLuaRuntime()
+  const library = createFunctionLibrary(name, code, body, runtime, ctx)
+  functionLibraryCall(() => ctx.server.functionRegistry.load(library, replace))
+  return bulk(Buffer.from(name))
+}
+
+/** Compiles and runs a library, and checks what it registered. */
+function createFunctionLibrary(
+  name: string,
+  code: Buffer,
+  body: Buffer,
+  runtime: RedisLuaRuntime,
+  ctx: RedisExecutionContext,
+): RedisFunctionLibrary {
   const compileError = runtime.compile(body)
   if (compileError) {
     throw new RedisCommandError(functionCompileError(compileError.err))
   }
-  const library = functionLibraryCall(() => {
-    const parsed = parseFunctionLibrary(code)
-    ctx.server.functionRegistry.load(parsed, replace)
-    return parsed
-  })
-  return bulk(Buffer.from(library.name))
+  const loaded = runtime.loadLibrary(body, ctx)
+  if ('error' in loaded) {
+    throw new RedisCommandError(
+      Buffer.concat([
+        Buffer.from('Error registering functions: '),
+        loaded.error,
+      ]),
+    )
+  }
+
+  // Before Valkey 8.1 `register_function` itself has refused these.
+  const names = new Set<string>()
+  for (const fn of loaded.functions) {
+    if (!/^[A-Za-z0-9_]+$/.test(fn.name)) {
+      throw new RedisCommandError(
+        'Function names can only contain letters, numbers, or underscores(_) and must be at least one character long',
+      )
+    }
+    if (names.has(fn.name)) {
+      throw new RedisCommandError('Function already exists in the library')
+    }
+    names.add(fn.name)
+  }
+  if (names.size === 0) {
+    throw new RedisCommandError('No functions registered')
+  }
+
+  return {
+    name,
+    code,
+    source: loaded.source,
+    functions: loaded.functions.map(fn => ({ ...fn, libraryName: name })),
+  }
 }
 
 /**
@@ -686,10 +723,10 @@ function functionStats(
   )
 }
 
-function functionRestore(
+async function functionRestore(
   args: FunctionArgs,
   ctx: RedisExecutionContext,
-): RedisResult {
+): Promise<RedisResult> {
   if (args.rest.length < 1) {
     throw subcommandArityError('FUNCTION', args.subcommand, ctx.server.profile)
   }
@@ -704,8 +741,16 @@ function functionRestore(
     )
   }
 
+  const codes = functionLibraryCall(() => parseFunctionDump(args.rest[0]))
+  const runtime = await ctx.server.getLuaRuntime()
+  const libraries = codes.map(code => {
+    const { name, body } = functionLibraryCall(() =>
+      parseFunctionLibraryMetadata(code),
+    )
+    return createFunctionLibrary(name, code, body, runtime, ctx)
+  })
   functionLibraryCall(() =>
-    ctx.server.functionRegistry.restore(args.rest[0], mode),
+    ctx.server.functionRegistry.restore(libraries, mode),
   )
   return ok()
 }
@@ -759,10 +804,11 @@ async function runFunction(
   ctx: RedisExecutionContext,
   readOnly: boolean,
 ): Promise<RedisResult> {
-  const fn = ctx.server.functionRegistry.findFunction(args.functionName)
-  if (!fn) {
+  const found = ctx.server.functionRegistry.findFunction(args.functionName)
+  if (!found) {
     throw new RedisCommandError('Function not found')
   }
+  const { fn, source } = found
 
   // FCALL reads numkeys after it finds the function, and before the
   // function's flags are checked (functions.c fcallCommandGeneric).
@@ -780,11 +826,21 @@ async function runFunction(
   }
 
   const { keys, argv } = splitScriptArgs(args.rest, numKeys)
-  // A no-writes function runs read-only under FCALL too.
-  return runLuaScript(fn.script, keys, argv, ctx, {
+  const singleSlot =
+    ctx.server.clusterEnabled && !fn.flags.includes('allow-cross-slot-keys')
+  const { profile } = ctx.server
+  const runtime = await ctx.server.getLuaRuntime()
+  const result = runtime.callLibraryFunction(source, fn.name, keys, argv, ctx, {
+    // A no-writes function runs read-only under FCALL too.
     readOnly: readOnly || fn.flags.includes('no-writes'),
-    singleSlot: !fn.flags.includes('allow-cross-slot-keys'),
+    ...(singleSlot ? { scriptSlot: { slot: declaredSlot(keys, ctx) } } : {}),
   })
+  return RedisResult.create(
+    luaReplyToRedisValue(
+      renderFunctionError(result, { profile, name: fn.name }),
+      profile,
+    ),
+  )
 }
 
 const fcallGetKeys = numkeysGetKeys(0, 2, 3)
@@ -875,7 +931,7 @@ function functionReply(fn: RedisFunctionDefinition): RedisValue {
   const flags = SCRIPT_SHEBANG_FLAGS.filter(flag => fn.flags.includes(flag))
   return RedisValue.map([
     [field('name'), RedisValue.bulkString(Buffer.from(fn.name))],
-    [field('description'), RedisValue.bulkString(null)],
+    [field('description'), RedisValue.bulkString(fn.description)],
     [field('flags'), RedisValue.set(flags.map(RedisValue.simpleString))],
   ])
 }

@@ -689,16 +689,27 @@ script is still routed as a write command (a cluster replica with
 - [x] `FUNCTION FLUSH [ASYNC|SYNC]` - Delete all function libraries
 - [x] `FUNCTION HELP`
 
-Redis Functions support plain Lua libraries that declare `#!lua name=<library>`
-and register functions with `redis.register_function("name", function(keys, args)
-...)`. `FUNCTION LOAD` checks the metadata line with Redis's errors (`Invalid
-library metadata`, `Library name was not given`, `Engine '<name>' not
-found`, ...), then compiles the library and refuses one that is not
-valid Lua (`Error compiling function: user_function:<line>: ...`), leaving an
-existing library in place under `REPLACE`. The library is not run when it is
-loaded, so an error raised at load time (Redis's `Error registering
-functions: ...`) is not reproduced. Function flags `no-writes` and
-`no-cluster` are enforced; other function metadata is not modeled.
+`FUNCTION LOAD` checks the metadata line (`#!lua name=<library>`) with Redis's
+errors (`Invalid library metadata`, `Library name was not given`, `Engine
+'<name>' not found`, ...), compiles the library (`Error compiling function:
+user_function:<line>: ...`) and runs it in the Lua engine with only `redis` (on
+Valkey also `server`) in scope, so whatever way it calls
+`redis.register_function` works and an error it raises is answered (`Error
+registering functions: ERR ...`). A refused library changes nothing, `REPLACE`
+included. Function names are unique across libraries and matched in any case.
+Function flags `no-writes`, `no-cluster` and `allow-cross-slot-keys` are
+enforced.
+
+Known differences from Redis:
+
+- A library runs again on every `FCALL`, because the Lua engine cannot keep a
+  function between two calls: what it stores in its own locals (a counter, a
+  cache) starts over each time ([#694](https://github.com/fatal10110/js-redis-server/issues/694)).
+- A library that never finishes loading is not stopped after 500 ms (`FUNCTION
+  LOAD timeout`).
+- Assigning to `redis` itself while the library loads is not refused, and the
+  `KEYS` / `ARGV` a function must not see are still reachable through `_G`.
+- `FUNCTION DUMP` returns a payload only this server can restore.
 
 ## 13. Cluster Commands
 

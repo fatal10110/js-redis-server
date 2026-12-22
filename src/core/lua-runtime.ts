@@ -34,6 +34,17 @@ import type {
 } from './redis-context'
 import { handleInternalError } from './internal-error'
 import {
+  CALL_HIDDEN_GLOBALS,
+  LIBRARY_RUNNER,
+  LIST_GLOBALS_SCRIPT,
+  libraryErrorApi,
+  librarySource,
+  loadHiddenGlobals,
+  readLibraryFunctions,
+  revealGlobals,
+  type LibraryFunction,
+} from './lua-library'
+import {
   RedisValue,
   bigNumberBytes,
   simpleStringBytes,
@@ -70,6 +81,8 @@ export class RedisLuaRuntime {
   }
   private readonly engine: LuaEngine
   private broken = false
+  /** What a library must not see while it loads, once asked for. */
+  private loadHidden: ReadonlySet<string> | null = null
 
   constructor(module: LuaWasmModule) {
     this.engine = module.create({
@@ -139,6 +152,86 @@ export class RedisLuaRuntime {
    */
   compile(script: Buffer): ReplyError | null {
     return this.guard(() => this.engine.compile(script))
+  }
+
+  /**
+   * Runs a function library that compiles, as FUNCTION LOAD does: what it
+   * registered and the source {@link callLibraryFunction} takes, or the
+   * message of the error that stopped it, its `ERR` code included.
+   */
+  loadLibrary(
+    body: Buffer,
+    ctx: RedisExecutionContext,
+  ): { functions: LibraryFunction[]; source: Buffer } | { error: Buffer } {
+    const profile = ctx.server.profile
+    this.loadHidden ??= loadHiddenGlobals(
+      this.eval(LIST_GLOBALS_SCRIPT, [], [], ctx),
+      profile,
+    )
+    const result = this.runLibrary(
+      librarySource(body, this.loadHidden, profile),
+      '',
+      [],
+      [],
+      ctx,
+    )
+    if (isErrorReply(result)) {
+      const { meta } = result
+      const message =
+        meta?.kind === 'global-read'
+          ? nonexistentGlobal('user_function', meta.line, meta.name)
+          : result.err
+      return {
+        error: revealGlobals(
+          Buffer.concat([
+            result.code ?? Buffer.from('ERR'),
+            Buffer.from(' '),
+            message,
+          ]),
+        ),
+      }
+    }
+    return {
+      functions: readLibraryFunctions(result),
+      source: librarySource(body, CALL_HIDDEN_GLOBALS, profile),
+    }
+  }
+
+  /** Calls `name`, a function of the library {@link loadLibrary} prepared. */
+  callLibraryFunction(
+    source: Buffer,
+    name: string,
+    keys: readonly Buffer[],
+    args: readonly Buffer[],
+    ctx: RedisExecutionContext,
+    options?: { readOnly?: boolean; scriptSlot?: ScriptSlotPin },
+  ): ReplyValue {
+    return this.runLibrary(source, name, keys, args, ctx, options)
+  }
+
+  private runLibrary(
+    source: Buffer,
+    name: string,
+    keys: readonly Buffer[],
+    args: readonly Buffer[],
+    ctx: RedisExecutionContext,
+    options?: { readOnly?: boolean; scriptSlot?: ScriptSlotPin },
+  ): ReplyValue {
+    const { profile } = ctx.server
+    const checkNames = !profile.has('function.names-checked-after-load')
+    return this.eval(
+      LIBRARY_RUNNER,
+      keys,
+      [
+        ...args,
+        source,
+        Buffer.from(name),
+        Buffer.from(libraryErrorApi(profile)),
+        Buffer.from(checkNames ? '1' : '0'),
+      ],
+      ctx,
+      options,
+    )
   }
 
   /** Releases the engine. The runtime cannot run scripts afterwards. */
@@ -705,9 +798,7 @@ export function renderScriptError(
   let body: Buffer
   switch (kind) {
     case 'global-read':
-      body = Buffer.from(
-        `user_script:${line}: Script attempted to access nonexistent global variable '${name}'`,
-      )
+      body = nonexistentGlobal('user_script', line, name)
       break
     case 'command-arg-type':
       // Raised by redis.call without a script-position prefix, except on 6.2,
@@ -744,6 +835,61 @@ export function renderScriptError(
     ]),
     code: value.code,
   }
+}
+
+/**
+ * Renders an error that aborted a function: decorated like a script's, but
+ * naming the function and the library's chunk, `<error> script: <function>,
+ * on @user_function:<line>.`
+ */
+export function renderFunctionError(
+  value: ReplyValue,
+  options: { profile: CompatibilityProfile; name: string },
+): ReplyValue {
+  if (!isErrorReply(value) || !value.meta) {
+    return value
+  }
+
+  const { kind, name } = value.meta
+  let { line } = value.meta
+  let body = value.err
+  if (kind === 'global-read') {
+    body = nonexistentGlobal('user_function', line, name)
+  } else if (kind === 'command-arg-type') {
+    body = Buffer.from(errors.scriptArgumentType(options.profile).message)
+  } else {
+    // The library API's own errors are raised by Lua code of the runner, so
+    // the engine names that code's line; the caller's is in the message.
+    const raised = LIBRARY_API_ERROR.exec(body.toString('latin1'))
+    if (raised) {
+      line = Number(raised[1])
+      body = raised[2] ? Buffer.from(raised[2]) : body
+    }
+  }
+  return {
+    err: Buffer.concat([
+      revealGlobals(body),
+      Buffer.from(` script: ${options.name}, on @user_function:${line}.`),
+    ]),
+    code: value.code,
+  }
+}
+
+/**
+ * A library API error at call time: `register_function`'s, which Redis raises
+ * without a position (group 2), or an access through a captured `redis`.
+ */
+const LIBRARY_API_ERROR =
+  /^user_function:(\d+): (?:((?:redis|server)\.register_function can only be called on FUNCTION LOAD command)|Script attempted to access nonexistent global variable '[^]*'|Attempt to modify a readonly table)$/
+
+function nonexistentGlobal(
+  chunk: 'user_script' | 'user_function',
+  line: number,
+  name: string | undefined,
+): Buffer {
+  return Buffer.from(
+    `${chunk}:${line}: Script attempted to access nonexistent global variable '${name}'`,
+  )
 }
 
 /** Whether `eval` aborted because the script does not compile. */

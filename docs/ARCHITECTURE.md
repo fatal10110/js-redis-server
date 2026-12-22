@@ -801,8 +801,17 @@ without it, `no-cluster` refuses to run on a cluster node, and a shebang
 script or function keeps to one slot on a cluster node unless it declares
 `allow-cross-slot-keys`. `FUNCTION LOAD` reads the library's metadata line
 as Redis's `functionExtractLibMetaData` does and compiles the library the
-same way before registering it, naming the chunk `user_function` as Redis
-does.
+same way before running it, naming the chunk `user_function` as Redis does.
+
+[`src/core/lua-library.ts`](../src/core/lua-library.ts) runs a library: a Lua
+runner builds the library API (`redis.register_function`, `redis.log`, the
+version constants), loads the code with it in place of the global `redis`, and
+returns what was registered (`FUNCTION LOAD`, `FUNCTION RESTORE`) or calls one
+callback (`FCALL`). The engine has no way to take globals away from a script, so
+the globals Redis hides from a library (all of them while it loads, `KEYS` and
+`ARGV` in a call) are renamed in its source, token by token, and named back in
+the error. The engine also cannot keep a Lua function between two evaluations,
+so each `FCALL` runs the library again and its state is lost (#694).
 
 ## Adding a command
 
