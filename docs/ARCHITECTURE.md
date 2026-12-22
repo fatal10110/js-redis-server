@@ -248,6 +248,14 @@ in different slots are each `+QUEUED`; `EXEC` refuses the queue as a whole
 with a bare `-CROSSSLOT` and discards the transaction, as Redis's
 `getNodeByQuery` does for `EXEC`.
 
+The other checks follow the order of `processCommand` too: routing and a
+replica's `READONLY`, then
+[`SubscribedModePolicy`](../src/core/execution-policies/subscribed-policy.ts)
+(what a subscribed RESP2 client may send, and Valkey 8.0's `NOSUB`), the MONITOR
+client's check and `CLIENT PAUSE`. `createClusterCommandPolicy` comes after them:
+the refusals of cluster mode that real Redis has in the command's own proc
+(`MOVE`, `SELECT 1`), so a subscribed client gets `Can't execute 'move'` first.
+
 ### Transactions — MULTI / EXEC / WATCH
 
 ```mermaid
@@ -371,7 +379,8 @@ command (`EVAL s -1 a`). On a cluster node a script's `redis.call` is planned
 that way too: Redis routes a command after the arity check and before the
 command checks its own arguments, so `EVAL s 1x k` with `k` on another node is
 `MOVED`. MOVE's "not allowed in cluster
-mode" refusal comes after routing too, as it lives in Redis's `moveCommand`.
+mode" refusal comes after routing too, as it lives in Redis's `moveCommand`
+(`createClusterCommandPolicy`).
 
 ## State & data model
 
