@@ -1,3 +1,8 @@
+import {
+  DEFAULT_HOST,
+  connectableHost,
+  formatHostPort,
+} from './core/network-address'
 import { Resp2Server } from './core/transports/resp2/server'
 import { RedisClusterTopology, RedisServerState } from './state'
 import {
@@ -26,6 +31,8 @@ export class RedisCluster {
 
   private readonly servers: Resp2Server[]
   private readonly replicationLinks: ReplicationLink[]
+  /** The nodes being bound by a {@link listen} in progress, if any. */
+  private binding?: Promise<void>
 
   constructor(
     topology: RedisClusterTopology,
@@ -40,13 +47,20 @@ export class RedisCluster {
   }
 
   async listen(): Promise<void> {
+    this.binding = this.bindNodes().finally(() => {
+      this.binding = undefined
+    })
     try {
-      for (let index = 0; index < this.servers.length; index++) {
-        await this.servers[index].listen(this.nodes[index].port)
-      }
+      await this.binding
     } catch (err) {
       await this.close()
       throw err
+    }
+  }
+
+  private async bindNodes(): Promise<void> {
+    for (let index = 0; index < this.servers.length; index++) {
+      await this.servers[index].listen(this.nodes[index].port)
     }
 
     // Backfill actual ports — when basePort is 0 the OS assigns random ports
@@ -64,27 +78,24 @@ export class RedisCluster {
     for (const link of this.replicationLinks) {
       link.close()
     }
+    // Nodes bind one after another: closing now would leave the listen in
+    // progress to bind the remaining ones afterwards.
+    if (this.binding) {
+      await this.binding.catch(() => {})
+    }
     const results = await Promise.allSettled(
       this.servers.map(server => server.close()),
     )
     for (const result of results) {
-      if (result.status === 'fulfilled') {
-        continue
+      if (result.status === 'rejected') {
+        throw result.reason
       }
-      if (isServerNotRunningError(result.reason)) {
-        continue
-      }
-      throw result.reason
     }
   }
 
   getAddresses(): string[] {
-    return this.nodes.map(node => `${node.host}:${node.port}`)
+    return this.nodes.map(node => formatHostPort(node.host, node.port))
   }
-}
-
-function isServerNotRunningError(err: unknown): boolean {
-  return (err as { code?: string }).code === 'ERR_SERVER_NOT_RUNNING'
 }
 
 /**
@@ -96,7 +107,11 @@ function isServerNotRunningError(err: unknown): boolean {
  * that need to control when `listen()` runs.
  */
 export function createRedisCluster(options: RedisClusterOptions): RedisCluster {
-  const { topology, nodes, replicationLinks } = buildClusterNodes(options)
+  const host = options.host || DEFAULT_HOST
+  const { topology, nodes, replicationLinks } = buildClusterNodes({
+    ...options,
+    host: connectableHost(host),
+  })
 
   const handles: RedisClusterNodeHandle[] = []
   const servers: Resp2Server[] = []
@@ -107,6 +122,7 @@ export function createRedisCluster(options: RedisClusterOptions): RedisCluster {
       executor: node.executor,
       logger: options.logger,
       nodeRole: node.role,
+      host,
     })
 
     handles.push({

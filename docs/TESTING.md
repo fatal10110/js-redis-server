@@ -20,7 +20,7 @@ use `seed()` and `flush()` explicitly when needed; data is not reset automatical
 | `addresses()`           | `{ host, port }[]` — one entry standalone, every node for cluster. Client-agnostic. |
 | `seed(entries)`         | Preload data (see [Seeding](#seeding)).                                             |
 | `flush()` / `reset()`   | Clear all keyspace data between tests.                                              |
-| `close()`               | Shut down the server / cluster.                                                     |
+| `close()`               | Shut down the server / cluster, dropping clients still connected.                   |
 | `state` / `nodes`       | Escape hatches to the underlying `RedisServerState` / node handles.                 |
 
 ### Connecting your client
@@ -258,6 +258,7 @@ createRedisMock(options?: CreateRedisMockOptions): Promise<RedisMock>
 | Parameter       | Type                                     | Default       | Description                                                  |
 | :-------------- | :--------------------------------------- | :------------ | :----------------------------------------------------------- |
 | `cluster`       | `{ masters: number; replicas?: number }` | `undefined`   | When set, builds a cluster mock instead of a standalone one. |
+| `host`          | `string`                                 | `'127.0.0.1'` | Address to bind; `0.0.0.0` accepts other machines.           |
 | `databaseCount` | `number`                                 | `16`          | Standalone-only: logical database count.                     |
 | `compatibility` | `CompatibilitySpec`                      | `'redis-8.0'` | Redis / Valkey compatibility profile.                        |
 | `port`          | `number`                                 | `0`           | Standalone bind port (`0` = OS-assigned).                    |

@@ -1,3 +1,20 @@
+/** Bound unless a host is configured: a test mock stays off the network. */
+export const DEFAULT_HOST = '127.0.0.1'
+
+/**
+ * The address to hand to clients of a server bound to `host`. A wildcard names
+ * every interface, not a destination, so it maps to its family's loopback.
+ */
+export function connectableHost(host: string): string {
+  if (host === '0.0.0.0') {
+    return '127.0.0.1'
+  }
+  if (host === '::') {
+    return '::1'
+  }
+  return host
+}
+
 export function formatHostPort(host: string, port: number): string {
   return `${formatHost(host)}:${port}`
 }

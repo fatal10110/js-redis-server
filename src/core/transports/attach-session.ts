@@ -48,7 +48,7 @@ export function attachSession(
     clientAddress: opts.clientAddress,
     localAddress: opts.localAddress,
     fd: opts.fd,
-    closeConnection: reason => transport.close(reason ?? 'client disconnected'),
+    closeConnection: reason => adapter.close(reason ?? 'client disconnected'),
   })
 
   const adapter = new Resp2SessionAdapter({
@@ -63,6 +63,6 @@ export function attachSession(
     session,
     adapter,
     done,
-    close: () => transport.close('attach-session closed'),
+    close: () => adapter.close('attach-session closed'),
   }
 }

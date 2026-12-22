@@ -66,6 +66,22 @@ so the PR body is not a durable home for a breaking-change note.
   A value stays one when it shrinks. New `FeatureId` members
   `hash.encoding-size-hint`, `hash.write-length-check` and
   `hash.field-ttl-hashtable`.
+- Pipelines, `MULTI` blocks and concurrent commands no longer cost about 40 ms
+  each over TCP ([#686]). Accepted sockets set `TCP_NODELAY`, and the replies
+  to the commands of one read leave in one write, as in real Redis (more than
+  64KB of replies is split). The reply bytes and their order are unchanged.
+- `close()` settles while clients are connected ([#688]): it drops every
+  connection, including one parked in a blocking command, instead of waiting
+  for the clients to leave. This holds for `createRedisServer`,
+  `createRedisMock`, clusters and `Resp2Server`. The CLI exits on the first
+  `SIGINT` or `SIGTERM`.
+- `close()` can be called again, and before `listen()`, on a standalone server
+  as on a cluster ([#688]); it used to reject with `ERR_SERVER_NOT_RUNNING`.
+
+### Added
+
+- `host` option on `createRedisServer`, `createRedisMock` (standalone and
+  cluster) and `Resp2Server`, and `--host` on the CLI ([#689]).
 
 ### Changed
 
@@ -76,6 +92,15 @@ so the PR body is not a durable home for a breaking-change note.
   ±(2^53 - 1), a `number` as before otherwise ([#704]). `t.bigInteger()`
   without bounds now refuses values outside int64. New `t.clampedInteger()`
   reads any int64 clamped to the safe integer range.
+- **Servers listen on `127.0.0.1` only by default** ([#689]). They used to
+  accept connections on every network interface while reporting `127.0.0.1`.
+  If clients connect from another machine or container, pass
+  `host: '0.0.0.0'` (CLI: `--host 0.0.0.0`). With a wildcard host, `mock.host`,
+  `mock.url` and the addresses cluster nodes announce stay on loopback, as
+  before.
+- `createRedisCluster`'s `host` is now also the address the nodes bind, as
+  documented ([#689]). It used to change only the announced address, so a host
+  that is not local to the machine now fails in `listen()`.
 
 ## [0.5.0] - 2026-11-01
 
@@ -2595,6 +2620,9 @@ requests they contain.
 [#252]: https://github.com/fatal10110/js-redis-server/issues/252
 [#85]: https://github.com/fatal10110/js-redis-server/issues/85
 [#616]: https://github.com/fatal10110/js-redis-server/issues/616
+[#686]: https://github.com/fatal10110/js-redis-server/issues/686
+[#688]: https://github.com/fatal10110/js-redis-server/issues/688
+[#689]: https://github.com/fatal10110/js-redis-server/issues/689
 [#704]: https://github.com/fatal10110/js-redis-server/issues/704
 [#685]: https://github.com/fatal10110/js-redis-server/issues/685
 [#657]: https://github.com/fatal10110/js-redis-server/issues/657
