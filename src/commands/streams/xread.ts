@@ -2,6 +2,7 @@ import { defineCommand } from '../../core/command-definition'
 import { xreadGetKeys } from '../../core/key-specs'
 import { t, type ParseContext } from '../../core/command-schema'
 import type { RedisExecutionContext } from '../../core/redis-context'
+import { RedisCommandError } from '../../core/redis-error'
 import { RedisResult } from '../../core/redis-result'
 import { RedisValue } from '../../core/redis-value'
 import type {
@@ -14,11 +15,23 @@ import { compareStreamId, MIN_ID, parseExactId } from './ids'
 import { entryToReply } from './replies'
 import { blockOrTimeOut } from '../blocking'
 import { blockOnReadyStreams } from './ready-streams'
-import { parseXreadOptions } from './xread-options'
+import { idOrRefusal, parseXreadOptions } from './xread-options'
 
 // XREAD [COUNT count] STREAMS key [key ...] id [id ...]
 // `$` means "start after the stream's current last id"; `+` means "return the stream's latest entry".
-type XreadStream = { key: Buffer; afterId: StreamId | '$' | '+' }
+type XreadId = StreamId | '$' | '+'
+type XreadStream = { key: Buffer; id: XreadId | RedisCommandError }
+
+function parseXreadId(token: string, ctx: ParseContext): XreadId {
+  if (token === '$') return '$'
+  if (token === '+' && ctx.profile.has('xread.plus-id')) return '+'
+  if (token === '>') {
+    throw new RedisCommandError(
+      'The > ID can be specified only when calling XREADGROUP using the GROUP <group> <consumer> option.',
+    )
+  }
+  return parseExactId(token)
+}
 
 function createXreadSchema() {
   return t.custom<{
@@ -32,17 +45,12 @@ function createXreadSchema() {
     const half = options.streamCount
     const streams: XreadStream[] = []
     for (let i = 0; i < half; i++) {
-      const key = input[cursor + i]
-      const idTok = input[cursor + half + i].toString()
-      let afterId: XreadStream['afterId']
-      if (idTok === '$') {
-        afterId = '$'
-      } else if (idTok === '+' && ctx.profile.has('xread.plus-id')) {
-        afterId = '+'
-      } else {
-        afterId = parseExactId(idTok)
-      }
-      streams.push({ key, afterId })
+      streams.push({
+        key: input[cursor + i],
+        id: idOrRefusal(() =>
+          parseXreadId(input[cursor + half + i].toString(), ctx),
+        ),
+      })
     }
 
     return { value: { count, blockMs, streams }, nextIndex: input.length }
@@ -52,6 +60,27 @@ function createXreadSchema() {
 type ResolvedXreadStream =
   | { key: Buffer; kind: 'after'; afterId: StreamId }
   | { key: Buffer; kind: 'latest' }
+
+/**
+ * Each stream's type check, then its id, stream by stream as real Redis does.
+ * `$` becomes the stream's current last id, before any blocking, so entries
+ * added after this call (not before) are returned.
+ */
+function resolveStreams(
+  streams: XreadStream[],
+  ctx: RedisExecutionContext,
+): ResolvedXreadStream[] {
+  return streams.map(({ key, id }) => {
+    const stream = ctx.db.readStream(key)
+    if (id instanceof RedisCommandError) throw id
+    if (id === '+') return { key, kind: 'latest' }
+    return {
+      key,
+      kind: 'after',
+      afterId: id === '$' ? (stream?.lastId ?? MIN_ID) : id,
+    }
+  })
+}
 
 function entriesAfter(
   stream: StoredView<RedisStreamData>,
@@ -131,24 +160,7 @@ export const xreadCommand = defineCommand({
   keys: args => args.args.streams.map(s => s.key),
   execute: (args, ctx) => {
     const { count, blockMs, streams } = args.args
-
-    // Resolve '$' to the stream's current last ID before any blocking,
-    // so entries added after this call (not before) are returned.
-    const resolved: ResolvedXreadStream[] = streams.map(s => {
-      if (s.afterId === '+') {
-        return { key: s.key, kind: 'latest' }
-      }
-
-      return {
-        key: s.key,
-        kind: 'after',
-        afterId:
-          s.afterId === '$'
-            ? (ctx.db.readStream(s.key)?.lastId ?? MIN_ID)
-            : s.afterId,
-      }
-    })
-
+    const resolved = resolveStreams(streams, ctx)
     const immediate = readStreamEntries(resolved, count, ctx)
     if (immediate || blockMs === null)
       return immediate ?? RedisResult.create(RedisValue.nullArray())

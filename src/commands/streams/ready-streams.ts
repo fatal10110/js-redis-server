@@ -4,11 +4,12 @@ import type { RedisMutationEvent } from '../../state/mutation-events'
 import { blockOrTimeOut } from '../blocking'
 
 /**
- * Whether real Redis before 7.2 signals the key as ready for a change to it
- * (`signalKeyAsReady`): when the key is created, overwritten or deleted and on
- * XADD, but not when XDEL or XTRIM drops entries or its TTL changes.
+ * Whether real Redis signals the key as ready for a change to it
+ * (`signalKeyAsReady`), on every version: when the key is created, overwritten
+ * or deleted and on XADD, but not when XDEL or XTRIM drops entries or its TTL
+ * changes.
  */
-function signalsReadyStream(event: RedisMutationEvent): boolean {
+export function signalsReadyStream(event: RedisMutationEvent): boolean {
   if (event.type === 'expire' || event.type === 'persist') return false
   return !(
     event.type === 'write' &&

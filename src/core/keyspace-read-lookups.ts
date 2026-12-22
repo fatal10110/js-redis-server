@@ -61,15 +61,15 @@ export function readLookupKeys(
   const keys = plan.keys
   if (plan.definition.flags.includes('readonly')) {
     const override = READONLY_OVERRIDES[name]
-    return override ? override(keys, profile, plan.rawArgs) : keys
+    return override ? override(keys, profile, plan) : keys
   }
-  return WRITE_READ_KEYS[name]?.(keys, profile, plan.rawArgs) ?? []
+  return WRITE_READ_KEYS[name]?.(keys, profile, plan) ?? []
 }
 
 type ReadKeys = (
   keys: readonly Buffer[],
   profile: CompatibilityProfile,
-  rawArgs: readonly Buffer[],
+  plan: CommandPlan,
 ) => readonly Buffer[]
 
 const none: ReadKeys = () => []
@@ -82,6 +82,22 @@ const storeSources: ReadKeys = (keys, profile) =>
 // destination last (the order their key specs, and so cluster routing, use).
 const zstoreSources: ReadKeys = (keys, profile) =>
   profile.has('notify.keyspace.keymiss-store-sources') ? keys.slice(0, -1) : []
+
+/**
+ * The streams XREAD / XREADGROUP look up while they read the IDs: through the
+ * first whose ID they refuse, which stands in the arguments as its error
+ * (#782).
+ */
+function throughRefusedId(
+  keys: readonly Buffer[],
+  plan: CommandPlan,
+): readonly Buffer[] {
+  const { streams } = (
+    plan.args as { args: { streams: readonly { id: unknown }[] } }
+  ).args
+  const refused = streams.findIndex(({ id }) => id instanceof Error)
+  return refused === -1 ? keys : keys.slice(0, refused + 1)
+}
 
 const READONLY_OVERRIDES: Readonly<Record<string, ReadKeys>> = {
   // WATCH checks a key without looking it up; OBJECT and MEMORY USAGE look
@@ -98,9 +114,12 @@ const READONLY_OVERRIDES: Readonly<Record<string, ReadKeys>> = {
     keys.length === 1 && !profile.has('notify.keyspace.keymiss-store-sources')
       ? []
       : keys,
-  // XREAD looks every stream up while parsing the IDs and again while
-  // serving them.
-  xread: keys => [...keys, ...keys],
+  // XREAD looks every stream up while parsing the IDs and, when it takes them
+  // all, again while serving them.
+  xread: (keys, _profile, plan) => {
+    const parsed = throughRefusedId(keys, plan)
+    return parsed === keys ? [...keys, ...keys] : parsed
+  },
 }
 
 const WRITE_READ_KEYS: Readonly<Record<string, ReadKeys>> = {
@@ -111,13 +130,13 @@ const WRITE_READ_KEYS: Readonly<Record<string, ReadKeys>> = {
   // BITFIELD with only GET and OVERFLOW operations takes
   // `bitfieldGeneric`'s read-only branch (`lookupKeyRead`); a SET or INCRBY
   // looks the key up for writing, and a syntax error looks nothing up.
-  bitfield: (keys, _profile, rawArgs) =>
+  bitfield: (keys, _profile, { rawArgs }) =>
     bitfieldReadsOnly(rawArgs.slice(1)) ? keys.slice(0, 1) : [],
   // Valkey 9.0's HGETEX looks the hash up with `lookupKeyRead`; Redis 8.0's
   // with `lookupKeyWrite` (t_hash.c).
   hgetex: (keys, profile) =>
     profile.has('notify.keyspace.keymiss-hgetex') ? keys.slice(0, 1) : [],
-  set: (keys, _profile, rawArgs) =>
+  set: (keys, _profile, { rawArgs }) =>
     rawArgs.slice(2).some(arg => equalsAscii(arg, 'get')) ? keys : [],
   // Every source; PFMERGE's loop starts at the destination.
   bitop: sources,
@@ -142,7 +161,7 @@ const WRITE_READ_KEYS: Readonly<Record<string, ReadKeys>> = {
       ? []
       : keys.slice(0, 1),
   // Up to the first missing stream (see announceKeyMisses).
-  xreadgroup: keys => keys,
+  xreadgroup: (keys, _profile, plan) => throughRefusedId(keys, plan),
   // Each looks the stream up with `lookupKeyRead` (t_stream.c), on 6.2 too.
   xack: first,
   xclaim: first,

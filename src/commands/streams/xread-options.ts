@@ -99,6 +99,21 @@ export function parseXreadOptions(
 }
 
 /**
+ * A stream's id, or the error real Redis refuses it with. The id is only read
+ * after the stream's lookup and its type (and group) checks, stream by stream,
+ * so the error waits in the parsed arguments until its stream's turn. The
+ * `keymiss` events stop there too (`readLookupKeys`).
+ */
+export function idOrRefusal<T>(parse: () => T): T | RedisCommandError {
+  try {
+    return parse()
+  } catch (error) {
+    if (error instanceof RedisCommandError) return error
+    throw error
+  }
+}
+
+/**
  * `getTimeoutFromObjectOrReply` in milliseconds: any int64. From 7.2 an end
  * time past LLONG_MAX is out of range; 6.2 / 7.0 let `tval + now` wrap to an
  * end time that never comes, so it blocks forever like 0 (see

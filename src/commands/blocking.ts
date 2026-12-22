@@ -115,8 +115,8 @@ export type BlockOnKeysOptions<TResult> = {
    * key a `BLPOP` waits on) keeps the client blocked instead of waking it into
    * a WRONGTYPE reply. The key must still hold it when the waiter is served.
    *
-   * Omit it to wake on every change to the keys: any modified-key event
-   * (write, delete, expiry, flush, ...) and any `signalKeyReady` on them.
+   * Omit it to wake on any modified-key event (write, delete, expiry, flush,
+   * ...) that `wakesOn` takes, and on any `signalKeyReady`, on the keys.
    * `XREADGROUP` does, because real Redis unblocks it when its stream is
    * overwritten with another type (the re-run replies WRONGTYPE), deleted, or
    * loses its group (the re-run replies NOGROUP). A wake that changed nothing
@@ -125,7 +125,8 @@ export type BlockOnKeysOptions<TResult> = {
   type?: RedisDataValue['type']
   /**
    * Without `type`: which modified-key events count, for a command whose real
-   * counterpart is woken by some of them only. `signalKeyReady` always does.
+   * counterpart is woken by some of them only (all, when omitted).
+   * `signalKeyReady` always does.
    */
   wakesOn?: (event: RedisMutationEvent) => boolean
   /** `undefined` blocks forever. */

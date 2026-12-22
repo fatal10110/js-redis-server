@@ -81,6 +81,7 @@ export type FeatureId =
   | 'zscan.noscores'
   | 'scan.type-unknown-error'
   | 'xread.plus-id'
+  | 'xadd.auto-seq-id'
   | 'stream.implicit-consumer-event'
   | 'stream.group-lag-tombstone-check'
   | 'stream.group-lag-read-first-id-check'
