@@ -1,4 +1,4 @@
-import type { RedisValue } from './redis-value'
+import { bigNumberBytes, type RedisValue } from './redis-value'
 import { formatRedisDouble, type DoubleFormatProfile } from './double-format'
 import type { RespVersion } from './resp-encoder'
 
@@ -191,8 +191,8 @@ export function decodeRedisValue(
       if (options.version === 3) {
         return value.value
       }
-      const digits = value.value.toString()
-      return options.returnBuffers ? Buffer.from(digits) : digits
+      const digits = bigNumberBytes(value)
+      return options.returnBuffers ? digits : digits.toString('utf8')
     }
     case 'array':
     case 'set':

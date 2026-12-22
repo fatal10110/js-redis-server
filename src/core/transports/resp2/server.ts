@@ -42,7 +42,12 @@ export class Resp2Server {
     this.host = options.host || DEFAULT_HOST
 
     this.server = createServer({ keepAlive: true })
-      .on('error', err => this.logger?.error(err))
+      .on('error', err => {
+        // A failed listen() rejects with this error instead.
+        if (!this.listening) {
+          this.logger?.error(err)
+        }
+      })
       .on('connection', socket => this.handleConnection(socket))
   }
 

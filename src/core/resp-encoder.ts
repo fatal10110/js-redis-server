@@ -1,5 +1,10 @@
 import { RedisResult } from './redis-result'
-import { RedisValue } from './redis-value'
+import {
+  RedisValue,
+  bigNumberBytes,
+  simpleStringBytes,
+  verbatimFormatBytes,
+} from './redis-value'
 import { formatRedisDouble, type DoubleFormatProfile } from './double-format'
 
 export type RespVersion = 2 | 3
@@ -43,7 +48,7 @@ function encodeResp2(
 ): Buffer {
   switch (value.kind) {
     case 'simple-string':
-      return Buffer.from(`+${value.value}\r\n`)
+      return encodeLine('+', simpleStringBytes(value))
     case 'bulk-string':
       return encodeBulkString(value.value)
     case 'integer':
@@ -55,7 +60,7 @@ function encodeResp2(
     case 'boolean':
       return Buffer.from(`:${value.value ? 1 : 0}\r\n`)
     case 'big-number':
-      return encodeBulkString(Buffer.from(value.value.toString()))
+      return encodeBulkString(bigNumberBytes(value))
     case 'verbatim':
       return encodeBulkString(value.value)
     case 'array':
@@ -102,7 +107,7 @@ function encodeResp3(
 ): Buffer {
   switch (value.kind) {
     case 'simple-string':
-      return Buffer.from(`+${value.value}\r\n`)
+      return encodeLine('+', simpleStringBytes(value))
     case 'bulk-string':
       return encodeResp3BlobString(value.value)
     case 'integer':
@@ -114,9 +119,9 @@ function encodeResp3(
     case 'boolean':
       return Buffer.from(value.value ? '#t\r\n' : '#f\r\n')
     case 'big-number':
-      return Buffer.from(`(${value.value.toString()}\r\n`)
+      return encodeLine('(', bigNumberBytes(value))
     case 'verbatim':
-      return encodeResp3VerbatimString(value.format, value.value)
+      return encodeResp3VerbatimString(verbatimFormatBytes(value), value.value)
     case 'array':
       return encodeResp3Array(value.items, profile)
     case 'set':
@@ -195,6 +200,11 @@ function encodeResp3Push(
   ])
 }
 
+/** A one-line frame: its type byte, the text, CRLF. */
+function encodeLine(type: string, text: Buffer): Buffer {
+  return Buffer.concat([Buffer.from(type), text, Buffer.from('\r\n')])
+}
+
 function encodeBulkString(value: Buffer | null): Buffer {
   if (value === null) {
     return Buffer.from('$-1\r\n')
@@ -215,14 +225,14 @@ function encodeResp3BlobString(value: Buffer | null): Buffer {
   return encodeBulkString(value)
 }
 
-function encodeResp3VerbatimString(format: string, value: Buffer): Buffer {
-  if (Buffer.byteLength(format) !== 3) {
+function encodeResp3VerbatimString(format: Buffer, value: Buffer): Buffer {
+  if (format.length !== 3) {
     throw new Error(
-      `RESP3 verbatim string format must be exactly 3 bytes, got ${JSON.stringify(format)}`,
+      `RESP3 verbatim string format must be exactly 3 bytes, got ${JSON.stringify(format.toString())}`,
     )
   }
 
-  const payload = Buffer.concat([Buffer.from(`${format}:`), value])
+  const payload = Buffer.concat([format, Buffer.from(':'), value])
   return Buffer.concat([
     Buffer.from(`=${payload.length}\r\n`),
     payload,
@@ -239,13 +249,12 @@ function encodeResp3VerbatimString(format: string, value: Buffer): Buffer {
  */
 function encodeError(value: Extract<RedisValue, { kind: 'error' }>): Buffer {
   const body = value.messageBytes ?? Buffer.from(value.message)
-  return Buffer.concat([
-    Buffer.from('-'),
+  return encodeLine(
+    '-',
     sanitizeErrorBytes(
       value.code ? Buffer.concat([Buffer.from(`${value.code} `), body]) : body,
     ),
-    Buffer.from('\r\n'),
-  ])
+  )
 }
 
 /**

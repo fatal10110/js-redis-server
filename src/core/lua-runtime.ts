@@ -32,7 +32,13 @@ import type {
   ScriptDatabase,
   ScriptSlotPin,
 } from './redis-context'
-import { RedisValue } from './redis-value'
+import { handleInternalError } from './internal-error'
+import {
+  RedisValue,
+  bigNumberBytes,
+  simpleStringBytes,
+  verbatimFormatBytes,
+} from './redis-value'
 import type { RespVersion } from './resp-encoder'
 
 type LuaHostState = {
@@ -231,7 +237,11 @@ export class RedisLuaRuntime {
       }
 
       if (!(err instanceof RedisCommandError)) {
-        throw err
+        return redisValueToLuaReply(
+          handleInternalError(err, ctx).value,
+          this.hostState.resp,
+          profile,
+        )
       }
       commandError = err
     }
@@ -590,7 +600,7 @@ export function luaReplyToRedisValue(
   }
 
   if ('ok' in value) {
-    return RedisValue.simpleString(value.ok.toString())
+    return RedisValue.simpleString(value.ok)
   }
 
   if ('err' in value) {
@@ -615,12 +625,12 @@ export function luaReplyToRedisValue(
   }
 
   if ('big_number' in value) {
-    return RedisValue.bigNumber(BigInt(value.big_number.toString()))
+    return RedisValue.bigNumber(value.big_number)
   }
 
   if ('verbatim_string' in value) {
     return RedisValue.verbatim(
-      value.verbatim_string.format.toString(),
+      value.verbatim_string.format,
       value.verbatim_string.string,
     )
   }
@@ -781,7 +791,7 @@ export function redisValueToLuaReply(
 
   switch (value.kind) {
     case 'simple-string':
-      return { ok: Buffer.from(value.value) }
+      return { ok: simpleStringBytes(value) }
     case 'bulk-string':
       return value.value
     case 'integer':
@@ -791,7 +801,7 @@ export function redisValueToLuaReply(
     case 'boolean':
       return value.value ? 1 : 0
     case 'big-number':
-      return Buffer.from(value.value.toString())
+      return bigNumberBytes(value)
     case 'verbatim':
       return value.value
     case 'array':
@@ -847,11 +857,11 @@ function resp3TypedLuaReply(
     case 'boolean':
       return value.value
     case 'big-number':
-      return { big_number: Buffer.from(value.value.toString()) }
+      return { big_number: bigNumberBytes(value) }
     case 'verbatim':
       return {
         verbatim_string: {
-          format: Buffer.from(value.format),
+          format: verbatimFormatBytes(value),
           string: value.value,
         },
       }

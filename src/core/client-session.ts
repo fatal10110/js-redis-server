@@ -12,11 +12,13 @@ import {
   type RedisExecutionContext,
   type RedisMonitorContext,
 } from './redis-context'
+import { internalErrorReply } from './internal-error'
 import { RedisCommandError, errors } from './redis-error'
 import { RedisResult, type RedisResultOptions } from './redis-result'
 import { RedisValue } from './redis-value'
 import { encodeRedisValue, type RespVersion } from './resp-encoder'
 import { type RedisTurnHandle } from './turn-queue'
+import type { Logger } from '../logger'
 import type { RedisClusterNodeRole } from '../state/cluster-topology'
 import type { RedisDatabase } from '../state/database'
 import type { RedisServerState } from '../state/server-state'
@@ -38,6 +40,8 @@ export type ClientSessionOptions = {
   signal?: AbortSignal
   park?: ParkHandler
   closeConnection?: (reason?: string) => void
+  /** Receives internal errors; `console.error` does without one. */
+  logger?: Pick<Logger, 'error'>
 }
 
 /**
@@ -185,6 +189,7 @@ export class ClientSession implements RedisClientSession {
   private readonly nodeRole?: RedisClusterNodeRole
   private readonly parkHandler: ParkHandler
   private readonly closeConnection?: (reason?: string) => void
+  private readonly logger?: Pick<Logger, 'error'>
   private selectedDatabaseId: number
   private sessionMode: ClientSessionMode = 'normal'
   private respVersion: RespVersion = 2
@@ -259,6 +264,7 @@ export class ClientSession implements RedisClientSession {
     this.nodeRole = options.nodeRole
     this.parkHandler = options.park ?? createDefaultParkHandler()
     this.closeConnection = options.closeConnection
+    this.logger = options.logger
 
     if (options.signal) {
       this.signal = options.signal
@@ -511,11 +517,11 @@ export class ClientSession implements RedisClientSession {
     for (const plan of plans) {
       this.signal.throwIfAborted()
 
-      // executePlan converts RedisCommandErrors into error results, but a
-      // command whose execute() throws an unexpected runtime error (TypeError,
-      // etc.) would otherwise propagate out and abandon the partial results
-      // array. Real Redis always replies with an N-element EXEC array, so trap
-      // the failure into this command's slot and keep running the rest (#83).
+      // executePlan converts what a command throws into an error result. An
+      // exception from the pipeline around it would still propagate out and
+      // abandon the partial results array. Real Redis always replies with an
+      // N-element EXEC array, so trap the failure into this command's slot
+      // and keep running the rest (#83).
       let result: RedisResult
       const versionBefore = this.protocolVersion
       const pushes: RedisResult[] = []
@@ -526,7 +532,8 @@ export class ClientSession implements RedisClientSession {
         if (this.signal.aborted) {
           throw err
         }
-        result = RedisResult.error((err as Error).message)
+        this.logInternalError(err)
+        result = internalErrorReply(err)
       } finally {
         this.transactionPushes = null
       }
@@ -1251,6 +1258,10 @@ export class ClientSession implements RedisClientSession {
     this.sessionMode = 'normal'
     this.clusterReadOnlyMode = false
     this.clusterAskingMode = false
+  }
+
+  logInternalError(err: unknown): void {
+    ;(this.logger ?? console).error(err)
   }
 
   disconnect(reason = 'client disconnected'): void {

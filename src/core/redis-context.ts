@@ -88,6 +88,11 @@ export interface RedisClientSession {
   readonly monitoring: boolean
   startMonitor(frame: (event: RedisMonitorCommandEvent) => RedisResult): void
   disconnect(reason?: string): void
+  /**
+   * Report an exception that is a bug in this server, not a Redis error: to
+   * the connection's logger, else to `console.error`.
+   */
+  logInternalError(err: unknown): void
   // What CLIENT LIST / CLIENT INFO report beyond the fields above.
   /**
    * The server's end of the connection, `host:port` (`laddr=`); absent on a

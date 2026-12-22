@@ -170,7 +170,8 @@ describe('new transaction commands', () => {
     )
   })
 
-  test('keeps non-RedisCommandError runtime failures as EXEC array elements', async () => {
+  test('keeps non-RedisCommandError runtime failures as EXEC array elements', async context => {
+    context.mock.method(console, 'error', () => {})
     const crashCommand = defineCommand({
       name: 'crash',
       schema: t.object({}),
@@ -205,7 +206,7 @@ describe('new transaction commands', () => {
       RedisResult.create(
         RedisValue.array([
           RedisValue.simpleString('OK'),
-          RedisValue.error('boom'),
+          RedisValue.error('internal server error: boom', 'ERR'),
           RedisValue.bulkString(Buffer.from('value')),
         ]),
       ),
