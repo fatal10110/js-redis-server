@@ -1,4 +1,5 @@
 import type { RedisCluster } from './cluster-server'
+import { hashEncodingRules } from './commands/hashes'
 import { setEncodingRules } from './commands/sets'
 import { zsetEncodingRules } from './commands/zsets/helpers'
 import type { RedisDatabase, RedisServerState } from './state'
@@ -65,13 +66,21 @@ function writeEntry(
     case 'string':
       db.setString(key, toBuffer(entry.value))
       break
-    case 'hash':
+    case 'hash': {
+      // Seeded like `HSET key ...pairs`, so a large one is a hashtable (#657).
+      const pairs = Object.entries(entry.value).map(([field, value]) => ({
+        field: Buffer.from(field),
+        value: toBuffer(value),
+      }))
+      const rules = hashEncodingRules(server)
       db.updateHash(key, hash => {
-        for (const [field, value] of Object.entries(entry.value)) {
-          hash.setField(Buffer.from(field), toBuffer(value))
+        hash.prepareForAdd(pairs, rules)
+        for (const { field, value } of pairs) {
+          hash.setField(field, value, {}, rules)
         }
       })
       break
+    }
     case 'list':
       db.updateList(key, list => {
         list.pushRight(entry.value.map(toBuffer))

@@ -14,10 +14,17 @@ import type {
 } from './data-types'
 import type { KeyspaceMutationTracker } from './keyspace'
 import {
+  DEFAULT_HASH_ENCODING_RULES,
+  prepareHashForAdd,
+  writeHashField,
+  type HashEncodingRules,
+} from './hash-encoding'
+import {
   addSetMember,
   convertToIntsetIfPossible,
   DEFAULT_SET_ENCODING_RULES,
   prepareSetForAdd,
+  rebuildAsListpack,
   type SetEncodingRules,
 } from './set-encoding'
 import {
@@ -89,18 +96,29 @@ export class TrackedHashData {
     return this.getField(field) !== undefined
   }
 
+  /**
+   * Run on the pairs a command was given before writing them: settles whether
+   * they convert the hash to a hashtable up front (#657).
+   */
+  prepareForAdd(
+    pairs: readonly { field: Buffer; value: Buffer }[],
+    rules: HashEncodingRules = DEFAULT_HASH_ENCODING_RULES,
+  ): void {
+    prepareHashForAdd(this.hash, pairs, rules)
+  }
+
   setField(
     field: Buffer,
     value: Buffer,
     options: { forceDirty?: boolean; keepTtl?: boolean } = {},
+    rules: HashEncodingRules = DEFAULT_HASH_ENCODING_RULES,
   ): { added: boolean; valueChanged: boolean } {
-    const hex = field.toString('hex')
     const existing = this.getField(field)
     const valueChanged = !existing || !existing.value.equals(value)
     const expiresAt = options.keepTtl ? existing?.expiresAt : undefined
     const ttlChanged = existing?.expiresAt !== expiresAt
 
-    this.hash.fields.set(hex, { field, value, expiresAt })
+    writeHashField(this.hash, { field, value, expiresAt }, rules)
     if (expiresAt !== undefined) this.onFieldExpiry(expiresAt)
     if (options.forceDirty || valueChanged || ttlChanged) {
       this.tracker.markChanged()
@@ -108,12 +126,16 @@ export class TrackedHashData {
     return { added: existing === undefined, valueChanged }
   }
 
-  setFieldIfAbsent(field: Buffer, value: Buffer): boolean {
+  setFieldIfAbsent(
+    field: Buffer,
+    value: Buffer,
+    rules: HashEncodingRules = DEFAULT_HASH_ENCODING_RULES,
+  ): boolean {
     if (this.hasField(field)) {
       return false
     }
 
-    this.setField(field, value)
+    this.setField(field, value, {}, rules)
     return true
   }
 
@@ -130,12 +152,17 @@ export class TrackedHashData {
     return deleted
   }
 
-  setFieldExpiration(field: Buffer, expiresAt: number): boolean {
+  setFieldExpiration(
+    field: Buffer,
+    expiresAt: number,
+    rules: HashEncodingRules = DEFAULT_HASH_ENCODING_RULES,
+  ): boolean {
     const entry = this.getField(field)
     if (!entry) {
       return false
     }
 
+    if (rules.fieldTtlHashtable) this.hash.encoding = 'hashtable'
     if (entry.expiresAt !== expiresAt) {
       entry.expiresAt = expiresAt
       this.onFieldExpiry(expiresAt)
@@ -376,6 +403,13 @@ export class TrackedSetData {
     convertToIntsetIfPossible(this.set, rules)
   }
 
+  /** SPOP's rebuild from 7.2; see `rebuildAsListpack`. */
+  rebuildAsListpack(
+    rules: SetEncodingRules = DEFAULT_SET_ENCODING_RULES,
+  ): void {
+    rebuildAsListpack(this.set, rules)
+  }
+
   /**
    * Replace the whole set with `source`'s members, order and encoding, as a
    * STORE command overwriting its destination does.
@@ -394,6 +428,7 @@ export class TrackedSetData {
       this.set.members.set(hex, member)
     }
     this.set.intset = source.intset === true
+    this.set.hashtable = source.hashtable === true
 
     if (changed) {
       this.tracker.markChanged()

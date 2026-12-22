@@ -6,8 +6,11 @@ import { RedisServerState, createSetData } from '../src/internal'
 import {
   addSetMember,
   convertToIntsetIfPossible,
+  DEFAULT_SET_ENCODING_RULES,
   intsetValue,
   prepareSetForAdd,
+  rebuildAsListpack,
+  setEncoding,
   type SetEncodingRules,
 } from '../src/state/set-encoding'
 
@@ -15,11 +18,8 @@ import {
 // reader walks a set in storage order (#504). Verified against redis-server
 // 6.2.24, 7.0.15, 7.2.16, 7.4, 8.0.6 and Valkey 8.0 / 9.0.
 
-const RULES: SetEncodingRules = { maxIntsetEntries: 512, listpack: true }
-const LEGACY_RULES: SetEncodingRules = {
-  maxIntsetEntries: 512,
-  listpack: false,
-}
+const RULES: SetEncodingRules = DEFAULT_SET_ENCODING_RULES
+const LEGACY_RULES: SetEncodingRules = { ...RULES, listpack: false }
 
 function members(set: ReturnType<typeof createSetData>): string[] {
   return Array.from(set.members.values(), member => member.toString())
@@ -85,7 +85,7 @@ describe('set encoding helpers', () => {
   })
 
   test('an intset holding more than set-max-intset-entries converts away', () => {
-    const rules: SetEncodingRules = { maxIntsetEntries: 2, listpack: true }
+    const rules: SetEncodingRules = { ...RULES, maxIntsetEntries: 2 }
     const set = createSetData()
     add(set, ['3', '1'], rules)
     assert.strictEqual(set.intset, true)
@@ -96,7 +96,7 @@ describe('set encoding helpers', () => {
   })
 
   test('from 7.2 the size hint decides whether a new set is an intset', () => {
-    const rules: SetEncodingRules = { maxIntsetEntries: 2, listpack: true }
+    const rules: SetEncodingRules = { ...RULES, maxIntsetEntries: 2 }
     const set = createSetData()
     add(set, ['3', '1', '3'], rules)
     assert.strictEqual(set.intset, false)
@@ -109,7 +109,7 @@ describe('set encoding helpers', () => {
   })
 
   test('from 7.2 an intset about to take more members than the limit converts first', () => {
-    const rules: SetEncodingRules = { maxIntsetEntries: 2, listpack: true }
+    const rules: SetEncodingRules = { ...RULES, maxIntsetEntries: 2 }
     const set = createSetData()
     add(set, ['3', '1'], rules)
     add(set, ['1', '1', '1'], rules)
@@ -125,11 +125,44 @@ describe('set encoding helpers', () => {
     const set = createSetData()
     add(set, ['x', '5', '3', '1'], LEGACY_RULES)
     set.members.delete(Buffer.from('x').toString('hex'))
-    convertToIntsetIfPossible(set, { maxIntsetEntries: 2, listpack: false })
+    convertToIntsetIfPossible(set, {
+      ...LEGACY_RULES,
+      maxIntsetEntries: 2,
+    })
     assert.strictEqual(set.intset, false)
     convertToIntsetIfPossible(set, LEGACY_RULES)
     assert.strictEqual(set.intset, true)
     assert.deepStrictEqual(members(set), ['1', '3', '5'])
+  })
+
+  test('a set that is not an intset is a hashtable, or from 7.2 a listpack that fits', () => {
+    const rules = { ...RULES, maxListpackEntries: 3, maxListpackValue: 4 }
+    for (const [values, expected] of [
+      [['a', 'b', 'c'], 'listpack'],
+      [['a', 'b', 'c', 'd'], 'hashtable'],
+      [['a', 'a', 'a', 'a'], 'hashtable'],
+      [['a', 'longer'], 'hashtable'],
+      [['1', '2', 'x'], 'listpack'],
+      [['12345', 'x'], 'hashtable'],
+      [['1', '2', '3', 'x'], 'hashtable'],
+    ] as const) {
+      const set = createSetData()
+      add(set, [...values], rules)
+      assert.strictEqual(setEncoding(set), expected, values.join())
+      const legacy = createSetData()
+      add(legacy, [...values], { ...rules, listpack: false })
+      assert.strictEqual(setEncoding(legacy), 'hashtable', values.join())
+    }
+  })
+
+  test("SPOP's rebuild turns a hashtable into a listpack only if it fits", () => {
+    const set = createSetData()
+    add(set, ['a', 'longer'], { ...RULES, maxListpackValue: 4 })
+    rebuildAsListpack(set, { ...RULES, maxListpackValue: 4 })
+    assert.strictEqual(setEncoding(set), 'hashtable')
+    set.members.delete(Buffer.from('longer').toString('hex'))
+    rebuildAsListpack(set, { ...RULES, maxListpackValue: 4 })
+    assert.strictEqual(setEncoding(set), 'listpack')
   })
 })
 

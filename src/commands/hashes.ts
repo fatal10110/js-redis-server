@@ -16,7 +16,10 @@ import {
 } from '../core/redis-error'
 import { RedisResult } from '../core/redis-result'
 import { RedisValue } from '../core/redis-value'
+import type { RedisServerState } from '../state'
+import type { HashEncodingRules } from '../state/hash-encoding'
 import type { TrackedHashData } from '../state/tracked-values'
+import { configuredEncodingLimits } from './config'
 import {
   array,
   bulk,
@@ -44,6 +47,18 @@ type HashFieldsArgs = {
 type HashExpireOption = 'NX' | 'XX' | 'GT' | 'LT'
 type HashExpireMode =
   'seconds' | 'milliseconds' | 'unix-seconds' | 'unix-milliseconds'
+
+/** The server settings that decide a hash's encoding (#657). */
+export function hashEncodingRules(server: RedisServerState): HashEncodingRules {
+  const limits = configuredEncodingLimits(server)
+  return {
+    maxEntries: limits.hashMaxListpackEntries,
+    maxValue: limits.hashMaxListpackValue,
+    sizeHint: server.profile.has('hash.encoding-size-hint'),
+    lengthCheckOnWrite: server.profile.has('hash.write-length-check'),
+    fieldTtlHashtable: server.profile.has('hash.field-ttl-hashtable'),
+  }
+}
 
 const HASH_FIELD_EXPIRATION_SINCE = { redis: '7.4.0', valkey: '9.0.0' } as const
 const HGETEX_SINCE = { redis: '8.0.0', valkey: '9.0.0' } as const
@@ -370,6 +385,7 @@ function setexHashFields(
   // matching the HGETEX ordering.
   const plan = resolveHsetexPlan(args.expiration)
   const now = Date.now()
+  const rules = hashEncodingRules(ctx.server)
 
   // The condition check and the write share one updateHash call: TrackedHashData
   // (unlike the raw getHash() result) already knows how to check field
@@ -385,11 +401,11 @@ function setexHashFields(
       if (!met) return false
     }
 
+    // Valkey's HSETEX has no up-front conversion (valkey@9.0.0 t_hash.c:1264).
+    if (!rules.fieldTtlHashtable) hash.prepareForAdd(args.pairs, rules)
+    const options = { forceDirty: true, keepTtl: plan.kind === 'keepttl' }
     for (const { field, value } of args.pairs) {
-      hash.setField(field, value, {
-        forceDirty: true,
-        keepTtl: plan.kind === 'keepttl',
-      })
+      hash.setField(field, value, options, rules)
     }
     return true
   })
@@ -407,7 +423,7 @@ function setexHashFields(
       .updateHash(args.key, hash => {
         for (const { field } of args.pairs) {
           if (expired) hash.deleteField(field)
-          else hash.setFieldExpiration(field, plan.at)
+          else hash.setFieldExpiration(field, plan.at, rules)
         }
       })
   }
@@ -584,6 +600,7 @@ function expireHashFields(
   // HPEXPIREAT) as `hexpire`, and a time already past — which deletes the
   // fields — as `hdel` (then `del` if the hash empties).
   const origin = expiresAt <= now ? 'hdel' : 'hexpire'
+  const rules = hashEncodingRules(ctx.server)
   return ctx.db.withOrigin(origin).updateHash(args.key, hash => {
     return array(
       parsedArgs.fields.map(field => {
@@ -603,7 +620,7 @@ function expireHashFields(
           return RedisValue.integer(2)
         }
 
-        hash.setFieldExpiration(field, expiresAt)
+        hash.setFieldExpiration(field, expiresAt, rules)
         return RedisValue.integer(1)
       }),
     )
@@ -634,6 +651,7 @@ function getexHashFields(
   }
 
   const now = Date.now()
+  const rules = hashEncodingRules(ctx.server)
   const values = ctx.db
     .withOrigin(hgetexEvent(plan, now))
     .updateHash(args.key, hash => {
@@ -652,7 +670,7 @@ function getexHashFields(
           if (plan.at <= now) {
             hash.deleteField(field)
           } else {
-            hash.setFieldExpiration(field, plan.at)
+            hash.setFieldExpiration(field, plan.at, rules)
           }
         }
       }
@@ -788,10 +806,13 @@ export const hsetCommand = defineCommand({
   flags: ['write', 'denyoom', 'fast'],
   keys: args => [args.key],
   execute: (args, ctx) => {
+    const rules = hashEncodingRules(ctx.server)
     const added = ctx.db.updateHash(args.key, hash => {
+      hash.prepareForAdd(args.pairs, rules)
       let count = 0
       for (const { field, value } of args.pairs) {
-        if (hash.setField(field, value, { forceDirty: true }).added) count++
+        const options = { forceDirty: true }
+        if (hash.setField(field, value, options, rules).added) count++
       }
       return count
     })
@@ -805,8 +826,12 @@ export const hsetnxCommand = defineCommand({
   flags: ['write', 'denyoom', 'fast'],
   keys: args => [args.key],
   execute: (args, ctx) => {
+    const rules = hashEncodingRules(ctx.server)
     const set = ctx.db.updateHash(args.key, hash => {
-      return hash.setFieldIfAbsent(args.field, args.value)
+      // 6.2 converts for a long argument before it looks for the field
+      // (redis@6.2.14 t_hash.c:646), so even when it then writes nothing.
+      if (!rules.lengthCheckOnWrite) hash.prepareForAdd([args], rules)
+      return hash.setFieldIfAbsent(args.field, args.value, rules)
     })
     return integer(set ? 1 : 0)
   },
@@ -963,9 +988,11 @@ export const hmsetCommand = defineCommand({
   flags: ['write', 'denyoom', 'fast'],
   keys: args => [args.key],
   execute: (args, ctx) => {
+    const rules = hashEncodingRules(ctx.server)
     ctx.db.updateHash(args.key, hash => {
+      hash.prepareForAdd(args.pairs, rules)
       for (const { field, value } of args.pairs) {
-        hash.setField(field, value, { forceDirty: true })
+        hash.setField(field, value, { forceDirty: true }, rules)
       }
     })
     return ok()
@@ -1128,6 +1155,7 @@ export const hincrbyCommand = defineCommand({
   flags: ['write', 'fast'],
   keys: args => [args.key],
   execute: (args, ctx) => {
+    const rules = hashEncodingRules(ctx.server)
     const result = ctx.db.updateHash(args.key, hash => {
       const entry = hash.getField(args.field)
       let current = 0n
@@ -1141,7 +1169,12 @@ export const hincrbyCommand = defineCommand({
         throw errors.incrDecrOverflow()
       }
       const valueBuf = Buffer.from(next.toString())
-      hash.setField(args.field, valueBuf, { forceDirty: true, keepTtl: true })
+      hash.setField(
+        args.field,
+        valueBuf,
+        { forceDirty: true, keepTtl: true },
+        rules,
+      )
       return next
     })
     return integer(result)
@@ -1166,6 +1199,7 @@ export const hincrbyfloatCommand = defineCommand({
       throw new RedisCommandError('value is NaN or Infinity')
     }
 
+    const rules = hashEncodingRules(ctx.server)
     const result = ctx.db.updateHash(args.key, hash => {
       const entry = hash.getField(args.field)
       let current: LongDouble = { negative: false, mantissa: 0n, exponent: 0 }
@@ -1183,7 +1217,12 @@ export const hincrbyfloatCommand = defineCommand({
       }
       // ld2string(…, LD_STR_HUMAN): the reply and the stored value (#543).
       const valueBuf = Buffer.from(formatIncrByFloatResult(next))
-      hash.setField(args.field, valueBuf, { forceDirty: true, keepTtl: true })
+      hash.setField(
+        args.field,
+        valueBuf,
+        { forceDirty: true, keepTtl: true },
+        rules,
+      )
       return valueBuf
     })
     return bulk(result)
