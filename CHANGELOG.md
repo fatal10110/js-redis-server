@@ -87,6 +87,24 @@ so the PR body is not a durable home for a breaking-change note.
   longer changes a stream's `max-deleted-entry-id` ([#700]). On a stream at the
   last possible ID, XADD with an explicit ID answers `The stream has exhausted
   the last possible ID` too.
+- BITCOUNT and BITPOS on Redis 6.2, 7.0 and 7.2 look the key up before they
+  read the range ([#658]): `BITCOUNT missing a b` answers `0` and a key of the
+  wrong type `WRONGTYPE`, whatever the range says. Redis 7.4+ and Valkey
+  report the bad range first, as before. New `FeatureId` member
+  `bitmap.range-before-lookup`.
+- SETBIT and BITFIELD calls that change nothing (the same bit or value,
+  `INCRBY 0`, `OVERFLOW FAIL`) no longer dirty a WATCH or publish a keyspace
+  event, except on Redis 6.2, which signals every one ([#703]). New
+  `FeatureId` member `bitmap.noop-write-unsignalled` and `SetOptions` member
+  `unsignalled`.
+- BITFIELD `OVERFLOW SAT` with a negative SET on an unsigned field stores the
+  field's maximum, not 0, and a type width with a leading zero (`u08`) is
+  refused ([#703]).
+- BITPOS finds neither bit in an existing empty string, clamps a range such as
+  `-4 -9` instead of refusing it, reads the unit before the end, and answers
+  `value is not an integer or out of range` for a bit that is not a number
+  ([#703]). BITCOUNT and BITPOS scan by byte, so a 512 MB bitmap takes
+  a few seconds rather than half a minute.
 
 ### Added
 
@@ -2637,6 +2655,8 @@ requests they contain.
 [#704]: https://github.com/fatal10110/js-redis-server/issues/704
 [#685]: https://github.com/fatal10110/js-redis-server/issues/685
 [#657]: https://github.com/fatal10110/js-redis-server/issues/657
+[#658]: https://github.com/fatal10110/js-redis-server/issues/658
+[#703]: https://github.com/fatal10110/js-redis-server/issues/703
 [unreleased]: https://github.com/fatal10110/js-redis-server/compare/v0.5.0...HEAD
 [0.5.0]: https://github.com/fatal10110/js-redis-server/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/fatal10110/js-redis-server/compare/v0.3.0...v0.4.0
