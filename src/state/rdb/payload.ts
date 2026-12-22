@@ -3,14 +3,15 @@
 //   <RDB type byte> <rdbSaveObject body> <RDB version, 2 bytes LE> <CRC-64, 8 bytes LE>
 //
 // The body is what each profile's rdb.c writes for the encoding a real
-// server would hold the value in. The mock keeps an encoding only for sets
-// (intset) and sorted sets (listpack / skiplist); for lists, hashes and the
-// rest of the set encodings it is derived from the current content and the
-// encoding limits in CONFIG, as a key written by plain appends would be held.
-// A real key whose history converted it (a hash that once grew past
-// hash-max-listpack-entries, a list trimmed back below a node, a stream with
-// XDEL tombstones) may DUMP to other bytes on a real server; RESTORE reads
-// every encoding either way. Reusable by MIGRATE.
+// server would hold the value in. Hashes, sets and sorted sets record that
+// encoding, so one that shrank after a conversion is still written as a
+// hashtable or skiplist (#732); only a listpackex left without field TTLs is
+// not recorded, and is written as a plain listpack (#734). For lists and
+// streams it is derived from the current content and the encoding limits in
+// CONFIG, as a key written by plain appends would be held: a list trimmed
+// back below a node or a stream with XDEL tombstones may DUMP to other bytes
+// on a real server. RESTORE reads every encoding either way. Reusable by
+// MIGRATE.
 
 import type { CompatibilityProfile } from '../../core/compatibility'
 import {
@@ -36,7 +37,8 @@ import type {
   StreamId,
 } from '../data-types'
 import { createSetData } from '../data-types'
-import { addSetMember, intsetValue } from '../set-encoding'
+import { hashEncoding } from '../hash-encoding'
+import { addSetMember, intsetValue, setEncoding } from '../set-encoding'
 import {
   streamEstimateEntriesRead,
   type StreamLagRules,
@@ -266,13 +268,13 @@ export function serializeValue(
       writeList(w, value, format, limits)
       break
     case 'set':
-      writeSet(w, value, format, limits)
+      writeSet(w, value, format)
       break
     case 'zset':
       writeZset(w, value, format)
       break
     case 'hash':
-      writeHash(w, value, format, limits)
+      writeHash(w, value, format)
       break
     case 'stream':
       writeStream(w, value, format, limits)
@@ -391,20 +393,17 @@ function writeSet(
   w: RdbWriter,
   set: StoredView<RedisSetData>,
   format: RdbFormat,
-  limits: EncodingLimits,
 ): void {
   const members = Array.from(set.members.values())
-  if (set.intset) {
+  const encoding = setEncoding(set)
+  if (encoding === 'intset') {
     const values = members.map(member => intsetValue(member) ?? 0n)
     values.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
     w.byte(RDB_TYPE.SET_INTSET).string(encodeIntset(values))
     return
   }
-  if (
-    format.listpackSets &&
-    members.length <= limits.setMaxListpackEntries &&
-    members.every(member => member.length <= limits.setMaxListpackValue)
-  ) {
+  // Before 7.2 every set that is not an intset is a hashtable.
+  if (format.listpackSets && encoding === 'listpack') {
     w.byte(RDB_TYPE.SET_LISTPACK).string(encodeListpack(members))
     return
   }
@@ -475,16 +474,9 @@ function writeHash(
   w: RdbWriter,
   hash: StoredView<RedisHashData>,
   format: RdbFormat,
-  limits: EncodingLimits,
 ): void {
   const fields = Array.from(hash.fields.values())
-  const fitsListpack =
-    fields.length <= limits.hashMaxListpackEntries &&
-    fields.every(
-      f =>
-        f.field.length <= limits.hashMaxListpackValue &&
-        f.value.length <= limits.hashMaxListpackValue,
-    )
+  const listpack = hashEncoding(hash) === 'listpack'
   const withTtl = fields.some(f => f.expiresAt !== undefined)
 
   if (withTtl && format.hashFieldExpiry === 'redis') {
@@ -494,7 +486,7 @@ function writeHash(
       )
       .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
     const minExpire = timed[0].at
-    if (fitsListpack) {
+    if (listpack) {
       // A listpackEx keeps fields ordered by expiry, those without one last.
       const untimed = fields.filter(f => f.expiresAt === undefined)
       const elements: PackedElement[] = []
@@ -525,7 +517,7 @@ function writeHash(
     return
   }
 
-  if (fitsListpack) {
+  if (listpack) {
     const elements = fields.flatMap(f => [f.field, f.value])
     if (format.listpacks) {
       w.byte(RDB_TYPE.HASH_LISTPACK).string(encodeListpack(elements))
