@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file provides guidance to Codex (Codex.ai/code) when working with code in this repository.
+This file provides guidance to coding agents (Codex, Claude Code; [CLAUDE.md](CLAUDE.md) points here) when working with code in this repository.
 
 ## Development Commands
 
@@ -10,7 +10,7 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 # Run unit tests (all tests in tests/ directory)
 npm test
 
-# Run integration tests with mock backend (uses ioredis-mock)
+# Run integration tests with mock backend (this server, started in-process)
 npm run test:integration:mock
 
 # Run integration tests with real Redis backend (requires Redis cluster)
@@ -301,127 +301,21 @@ After changing the profile or a prompt, resolve it with `node <plugin>/cli/lw.mj
 - Label a lane `tests`, `documentation` or `mechanical` only when it changes no behavior: the profile's `laneModels` rule then implements it on a cheaper model. Behavior lanes and every review stay on the session model.
 - After a run, `python3 scripts/agent-tools/probe.py down --all` removes every probe container (`probe.py gc` while another run is still going).
 
-## grepai - Semantic Code Search
+## grepai - Semantic Code Search (optional local tool)
 
-**IMPORTANT: Use grepai as the primary tool for code exploration and semantic search.**
-
-### When to Use grepai (REQUIRED)
-
-Use `grepai search` instead of `grep`, `glob`, or `find` for:
-
-- Understanding what code does or where functionality lives
-- Finding implementations by intent (e.g., "authentication logic", "error handling")
-- Exploring unfamiliar parts of the codebase
-- Any search where you describe WHAT the code does rather than exact text
-
-### When to Use Standard Tools
-
-Use standard text tools only when you need:
-
-- Exact text matching (variable names, imports, specific strings)
-- File path patterns (e.g., `**/*.go`)
-
-### Fallback
-
-If grepai is unavailable, the index is empty, or the command errors, fall back to standard text search.
-
-### Setup / Health Check
-
-Before relying on grepai for exploration:
-
-1. Run `grepai status --no-ui`
-2. If the index is empty or stale, initialize or refresh it with `grepai init --yes`
-3. Make sure the watcher is running with `grepai watch`
-
-Current repo state: grepai is installed, the watcher is running, and the index should be checked before semantic search if results look incomplete.
-
-### Usage
+grepai is not part of this repository or its dependencies. Where it is installed, prefer it for searches by intent ("where is X handled"); where it is missing, the index is empty or a command errors, use `rg` and carry on.
 
 ```bash
-# Use English intent queries; combine with --json and --compact for agent-friendly output
-grepai search "user authentication flow" --json --compact --limit 10
-grepai search "error handling middleware" --json --compact
-grepai search "database connection pool" --json --compact
-grepai search "API request validation" --json --compact
+grepai status --no-ui        # check the index; `grepai init --yes` / `grepai watch` build and refresh it
+grepai search "transaction queueing" --json --compact --limit 10   # English, describing intent
+grepai trace callers "createClusterPolicy" --json                  # also: trace callees, trace graph --depth 3
 ```
 
-### Query Tips
+## OpenMemory - Durable Agent Memory (optional local tool)
 
-- Use English queries for better semantic matching.
-- Describe intent, not implementation: "handles user login" instead of "func Login".
-- Be specific: "JWT token validation" is better than "token".
-- Prefer `--json` for programmatic consumption and `--compact` when you only need file paths and scores.
+Some maintainer machines run an OpenMemory MCP server as persistent agent memory. It is not part of this repository: when the `openmemory_*` tools are not available, skip this section.
 
-### Call Graph Tracing
+When they are:
 
-Use `grepai trace` to understand function relationships:
-
-- Finding all callers of a function before modifying it
-- Understanding what functions are called by a given function
-- Visualizing the complete call graph around a symbol
-
-#### Trace Commands
-
-Use `--json` when you want machine-readable output.
-
-```bash
-# Find all functions that call a symbol
-grepai trace callers "HandleRequest" --json
-
-# Find all functions called by a symbol
-grepai trace callees "ProcessOrder" --json
-
-# Build complete call graph (callers + callees)
-grepai trace graph "ValidateToken" --depth 3 --json
-```
-
-### Workflow
-
-1. Start with `grepai search` to find relevant code by intent.
-2. Use `grepai trace` to understand callers, callees, and the surrounding call graph.
-3. Open the returned files to inspect the implementation details.
-4. Use exact-text search only when you already know the literal symbol or string you need.
-
-## OpenMemory - Durable Agent Memory
-
-OpenMemory MCP is wired into this project as the persistent memory layer for stable context that should survive across turns and tasks. Server: `http://localhost:8080`. Always use `openmemory_*` MCP tools directly — do not invent a custom persistence layer.
-
-Do **not** pass a `user_id` (or any tenant/owner argument) to `openmemory_*` tools. The tenant is resolved automatically from the configured API key — overriding it routes memories to the wrong tenant.
-
-### MCP Tools Available
-
-- `openmemory_store` — store a memory (text only; tenant comes from the API key)
-- `openmemory_query` — semantic/keyword search
-- `openmemory_list` — list recent memories
-- `openmemory_get` — fetch by ID
-- `openmemory_delete` — remove by ID
-- `openmemory_reinforce` — boost salience of a recalled memory
-
-### When to Use OpenMemory
-
-Store:
-
-- architectural decisions and the reasoning behind them
-- non-obvious bug root causes and fix patterns
-- recurring project conventions and constraints
-- durable user/project preferences and long-lived task context
-- summaries of completed phases/features
-
-Do not store:
-
-- transient debug notes or raw command output
-- speculative ideas likely to be discarded
-- secrets or credentials
-
-### Session Protocol
-
-1. **Session start**: query OpenMemory for context relevant to the current task before asking the user to repeat anything.
-2. **After decisions**: store architectural choices, design constraints, and non-obvious patterns.
-3. **After bug fixes**: store root cause + fix pattern if non-obvious.
-4. Keep entries short, factual, and durable — outcome/rule, not full discussion.
-
-### Practical Rules
-
-- Always use this OpenMemory integration instead of inventing a custom persistence layer.
-- If OpenMemory is unavailable, continue without it — do not block the task.
-- If the server is down, start it: `cd ~/workspace/OpenMemory && colima start && docker-compose up -d`
+- Query it at the start of a task, and store only durable facts: architectural decisions and their reasons, non-obvious root causes and fix patterns, project conventions. Never store secrets, raw command output or speculation.
+- Do **not** pass a `user_id` (or any tenant/owner argument): the tenant comes from the configured API key, and overriding it routes memories to the wrong tenant.

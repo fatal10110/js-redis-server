@@ -129,6 +129,20 @@ Supported presets are `redis-6.2`, `redis-7.0`, `redis-7.2`, `redis-7.4`,
 Profiles gate implemented commands, subcommands, options, and known behavioral
 differences. Unsupported commands are still unsupported regardless of profile.
 
+**Valkey preset targets.** `valkey-8.0` targets Valkey 8.0.0 and `valkey-9.0` targets Valkey 9.0.0, not
+the latest 8.x or 9.x release, and there is no `valkey-8.1` or `valkey-9.1`
+preset. What a later release added is not part of them: as on the real 9.0.0,
+`valkey-9.0` answers `HGETDEL`, `MSETEX` and `CLUSTERSCAN` as unknown commands,
+`HSETEX ... NX` as a syntax error, and `CLUSTER KEYSLOT` on a standalone server
+as cluster support disabled (Valkey 9.1.0 has all of these, and
+answers that `CLUSTER KEYSLOT` with the slot). The presets also do not implement
+everything their release has: real Valkey 9.0.0 accepts `SET ... IFEQ` and
+`COMMANDLOG`, both new in 8.1, and the `valkey-9.0` preset refuses them
+([#300](https://github.com/fatal10110/js-redis-server/issues/300)). A custom
+`{ flavor, version }` (below) turns on only the differences the mock models:
+`9.1.0` adds `HGETDEL`, but not `MSETEX`, `CLUSTERSCAN`, `HSETEX ... NX` or
+standalone `CLUSTER KEYSLOT`.
+
 A `{ flavor, version }` object instead of a preset pins any release, down to
 the patch: `{ flavor: 'valkey', version: '9.0.5' }`. The presets are pinned
 to the versions above, so behavior that only later patch releases have (the
@@ -169,7 +183,7 @@ Current profile gates:
 | `CLIENT KILL ID` `client-id should be greater than 0` (6.2: any integer, `ID 0` is no filter) | `redis-7.0+` | all |
 | `CLIENT KILL TYPE primary` | never | `valkey-8.0+` |
 | `CLIENT KILL ID id [id ...]` (several ids after one `ID`) | never | `valkey-9.0+` |
-| Redis 8.0 hash-field read commands: `HGETDEL`, `HGETEX` | `redis-8.0+` | `HGETEX` in `valkey-9.0`; `HGETDEL` is not modeled for Valkey |
+| Redis 8.0 hash-field read commands: `HGETDEL`, `HGETEX` | `redis-8.0+` | `HGETEX` from `valkey-9.0`; `HGETDEL` from Valkey 9.1.0 (no preset) |
 | Redis 8.0 hash-field write command: `HSETEX` | `redis-8.0+` | `valkey-9.0+` |
 | `COMMAND DOCS` and `COMMAND GETKEYSANDFLAGS` | `redis-7.0+` | `valkey-8.0+` |
 | `COMMAND INFO` entries with tips, key specs and subcommands (10 fields; 6.2 has 7, ending with the ACL categories) | `redis-7.0+` | `valkey-8.0+` |
