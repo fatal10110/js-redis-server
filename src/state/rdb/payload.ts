@@ -30,6 +30,7 @@ import type {
   RedisStreamConsumerGroup,
   RedisStreamData,
   RedisStreamEntry,
+  RedisStreamNode,
   RedisStreamPendingEntry,
   StreamId,
 } from '../data-types'
@@ -40,6 +41,15 @@ import {
   type StreamLagRules,
 } from '../stream-groups'
 import { streamIdKey } from '../stream-ids'
+import {
+  STREAM_ITEM_FLAG_DELETED,
+  STREAM_ITEM_FLAG_SAMEFIELDS,
+  STREAM_NODE_MAX_BYTES,
+  STREAM_NODE_MAX_ENTRIES,
+  streamEntryElements,
+  streamFieldNames,
+  streamMasterElements,
+} from '../stream-nodes'
 import { zsetEncoding } from '../zset-encoding'
 import { crc64 } from './crc64'
 import { RdbFormatError } from './format-error'
@@ -52,6 +62,7 @@ import {
   encodeIntset,
   encodeListpack,
   encodeZiplist,
+  LISTPACK_EMPTY_BYTES,
   listpackEntry,
   listpackFromEntries,
   ziplistInsertOverhead,
@@ -157,8 +168,8 @@ export const DEFAULT_ENCODING_LIMITS: EncodingLimits = Object.freeze({
   setMaxListpackValue: 64,
   zsetMaxListpackEntries: 128,
   zsetMaxListpackValue: 64,
-  streamNodeMaxBytes: 4096,
-  streamNodeMaxEntries: 100,
+  streamNodeMaxBytes: STREAM_NODE_MAX_BYTES,
+  streamNodeMaxEntries: STREAM_NODE_MAX_ENTRIES,
 })
 
 // ---------------------------------------------------------------------------
@@ -522,8 +533,6 @@ function writeHash(
   for (const f of fields) w.string(f.field).string(f.value)
 }
 
-const STREAM_ITEM_FLAG_DELETED = 1
-const STREAM_ITEM_FLAG_SAMEFIELDS = 2
 const STREAM_LISTPACK_MAX_SIZE = 1 << 30
 
 function streamIdBytes(id: StreamId): Buffer {
@@ -548,27 +557,25 @@ function compareIds(a: StreamId, b: StreamId): number {
   return 0
 }
 
-type StreamNode = {
-  master: StreamId
-  masterFields: Buffer[]
+type PackedStreamNode = {
+  master: { id: StreamId; fields: Buffer[] }
   count: number
   entries: Buffer[]
   bytes: number
 }
 
 /** The listpack nodes `streamAppendItem()` builds for `entries`. */
-function streamNodes(
+function packStreamNodes(
   entries: readonly RedisStreamEntry[],
   limits: EncodingLimits,
-): StreamNode[] {
+): PackedStreamNode[] {
   let maxBytes = limits.streamNodeMaxBytes
   if (maxBytes === 0 || maxBytes > STREAM_LISTPACK_MAX_SIZE) {
     maxBytes = STREAM_LISTPACK_MAX_SIZE
   }
-  const nodes: StreamNode[] = []
-  let node: StreamNode | null = null
+  const nodes: PackedStreamNode[] = []
+  let node: PackedStreamNode | null = null
   for (const entry of entries) {
-    const pairs = entry.fields.length / 2
     const totelelen = entry.fields.reduce((sum, f) => sum + f.length, 0)
     if (
       node &&
@@ -579,42 +586,22 @@ function streamNodes(
       node = null
     }
     if (!node) {
-      const masterFields = entry.fields.filter((_, i) => i % 2 === 0)
-      const head = [
-        listpackEntry(1n),
-        listpackEntry(0n),
-        listpackEntry(BigInt(pairs)),
-        ...masterFields.map(f => listpackEntry(f)),
-        listpackEntry(0n),
-      ]
       node = {
-        master: entry.id,
-        masterFields,
+        master: { id: entry.id, fields: streamFieldNames(entry) },
         count: 0,
-        entries: head,
+        entries: streamMasterElements(entry).map(listpackEntry),
         bytes: 0,
       }
       nodes.push(node)
     }
-    const same =
-      node.masterFields.length === pairs &&
-      node.masterFields.every((f, i) => f.equals(entry.fields[i * 2]))
-    const parts: PackedElement[] = [
-      BigInt(same ? STREAM_ITEM_FLAG_SAMEFIELDS : 0),
-      entry.id.ms - node.master.ms,
-      BigInt.asIntN(64, entry.id.seq - node.master.seq),
-    ]
-    if (!same) parts.push(BigInt(pairs))
-    for (let i = 0; i < pairs; i++) {
-      if (!same) parts.push(entry.fields[i * 2])
-      parts.push(entry.fields[i * 2 + 1])
-    }
-    parts.push(BigInt(same ? pairs + 3 : pairs * 2 + 4))
-    node.entries.push(...parts.map(listpackEntry))
+    node.entries.push(
+      ...streamEntryElements(node.master, entry).map(listpackEntry),
+    )
     node.count += 1
     node.entries[0] = listpackEntry(BigInt(node.count))
     node.bytes =
-      7 + node.entries.reduce((sum, encoded) => sum + encoded.length, 0)
+      LISTPACK_EMPTY_BYTES +
+      node.entries.reduce((sum, encoded) => sum + encoded.length, 0)
   }
   return nodes
 }
@@ -633,10 +620,10 @@ function writeStream(
         ? RDB_TYPE.STREAM_LISTPACKS_2
         : RDB_TYPE.STREAM_LISTPACKS,
   )
-  const nodes = streamNodes(stream.entries, limits)
+  const nodes = packStreamNodes(stream.entries, limits)
   w.len(nodes.length)
   for (const node of nodes) {
-    w.string(streamIdBytes(node.master))
+    w.string(streamIdBytes(node.master.id))
     w.string(listpackFromEntries(node.entries))
   }
   w.len(stream.entries.length)
@@ -976,10 +963,12 @@ function loadStream(
   version: 1 | 2 | 3,
 ): RedisStreamData {
   const entries: RedisStreamEntry[] = []
+  const nodes: RedisStreamNode[] = []
   const nodeCount = r.len()
   for (let n = 0; n < nodeCount; n++) {
     const master = readStreamId(r.string())
-    const lp = decodeListpack(r.string())
+    const packed = r.string()
+    const lp = decodeListpack(packed)
     if (lp.length === 0) throw new RdbFormatError()
     const masterFieldCount = Number(asInt(lp[2]))
     const masterFields = lp.slice(3, 3 + masterFieldCount).map(elementBytes)
@@ -987,6 +976,15 @@ function loadStream(
     let i = 3 + masterFieldCount
     if (asInt(lp[i]) !== 0n) throw new RdbFormatError()
     i += 1
+    const node: RedisStreamNode = {
+      masterId: master,
+      masterFields,
+      lastId: master,
+      entries: 0,
+      deleted: 0,
+      bytes: packed.length,
+    }
+    nodes.push(node)
     while (i < lp.length) {
       const flags = Number(asInt(lp[i]))
       const id: StreamId = {
@@ -1009,7 +1007,13 @@ function loadStream(
         }
       }
       asInt(lp[i++]) // lp-count
-      if (!(flags & STREAM_ITEM_FLAG_DELETED)) entries.push({ id, fields })
+      node.lastId = id
+      if (flags & STREAM_ITEM_FLAG_DELETED) {
+        node.deleted += 1
+        continue
+      }
+      node.entries += 1
+      entries.push({ id, fields })
     }
   }
 
@@ -1028,6 +1032,7 @@ function loadStream(
   const stream: RedisStreamData = {
     type: 'stream',
     entries,
+    nodes,
     lastId,
     entriesAdded,
     maxDeletedEntryId,

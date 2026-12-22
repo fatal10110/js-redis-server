@@ -642,6 +642,20 @@ export const errors = Object.freeze({
     new RedisCommandError(
       'syntax error, LIMIT cannot be used without the special ~ option',
     ),
+  streamLimitRequiresStrategy: () =>
+    new RedisCommandError(
+      'syntax error, LIMIT cannot be used without specifying a trimming strategy',
+    ),
+  streamTrimStrategyConflict: () =>
+    new RedisCommandError(
+      'syntax error, MAXLEN and MINID options at the same time are not compatible',
+    ),
+  xtrimStrategyRequired: () =>
+    new RedisCommandError(
+      'syntax error, XTRIM must be called with a trimming strategy',
+    ),
+  streamMaxlenNegative: () =>
+    new RedisCommandError('The MAXLEN argument must be >= 0.'),
   streamLimitNegative: () =>
     new RedisCommandError('The LIMIT argument must be >= 0.'),
   invalidStreamId: () =>

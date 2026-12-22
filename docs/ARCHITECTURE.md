@@ -509,6 +509,12 @@ derived from the profile's `rdb.version-*` gates. Encodings the data model
 does not keep (list nodes, listpack vs hashtable hashes and sets) are derived
 from the content and the CONFIG encoding limits.
 
+A stream value keeps the layout of its listpack nodes next to its entries
+([`src/state/stream-nodes.ts`](../src/state/stream-nodes.ts)): `~` trimming
+removes whole nodes only, and their bounds depend on past deletions and byte
+sizes, not just on the entries left. DUMP still packs nodes from the live
+entries.
+
 ## Concurrency model
 
 Each `RedisServerState` owns one [`SerialTurnQueue`](../src/core/turn-queue.ts#L12)

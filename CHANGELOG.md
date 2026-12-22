@@ -77,6 +77,16 @@ so the PR body is not a durable home for a breaking-change note.
   `SIGINT` or `SIGTERM`.
 - `close()` can be called again, and before `listen()`, on a standalone server
   as on a cluster ([#688]); it used to reject with `ERR_SERVER_NOT_RUNNING`.
+- XADD and XTRIM trim as real Redis does ([#700]). `=` is accepted after
+  `MAXLEN` and `MINID`; `~` removes whole stream nodes only (100 entries or
+  4096 bytes each), so a short stream keeps all its entries, and `LIMIT` caps
+  what it removes. XADD takes its options in any order, and `NOMKSTREAM` and
+  `LIMIT` may repeat. Invalid options answer Redis' own errors, before the key
+  is looked up.
+- An XADD that trims entries publishes `xtrim` after `xadd`, and trimming no
+  longer changes a stream's `max-deleted-entry-id` ([#700]). On a stream at the
+  last possible ID, XADD with an explicit ID answers `The stream has exhausted
+  the last possible ID` too.
 
 ### Added
 
@@ -2623,6 +2633,7 @@ requests they contain.
 [#686]: https://github.com/fatal10110/js-redis-server/issues/686
 [#688]: https://github.com/fatal10110/js-redis-server/issues/688
 [#689]: https://github.com/fatal10110/js-redis-server/issues/689
+[#700]: https://github.com/fatal10110/js-redis-server/issues/700
 [#704]: https://github.com/fatal10110/js-redis-server/issues/704
 [#685]: https://github.com/fatal10110/js-redis-server/issues/685
 [#657]: https://github.com/fatal10110/js-redis-server/issues/657

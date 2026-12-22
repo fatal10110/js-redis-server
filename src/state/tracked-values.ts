@@ -48,6 +48,7 @@ import {
   MIN_ID,
   streamIdKey,
 } from './stream-ids'
+import { appendToNodes, deleteFromNodes, streamNodes } from './stream-nodes'
 
 // Dirty tracking is operation-based, not a final-value diff. An effective
 // mutating helper marks the key dirty when the operation changes structure, and
@@ -536,7 +537,10 @@ export class TrackedStreamData {
   }
 
   appendEntry(id: StreamId, fields: Buffer[]): void {
-    this.stream.entries.push({ id, fields })
+    const nodes = streamNodes(this.stream)
+    const entry = { id, fields }
+    this.stream.entries.push(entry)
+    appendToNodes(nodes, entry)
     this.stream.lastId = id
     this.stream.entriesAdded += 1n
     this.tracker.markChanged()
@@ -548,6 +552,12 @@ export class TrackedStreamData {
       this.tracker.markChanged()
     }
     return removed
+  }
+
+  // The `xtrim` event of an XADD that trimmed: a second announcement for the
+  // write its `xadd` event already published, so markCommitted().
+  announceTrim(): void {
+    this.tracker.markCommitted()
   }
 
   deleteEntries(
@@ -562,6 +572,7 @@ export class TrackedStreamData {
       )
       if (idx !== -1) {
         onDelete(this.stream.entries[idx])
+        deleteFromNodes(streamNodes(this.stream), idx)
         this.stream.entries.splice(idx, 1)
         count++
       }

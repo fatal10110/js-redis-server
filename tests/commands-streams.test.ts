@@ -43,7 +43,7 @@ describe('stream commands (unit)', () => {
     )
   })
 
-  test('XTRIM MAXLEN ~ (approximate) leaves one extra entry when possible', async () => {
+  test('XTRIM MAXLEN ~ (approximate) keeps a node it cannot remove whole', async () => {
     const { session } = createSession()
     await session.execute('xadd', buf('s', '1-1', 'f', 'v'))
     await session.execute('xadd', buf('s', '2-1', 'f', 'v'))
@@ -52,11 +52,11 @@ describe('stream commands (unit)', () => {
 
     assert.deepStrictEqual(
       await session.execute('xtrim', buf('s', 'MAXLEN', '~', '2')),
-      intResult(1),
+      intResult(0),
     )
     assert.deepStrictEqual(
       await session.execute('xlen', buf('s')),
-      intResult(3),
+      intResult(4),
     )
   })
 
@@ -76,7 +76,7 @@ describe('stream commands (unit)', () => {
     )
   })
 
-  test('XTRIM MINID ~ (approximate) leaves one eligible entry when possible', async () => {
+  test('XTRIM MINID ~ (approximate) keeps a node it cannot remove whole', async () => {
     const { session } = createSession()
     await session.execute('xadd', buf('s', '1-0', 'f', 'v'))
     await session.execute('xadd', buf('s', '2-0', 'f', 'v'))
@@ -84,11 +84,11 @@ describe('stream commands (unit)', () => {
 
     assert.deepStrictEqual(
       await session.execute('xtrim', buf('s', 'MINID', '~', '3-0')),
-      intResult(1),
+      intResult(0),
     )
     assert.deepStrictEqual(
       await session.execute('xlen', buf('s')),
-      intResult(2),
+      intResult(3),
     )
   })
 
@@ -171,7 +171,7 @@ describe('stream commands (unit)', () => {
     assert.deepStrictEqual(ids, ['3-1', '4-1'])
   })
 
-  test('XADD MAXLEN ~ (approximate) leaves one extra entry when possible', async () => {
+  test('XADD MAXLEN ~ (approximate) keeps a node it cannot remove whole', async () => {
     const { session } = createSession()
     await session.execute('xadd', buf('s', '1-1', 'f', 'v'))
     await session.execute('xadd', buf('s', '2-1', 'f', 'v'))
@@ -180,7 +180,7 @@ describe('stream commands (unit)', () => {
 
     assert.deepStrictEqual(
       await session.execute('xlen', buf('s')),
-      intResult(3),
+      intResult(4),
     )
   })
 
