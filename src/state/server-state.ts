@@ -110,7 +110,8 @@ export class RedisServerState {
     this.functionRegistry =
       options?.functionRegistry ?? new RedisFunctionRegistry()
     this.monitorFeed = options?.monitorFeed ?? new RedisMonitorFeed()
-    this.pubsubBroker = options?.pubsubBroker ?? new RedisPubSubBroker()
+    this.pubsubBroker =
+      options?.pubsubBroker ?? new RedisPubSubBroker(this.profile)
     this.clusterTopology =
       options?.clusterTopology ?? new RedisClusterTopology()
 
