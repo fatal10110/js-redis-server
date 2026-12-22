@@ -1,4 +1,5 @@
 import { ClientSession } from '../../client-session'
+import { internalErrorReply } from '../../internal-error'
 import { RedisCommandError } from '../../redis-error'
 import { RedisResult } from '../../redis-result'
 import { RedisValue } from '../../redis-value'
@@ -21,6 +22,7 @@ const MAX_BUFFERED_OUTPUT = 64 * 1024
 export type Resp2SessionAdapterOptions = {
   transport: ConnectionTransport
   session: ClientSession
+  /** Receives the adapter's own errors; the session's logger without one. */
   logger?: Pick<Logger, 'error'>
 }
 
@@ -282,9 +284,17 @@ export class Resp2SessionAdapter {
     return Promise.resolve(this.transport.write(chunk))
   }
 
+  private logError(err: unknown): void {
+    if (this.logger) {
+      this.logger.error(err)
+      return
+    }
+    this.session.logInternalError(err)
+  }
+
   private failWrite(err: unknown): void {
     if (!this.transport.signal.aborted) {
-      this.logger?.error(err)
+      this.logError(err)
       this.transport.close('resp2 write error')
     }
   }
@@ -335,9 +345,7 @@ export class Resp2SessionAdapter {
       return
     }
 
-    this.logger?.error(err)
-    await this.writeRedisResult(
-      RedisResult.error('internal server error', 'ERR'),
-    )
+    this.logError(err)
+    await this.writeRedisResult(internalErrorReply(err))
   }
 }

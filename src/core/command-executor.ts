@@ -12,6 +12,7 @@ import {
   UnknownRedisCommandError,
   WrongNumberOfArgumentsError,
 } from './redis-error'
+import { handleInternalError } from './internal-error'
 import type { RedisExecutionContext } from './redis-context'
 import { RedisResult } from './redis-result'
 import type { RedisDatabase } from '../state/database'
@@ -239,7 +240,9 @@ export class CommandExecutor {
         return this.rawCommandErrorResult(err, rawCommand, ctx)
       }
 
-      throw err
+      const reply = handleInternalError(err, ctx)
+      ctx.session.markTransactionDirty()
+      return reply
     }
   }
 
@@ -325,7 +328,8 @@ export class CommandExecutor {
    *  2. The command's own `execute`, awaited.
    *
    * Execution-time {@link RedisCommandError}s become RESP error replies (and
-   * dirty an open transaction when appropriate). Non-Redis errors propagate.
+   * dirty an open transaction when appropriate), as do unexpected exceptions,
+   * which are logged too (see {@link handleInternalError}).
    */
   async executePlan(
     plan: CommandPlan,
@@ -775,24 +779,25 @@ function withMutationOrigin(
 }
 
 /**
- * Map an execution-time {@link RedisCommandError} to a RESP error reply,
- * dirtying an open transaction when appropriate. Anything else is a real bug
- * and propagates.
+ * Map an execution-time error to a RESP error reply, dirtying an open
+ * transaction when appropriate. Anything but a {@link RedisCommandError} is a
+ * real bug: it is logged and answered as an internal error.
  */
 function executionErrorResult(
   plan: CommandPlan,
   ctx: RedisExecutionContext,
   err: unknown,
 ): RedisResult {
-  if (!(err instanceof RedisCommandError)) {
-    throw err
-  }
+  const reply =
+    err instanceof RedisCommandError
+      ? RedisResult.fromError(err)
+      : handleInternalError(err, ctx)
 
   if (shouldDirtyTransaction(plan, ctx)) {
     ctx.session.markTransactionDirty()
   }
 
-  return RedisResult.fromError(err)
+  return reply
 }
 
 /**

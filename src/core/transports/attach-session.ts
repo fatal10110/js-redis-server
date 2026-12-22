@@ -48,16 +48,13 @@ export function attachSession(
     clientAddress: opts.clientAddress,
     localAddress: opts.localAddress,
     fd: opts.fd,
+    logger: opts.logger,
     closeConnection: reason => adapter.close(reason ?? 'client disconnected'),
   })
 
-  const adapter = new Resp2SessionAdapter({
-    transport,
-    session,
-    logger: opts.logger,
-  })
+  const adapter = new Resp2SessionAdapter({ transport, session })
 
-  const done = adapter.run().catch(err => opts.logger?.error(err))
+  const done = adapter.run().catch(err => session.logInternalError(err))
 
   return {
     session,

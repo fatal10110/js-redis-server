@@ -1,4 +1,4 @@
-import { describe, test } from 'node:test'
+import { afterEach, beforeEach, describe, mock, test } from 'node:test'
 import assert from 'node:assert'
 import { WasmFault } from 'lua-redis-wasm'
 import {
@@ -30,6 +30,10 @@ function errorMessage(result: unknown): string {
 }
 
 describe('Lua runtime fault recovery (#539)', () => {
+  // A fault is an internal error, which the server logs (#717).
+  beforeEach(() => mock.method(console, 'error', () => {}))
+  afterEach(() => mock.restoreAll())
+
   test('a WasmFault from evalWithArgs is an ERR reply, and the next EVAL gets a fresh runtime', async () => {
     const { session, server } = createSession()
     const sha = server.scriptCache.load(Buffer.from('return 7'))
@@ -40,7 +44,7 @@ describe('Lua runtime fault recovery (#539)', () => {
 
     assert.strictEqual(
       errorMessage(await session.execute('eval', evalArgs('return 1'))),
-      'injected fault',
+      'internal server error: injected fault',
     )
     assert.strictEqual(faulty.usable, false)
 
@@ -76,7 +80,7 @@ describe('Lua runtime fault recovery (#539)', () => {
 
     assert.strictEqual(
       errorMessage(await session.execute('eval', evalArgs('return 1'))),
-      'unreachable',
+      'internal server error: unreachable',
     )
     assert.strictEqual(faulty.usable, false)
     // The engine itself now refuses every call.
@@ -113,7 +117,7 @@ describe('Lua runtime fault recovery (#539)', () => {
           Buffer.from('return 1'),
         ]),
       ),
-      'compile fault',
+      'internal server error: compile fault',
     )
 
     // A fresh runtime compiles it, and the loaded library still runs.
@@ -145,7 +149,7 @@ describe('Lua runtime fault recovery (#539)', () => {
           library,
         ]),
       ),
-      'compile fault',
+      'internal server error: compile fault',
     )
     assert.notStrictEqual(await server.getLuaRuntime(), second)
   })
@@ -161,7 +165,7 @@ describe('Lua runtime fault recovery (#539)', () => {
 
     assert.strictEqual(
       errorMessage(await session.execute('eval', evalArgs('return 1'))),
-      'script too large for the WASM heap',
+      'internal server error: script too large for the WASM heap',
     )
     assert.strictEqual(runtime.usable, true)
     engineOf(runtime).evalWithArgs = original

@@ -48,9 +48,9 @@ import { commandDocs, commandKeyArgument } from './introspection'
  * serve — `Buffer.alloc` throws `RangeError: Array buffer allocation failed`
  * at that value and across a wide band below it, and worse, a length like 1e12
  * is mapped lazily and only kills the process during zero-fill. Either way the
- * failure escapes the command-error path: a RangeError is not a
- * `RedisCommandError`, so the adapter answers `-ERR internal server error` and
- * drops the connection, and the lazy case takes the whole test process with it.
+ * failure is not a Redis error reply: a RangeError is not a `RedisCommandError`,
+ * so it is answered as `-ERR internal server error: ...`, and the lazy case
+ * takes the whole test process with it.
  *
  * The ceiling therefore has to be a size the process can genuinely produce, and
  * a fixed one, so behaviour does not vary with the host's free memory. 512MB is

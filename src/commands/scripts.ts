@@ -303,14 +303,7 @@ async function scriptLoad(
   const script = args.rest[0]
   const parsed = parseScriptShebang(script, ctx.server.profile)
   const runtime = await ctx.server.getLuaRuntime()
-  let compileError: ReturnType<typeof runtime.compile>
-  try {
-    compileError = runtime.compile(parsed.body)
-  } catch (err) {
-    // As for EVAL: the engine throws only for a script its heap cannot hold,
-    // or when it has faulted (the server then replaces it, #539).
-    return RedisResult.error(errorMessage(err), 'ERR')
-  }
+  const compileError = runtime.compile(parsed.body)
   if (compileError) {
     return RedisResult.create(
       luaReplyToRedisValue(
@@ -483,45 +476,38 @@ async function runLuaScript(
     )
   const runtime = await ctx.server.getLuaRuntime()
 
-  try {
-    // Redis caches a script once it compiles, before it checks the
-    // shebang's flags against the call, so a refused script is cached.
-    const refusal = scriptRunRefusal(parsed.flags, options.readOnly, ctx)
-    if (refusal) {
-      const compileError = runtime.compile(parsed.body)
-      if (compileError) {
-        return render(compileError)
-      }
-      if (options.cache) {
-        ctx.server.scriptCache.load(script)
-      }
-      return RedisResult.fromError(refusal)
+  // Redis caches a script once it compiles, before it checks the
+  // shebang's flags against the call, so a refused script is cached.
+  const refusal = scriptRunRefusal(parsed.flags, options.readOnly, ctx)
+  if (refusal) {
+    const compileError = runtime.compile(parsed.body)
+    if (compileError) {
+      return render(compileError)
     }
-
-    const singleSlot =
-      options.singleSlot ??
-      (parsed.flags !== null && !parsed.flags.includes('allow-cross-slot-keys'))
-    const result = runtime.eval(parsed.body, keys, argv, ctx, {
-      readOnly:
-        options.readOnly === true || parsed.flags?.includes('no-writes'),
-      ...(singleSlot && ctx.server.clusterEnabled
-        ? { scriptSlot: { slot: declaredSlot(keys, ctx) } }
-        : {}),
-    })
-    // Real Redis caches a script when it compiles, before it runs, so one
-    // that fails at run time is cached and one that does not compile is not.
-    if (options.cache && !isCompileError(result)) {
+    if (options.cache) {
       ctx.server.scriptCache.load(script)
     }
-    return render(result)
-  } catch (err) {
-    if (err instanceof RedisCommandError) {
-      return RedisResult.fromError(err)
-    }
-
-    const message = err instanceof Error ? err.message : String(err)
-    return RedisResult.error(message, 'ERR')
+    return RedisResult.fromError(refusal)
   }
+
+  const singleSlot =
+    options.singleSlot ??
+    (parsed.flags !== null && !parsed.flags.includes('allow-cross-slot-keys'))
+  // What the engine throws (a fault, a script its heap cannot hold) is this
+  // server's own failure: the executor answers it as an internal error, and
+  // the next call gets a fresh runtime after a fault (#539).
+  const result = runtime.eval(parsed.body, keys, argv, ctx, {
+    readOnly: options.readOnly === true || parsed.flags?.includes('no-writes'),
+    ...(singleSlot && ctx.server.clusterEnabled
+      ? { scriptSlot: { slot: declaredSlot(keys, ctx) } }
+      : {}),
+  })
+  // Real Redis caches a script when it compiles, before it runs, so one
+  // that fails at run time is cached and one that does not compile is not.
+  if (options.cache && !isCompileError(result)) {
+    ctx.server.scriptCache.load(script)
+  }
+  return render(result)
 }
 
 /**
@@ -594,22 +580,22 @@ async function functionLoad(
     throw subcommandArityError('FUNCTION', args.subcommand, ctx.server.profile)
   }
 
-  let library: RedisFunctionLibrary
-  try {
-    const { name, body } = parseFunctionLibraryMetadata(code)
-    if (!replace && ctx.server.functionRegistry.has(name)) {
-      throw new Error(`Library '${name}' already exists`)
-    }
-    const runtime = await ctx.server.getLuaRuntime()
-    const compileError = runtime.compile(body)
-    if (compileError) {
-      throw new Error(functionCompileError(compileError.err))
-    }
-    library = parseFunctionLibrary(code)
-    ctx.server.functionRegistry.load(library, replace)
-  } catch (err) {
-    throw new RedisCommandError(errorMessage(err))
+  const { name, body } = functionLibraryCall(() =>
+    parseFunctionLibraryMetadata(code),
+  )
+  if (!replace && ctx.server.functionRegistry.has(name)) {
+    throw new RedisCommandError(`Library '${name}' already exists`)
   }
+  const runtime = await ctx.server.getLuaRuntime()
+  const compileError = runtime.compile(body)
+  if (compileError) {
+    throw new RedisCommandError(functionCompileError(compileError.err))
+  }
+  const library = functionLibraryCall(() => {
+    const parsed = parseFunctionLibrary(code)
+    ctx.server.functionRegistry.load(parsed, replace)
+    return parsed
+  })
   return bulk(Buffer.from(library.name))
 }
 
@@ -713,11 +699,20 @@ function functionRestore(
     )
   }
 
+  functionLibraryCall(() =>
+    ctx.server.functionRegistry.restore(args.rest[0], mode),
+  )
+  return ok()
+}
+
+/** The function library code words Redis's errors as plain `Error`s. */
+function functionLibraryCall<T>(call: () => T): T {
   try {
-    ctx.server.functionRegistry.restore(args.rest[0], mode)
-    return ok()
+    return call()
   } catch (err) {
-    throw new RedisCommandError(errorMessage(err))
+    throw new RedisCommandError(
+      err instanceof Error ? err.message : String(err),
+    )
   }
 }
 
@@ -882,8 +877,4 @@ function functionReply(fn: RedisFunctionDefinition): RedisValue {
 
 function field(name: string): RedisValue {
   return RedisValue.bulkString(Buffer.from(name))
-}
-
-function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
 }

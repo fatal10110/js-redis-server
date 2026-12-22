@@ -193,6 +193,22 @@ so the PR body is not a durable home for a breaking-change note.
 - A single-key PFCOUNT that computes the cardinality anew stores it, so it dirties
   a WATCH and invalidates tracking clients; the next PFCOUNT reads the stored
   count and does neither ([#699]).
+- An unexpected exception inside the mock (a bug, not a Redis error) has one
+  reply everywhere, `-ERR internal server error: <message>`, and is always
+  reported: to the `logger` option, or to `console.error` without one ([#717]).
+  Standalone, it used to close the connection and lose the rest of the pipeline;
+  in EXEC and in a script the bare message looked like a Redis error; and none
+  of them logged it by default. A Lua engine failure, such as a script too large
+  for its heap, is reported the same way.
+- A script's `{ok=...}` / `redis.status_reply()`, `{big_number=...}` and
+  `{verbatim_string=...}` replies keep the script's bytes ([#717]). Bytes that
+  are not UTF-8 became U+FFFD, or closed a RESP3 connection when they were in a
+  verbatim format; a `big_number` that is not a number was an error, and `''` and
+  `'007'` were rewritten to `0` and `7`.
+- `NOGROUP` errors name the key and the group with the bytes the client sent, up
+  to the first NUL ([#717]).
+- A failed `listen()` only rejects; the `logger` no longer gets the same error as
+  well ([#717]).
 
 ### Added
 
@@ -217,6 +233,11 @@ so the PR body is not a durable home for a breaking-change note.
 - `createRedisCluster`'s `host` is now also the address the nodes bind, as
   documented ([#689]). It used to change only the announced address, so a host
   that is not local to the machine now fails in `listen()`.
+- **BREAKING (`/core`)** A custom `RedisClientSession` needs a
+  `logInternalError(err)` method, and `CommandExecutor` answers an unexpected
+  exception instead of rethrowing it ([#717]). `ClientSession` takes a `logger`.
+  A `RedisValue` status, big number or verbatim format may carry its raw bytes
+  in `valueBytes` / `formatBytes`.
 
 ## [0.5.0] - 2026-11-01
 
@@ -2753,6 +2774,7 @@ requests they contain.
 [#687]: https://github.com/fatal10110/js-redis-server/issues/687
 [#707]: https://github.com/fatal10110/js-redis-server/issues/707
 [#699]: https://github.com/fatal10110/js-redis-server/issues/699
+[#717]: https://github.com/fatal10110/js-redis-server/issues/717
 [unreleased]: https://github.com/fatal10110/js-redis-server/compare/v0.5.0...HEAD
 [0.5.0]: https://github.com/fatal10110/js-redis-server/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/fatal10110/js-redis-server/compare/v0.3.0...v0.4.0
