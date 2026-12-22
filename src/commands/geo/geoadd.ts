@@ -72,6 +72,8 @@ function createGeoAddSchema() {
 
 export const geoaddCommand = defineCommand({
   name: 'geoadd',
+  // GEOADD rewrites itself into ZADD (geo.c), which publishes the event.
+  notifyEvent: 'zadd',
   schema: createGeoAddSchema(),
   flags: ['write', 'denyoom'],
   keys: args => [args.key],

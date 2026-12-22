@@ -947,6 +947,7 @@ export const hsetCommand = defineCommand({
 
 export const hsetnxCommand = defineCommand({
   name: 'hsetnx',
+  notifyEvent: 'hset',
   schema: t.object({ key: t.key(), field: t.bulk(), value: t.bulk() }),
   flags: ['write', 'denyoom', 'fast'],
   keys: args => [args.key],
@@ -1127,6 +1128,7 @@ export const hpexpiretimeCommand = defineCommand({
 
 export const hmsetCommand = defineCommand({
   name: 'hmset',
+  notifyEvent: 'hset',
   schema: t.object({ key: t.key(), pairs: createFieldValuePairsSchema() }),
   flags: ['write', 'denyoom', 'fast'],
   keys: args => [args.key],

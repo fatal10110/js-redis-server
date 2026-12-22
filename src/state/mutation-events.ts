@@ -1,3 +1,4 @@
+import type { CommandNotification } from '../core/command-definition'
 import type { Int64 } from '../core/int64'
 import { cloneRedisDataValue, type RedisDataValue } from './data-types'
 
@@ -12,7 +13,8 @@ import { cloneRedisDataValue, type RedisDataValue } from './data-types'
  *
  * `command` is the name of the command the event was emitted on behalf of
  * (see `RedisDatabase.withOrigin`); keyspace notifications name write events
- * after it. Absent for a mutation made through the database itself rather
+ * after it, unless `notification` (the command's definition) says otherwise.
+ * Absent for a mutation made through the database itself rather
  * than a command's handle — active expiry and replication. A command that
  * writes into a database other than its own (MOVE, COPY ... DB) tags that one
  * itself with `withOrigin`.
@@ -107,7 +109,12 @@ export type RedisMutationEvent = (
       database: number
       key: Buffer
     }
-) & { command?: string; client?: object; viaScript?: boolean }
+) & {
+  command?: string
+  notification?: CommandNotification
+  client?: object
+  viaScript?: boolean
+}
 
 export type RedisMutationListener = (event: RedisMutationEvent) => void
 

@@ -146,6 +146,7 @@ const restoreSpec = {
 export const restoreCommand = defineCommand({
   ...restoreSpec,
   name: 'restore',
+  notifyGeneric: true,
   flags: ['write', 'denyoom'],
 })
 

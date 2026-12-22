@@ -215,6 +215,7 @@ export const strlenCommand = defineCommand({
 
 export const incrCommand = defineCommand({
   name: 'incr',
+  notifyEvent: 'incrby',
   schema: t.object({ key: t.key() }),
   flags: ['write', 'fast'],
   keys: args => [args.key],
@@ -223,6 +224,7 @@ export const incrCommand = defineCommand({
 
 export const decrCommand = defineCommand({
   name: 'decr',
+  notifyEvent: 'incrby',
   schema: t.object({ key: t.key() }),
   flags: ['write', 'fast'],
   keys: args => [args.key],
@@ -242,6 +244,7 @@ export const incrbyCommand = defineCommand({
 
 export const decrbyCommand = defineCommand({
   name: 'decrby',
+  notifyEvent: 'incrby',
   schema: t.object({
     key: t.key(),
     amount: t.bigInteger({ min: INT64_MIN, max: INT64_MAX }),
@@ -303,6 +306,7 @@ function parseIncrByFloatValue(raw: Buffer): LongDouble {
 
 export const getsetCommand = defineCommand({
   name: 'getset',
+  notifyEvent: 'set',
   schema: t.object({ key: t.key(), value: t.bulk() }),
   flags: ['write', 'denyoom', 'fast'],
   keys: args => [args.key],
@@ -360,6 +364,7 @@ export const delifeqCommand = defineCommand({
 
 export const setnxCommand = defineCommand({
   name: 'setnx',
+  notifyEvent: 'set',
   schema: t.object({ key: t.key(), value: t.bulk() }),
   flags: ['write', 'denyoom', 'fast'],
   keys: args => [args.key],
@@ -374,6 +379,7 @@ export const setnxCommand = defineCommand({
 
 export const setexCommand = defineCommand({
   name: 'setex',
+  notifyEvent: 'set',
   schema: t.object({
     key: t.key(),
     seconds: t.bulk(),
@@ -397,6 +403,7 @@ export const setexCommand = defineCommand({
 
 export const psetexCommand = defineCommand({
   name: 'psetex',
+  notifyEvent: 'set',
   schema: t.object({
     key: t.key(),
     milliseconds: t.bulk(),
@@ -420,6 +427,7 @@ export const psetexCommand = defineCommand({
 
 export const msetCommand = defineCommand({
   name: 'mset',
+  notifyEvent: 'set',
   schema: createKeyValuePairsSchema(),
   flags: ['write', 'denyoom'],
   keys: args => args.map(pair => pair.key),
@@ -433,6 +441,7 @@ export const msetCommand = defineCommand({
 
 export const msetnxCommand = defineCommand({
   name: 'msetnx',
+  notifyEvent: 'set',
   schema: createKeyValuePairsSchema(),
   flags: ['write', 'denyoom'],
   keys: args => args.map(pair => pair.key),

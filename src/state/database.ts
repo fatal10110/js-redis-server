@@ -1,3 +1,4 @@
+import type { CommandNotification } from '../core/command-definition'
 import {
   cloneRedisDataValue,
   createHashData,
@@ -47,6 +48,12 @@ export class RedisDatabase {
    */
   readonly origin: string | undefined = undefined
   /**
+   * How the origin command's keyspace notifications differ from the default,
+   * stamped on every event as {@link RedisMutationEvent.notification}; set
+   * only on a {@link withOrigin} view of a command definition.
+   */
+  readonly originNotification: CommandNotification | undefined = undefined
+  /**
    * The connection this handle mutates for, stamped on every event as
    * {@link RedisMutationEvent.client}; set only on a {@link withOrigin} view.
    */
@@ -83,7 +90,8 @@ export class RedisDatabase {
   /**
    * A handle onto this same database whose mutation events carry `command`
    * as their origin, so keyspace notifications can name them after it. The
-   * executor hands every command such a view as `ctx.db`.
+   * executor hands every command such a view as `ctx.db`, passing its
+   * definition; a bare string is an event name no definition changes.
    *
    * The name travels with the handle, not with the database: a command that
    * parks (BLPOP) and resumes — in any order relative to others — still
@@ -96,12 +104,18 @@ export class RedisDatabase {
    * field on `this` — the write would land on the view.
    */
   withOrigin(
-    command: string,
+    command: string | (CommandNotification & { readonly name: string }),
     client?: object,
     viaScript?: boolean,
   ): RedisDatabase {
+    const byName = typeof command === 'string'
     return Object.create(this, {
-      origin: { value: command, enumerable: true },
+      origin: { value: byName ? command : command.name, enumerable: true },
+      // Always defined, so a nested view never inherits another command's.
+      originNotification: {
+        value: byName ? undefined : command,
+        enumerable: true,
+      },
       originClient: { value: client ?? this.originClient, enumerable: true },
       originViaScript: {
         value: viaScript ?? this.originViaScript,
@@ -861,6 +875,7 @@ export class RedisDatabase {
         : {
             ...event,
             command: this.origin,
+            notification: this.originNotification,
             client: this.originClient,
             ...(this.originViaScript ? { viaScript: true } : {}),
           },
