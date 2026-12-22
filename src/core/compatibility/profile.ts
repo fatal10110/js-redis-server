@@ -174,6 +174,9 @@ export type FeatureId =
   | 'migrate.connect-timeout-error'
   | 'lset.int-index'
   | 'lrem.count-range-check'
+  | 'blocking.reexecute-on-wake'
+  | 'xreadgroup.unblocked-error'
+  | 'xsetid.max-deleted-check'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

@@ -1,21 +1,16 @@
 import { asciiUpperToken } from '../../core/ascii-case'
 import { defineCommand } from '../../core/command-definition'
 import { t, type ParseContext } from '../../core/command-schema'
-import { WrongNumberOfArgumentsError } from '../../core/redis-error'
+import { errors, WrongNumberOfArgumentsError } from '../../core/redis-error'
 import { RedisValue } from '../../core/redis-value'
+import type { StreamId } from '../../state/data-types'
 import { array, parseClampedInt64Token } from '../helpers'
 import {
   consumerPendingCount,
   pendingEntriesSorted,
   requireStreamGroup,
 } from './groups'
-import {
-  bufferId,
-  compareStreamId,
-  exclusiveAware,
-  parseRangeId,
-  type RangeBound,
-} from './ids'
+import { bufferId, isIdInRange, parseRangeId } from './ids'
 import { bulkString, integerValue, nullBulk, streamIdValue } from './replies'
 
 type XpendingArgs =
@@ -25,12 +20,18 @@ type XpendingArgs =
       key: Buffer
       group: Buffer
       minIdleMs: number | null
-      start: RangeBound
-      end: RangeBound
+      start: StreamId
+      end: StreamId
       count: number
       consumer: Buffer | null
     }
 
+/**
+ * `key group [[IDLE min-idle] start end count [consumer]]`. Real Redis counts
+ * the arguments first (3 or 6 to 9 with the command name), then reads IDLE,
+ * the count, the start and the end, all before it looks the key up. It takes
+ * the token after the count as the consumer and ignores any after that.
+ */
 function createXpendingSchema() {
   return t.custom<XpendingArgs>(
     { min: 2, keys: [0] },
@@ -46,27 +47,21 @@ function createXpendingSchema() {
         }
       }
 
+      const argc = input.length - index
+      if (argc < 5 || argc > 8) throw errors.syntax()
+
       let cursor = index + 2
       let minIdleMs: number | null = null
       if (asciiUpperToken(input[cursor]) === 'IDLE') {
-        const raw = input[cursor + 1]
-        if (!raw) throw new WrongNumberOfArgumentsError(ctx.commandName)
-        minIdleMs = parseClampedInt64Token(raw)
+        minIdleMs = parseClampedInt64Token(input[cursor + 1])
+        if (argc < 7) throw errors.syntax()
         cursor += 2
       }
 
-      const startToken = input[cursor]?.toString()
-      const endToken = input[cursor + 1]?.toString()
-      const rawCount = input[cursor + 2]
-      if (startToken === undefined || endToken === undefined || !rawCount) {
-        throw new WrongNumberOfArgumentsError(ctx.commandName)
-      }
-      cursor += 3
-
-      const consumer = input[cursor] ?? null
-      if (cursor + (consumer ? 1 : 0) !== input.length) {
-        throw new WrongNumberOfArgumentsError(ctx.commandName)
-      }
+      const count = parseClampedInt64Token(input[cursor + 2])
+      const start = parseRangeId(input[cursor].toString(), true)
+      const end = parseRangeId(input[cursor + 1].toString(), false)
+      const consumer = input[cursor + 3] ?? null
 
       return {
         value: {
@@ -74,9 +69,9 @@ function createXpendingSchema() {
           key,
           group,
           minIdleMs,
-          start: parseRangeId(startToken, true),
-          end: parseRangeId(endToken, false),
-          count: parseClampedInt64Token(rawCount),
+          start,
+          end,
+          count,
           consumer,
         },
         nextIndex: input.length,
@@ -136,24 +131,7 @@ export const xpendingCommand = defineCommand({
     const consumerId = command.consumer ? bufferId(command.consumer) : null
     const replies: RedisValue[] = []
     for (const pending of pendingEntriesSorted(group)) {
-      if (
-        !exclusiveAware(
-          compareStreamId(pending.id, command.start.id),
-          command.start.exclusive,
-          true,
-        )
-      ) {
-        continue
-      }
-      if (
-        !exclusiveAware(
-          compareStreamId(pending.id, command.end.id),
-          command.end.exclusive,
-          false,
-        )
-      ) {
-        continue
-      }
+      if (!isIdInRange(pending.id, command.start, command.end)) continue
       if (consumerId !== null && pending.consumerId !== consumerId) continue
 
       const idleMs = Math.max(0, now - pending.deliveredAt)

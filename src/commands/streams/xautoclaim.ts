@@ -12,7 +12,7 @@ import type { CompatibilityProfile } from '../../core/compatibility'
 import type { StreamId } from '../../state/data-types'
 import { array, parseInt64InRange } from '../helpers'
 import { createConsumerIfMissing, requireStreamGroup } from './groups'
-import { incrementStreamId, parseLongLong, parseRangeId } from './ids'
+import { parseLongLong, parseRangeId } from './ids'
 import { entryToReply, streamIdValue } from './replies'
 
 type XautoclaimArgs = {
@@ -45,11 +45,7 @@ function createXautoclaimSchema() {
         rawMinIdle,
         'Invalid min-idle-time argument for XAUTOCLAIM',
       )
-      const bound = parseRangeId(rawStart.toString(), true)
-      let start: StreamId | null = bound.id
-      if (bound.exclusive) start = incrementStreamId(start)
-      if (!start)
-        throw new RedisCommandError('invalid start ID for the interval')
+      const start = parseRangeId(rawStart.toString(), true)
 
       let cursor = index + 5
       let count = 100n

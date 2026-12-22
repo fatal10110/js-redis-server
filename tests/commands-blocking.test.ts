@@ -301,6 +301,39 @@ describe('XREADGROUP BLOCK unblocking (unit)', () => {
     assert.deepStrictEqual(await reply, nogroup('s'))
   })
 
+  test('FLUSHDB before 7.2: UNBLOCKED on 7.0, still blocked on 6.2', async () => {
+    const blockedRead = async (compatibility: 'redis-6.2' | 'redis-7.0') => {
+      const { server, executor, session } = createHarness({ compatibility })
+      const reader = new ClientSession({ server, executor })
+      await session.execute('xgroup', buf('CREATE', 's', 'g', '$', 'MKSTREAM'))
+      const reply = reader.execute(
+        'xreadgroup',
+        buf('GROUP', 'g', 'c', 'BLOCK', '0', 'STREAMS', 's', '>'),
+      )
+      await yieldToEventLoop()
+      await session.execute('flushdb', [])
+      return { session, reply }
+    }
+
+    const { reply: unblocked } = await blockedRead('redis-7.0')
+    assert.deepStrictEqual(
+      await unblocked,
+      RedisResult.error('the stream key no longer exists', 'UNBLOCKED'),
+    )
+
+    // Still blocked on 6.2: the next stream there, without the group, is what
+    // unblocks it.
+    const { session, reply } = await blockedRead('redis-6.2')
+    await session.execute('xadd', buf('s', '1-1', 'a', '1'))
+    assert.deepStrictEqual(
+      await reply,
+      RedisResult.error(
+        'the consumer group this client was blocked on no longer exists',
+        'NOGROUP',
+      ),
+    )
+  })
+
   test('XGROUP DESTROY wakes it with NOGROUP and leaves a WATCH clean', async () => {
     const { server, executor, session } = createHarness()
     const reader = new ClientSession({ server, executor })

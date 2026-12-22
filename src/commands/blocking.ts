@@ -11,6 +11,7 @@ import {
 } from '../core/long-double-token'
 import { errors } from '../core/redis-error'
 import type { RedisDataValue } from '../state/data-types'
+import type { RedisMutationEvent } from '../state/mutation-events'
 
 /** `setTimeout` takes at most a signed 32-bit delay. */
 const MAX_TIMER_DELAY_MS = 2 ** 31 - 1
@@ -57,14 +58,23 @@ export type BlockOnKeysOptions<TResult> = {
    * relevant just re-parks.
    */
   type?: RedisDataValue['type']
+  /**
+   * Without `type`: which modified-key events count, for a command whose real
+   * counterpart is woken by some of them only. `signalKeyReady` always does.
+   */
+  wakesOn?: (event: RedisMutationEvent) => boolean
   /** `undefined` blocks forever. */
   timeoutMs: number | undefined
   /**
    * Re-run the command's non-blocking attempt; `null` means nothing is ready
    * yet and the command keeps waiting. Errors (e.g. WRONGTYPE from another of
    * the keys) propagate, the same as real Redis re-executing the command.
+   *
+   * `readyKeys` are the keys signalled since the last attempt, in the order
+   * they first were: before 7.2 real Redis serves a blocked client from
+   * those, one key at a time, instead of re-executing its command.
    */
-  attempt: () => TResult | null
+  attempt: (readyKeys: readonly Buffer[]) => TResult | null
 }
 
 /**
@@ -85,22 +95,30 @@ export async function blockOnKeys<TResult>(
   ctx: RedisExecutionContext,
   options: BlockOnKeysOptions<TResult>,
 ): Promise<TResult | null> {
-  const { keys, type, timeoutMs, attempt } = options
+  const { keys, type, wakesOn, timeoutMs, attempt } = options
   const deadline = timeoutMs === undefined ? undefined : Date.now() + timeoutMs
   // Armed only while parked: writes seen while the command is resuming or
   // re-checking are already reflected in what `attempt` observes.
   let wake: (() => void) | undefined
+  const readyKeys = new Map<string, Buffer>()
+  const signal = (key: Buffer) => {
+    const id = key.toString('hex')
+    if (!readyKeys.has(id)) readyKeys.set(id, key)
+    wake?.()
+  }
 
   const db = ctx.db
   const unsubs = keys.flatMap(key =>
     type === undefined
       ? [
-          db.subscribeKey(key, () => wake?.()),
-          db.subscribeKeyReady(key, () => wake?.()),
+          db.subscribeKey(key, event => {
+            if (!wakesOn || wakesOn(event)) signal(key)
+          }),
+          db.subscribeKeyReady(key, () => signal(key)),
         ]
       : [
           db.subscribeKey(key, event => {
-            if (event.type === 'write' && event.value.type === type) wake?.()
+            if (event.type === 'write' && event.value.type === type) signal(key)
           }),
         ],
   )
@@ -155,7 +173,9 @@ export async function blockOnKeys<TResult>(
         continue
       }
 
-      const result = attempt()
+      const ready = Array.from(readyKeys.values())
+      readyKeys.clear()
+      const result = attempt(ready)
       if (result !== null) return result
     }
   } finally {

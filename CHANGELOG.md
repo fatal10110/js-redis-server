@@ -105,6 +105,31 @@ so the PR body is not a durable home for a breaking-change note.
   `value is not an integer or out of range` for a bit that is not a number
   ([#703]). BITCOUNT and BITPOS scan by byte, so a 512 MB bitmap takes
   a few seconds rather than half a minute.
+- XRANGE, XREVRANGE, XPENDING and XAUTOCLAIM read their IDs as real Redis does
+  ([#701]). A bad ID or option is an error on a missing key and on a key of
+  another type too; `(-` and `(+` are invalid, and an exclusive bound with
+  nothing past it answers `invalid start ID for the interval` or `invalid end
+  ID for the interval`. XRANGE and XREVRANGE take a repeated `COUNT` (the last
+  one wins) and answer `syntax error` for a bad option. XPENDING reads its
+  count before the IDs and answers `syntax error` for a wrong number of
+  arguments. In every stream command an ID number may have a `+` sign or
+  leading blanks, as `strtoull` allows, and XDEL looks the key up before it
+  reads the IDs.
+- XSETID checks the stream as real Redis does ([#701]): the ID against the last
+  entry still there (not the last generated ID), `ENTRIESADDED` against the
+  length, `MAXDELETEDID` against the ID, and, from Redis 7.2 and on every
+  Valkey, the ID against the stream's max deleted ID. On 6.2 a missing key
+  beats a bad ID. New `FeatureId` member `xsetid.max-deleted-check`.
+- Blocked XREAD and XREADGROUP follow the version ([#701]). On 7.0 an
+  XREADGROUP whose key is deleted or overwritten answers `UNBLOCKED the stream
+  key no longer exists`, and on 6.2 it stays blocked; on both, a lost group
+  answers `NOGROUP the consumer group this client was blocked on no longer
+  exists`, and a client is served from the first ready key only, with an empty
+  array when the new entries are already gone. From 7.2 the command is
+  re-executed, as before. New `FeatureId` members `blocking.reexecute-on-wake`
+  and `xreadgroup.unblocked-error`.
+- XREADGROUP treats the ID `18446744073709551615-18446744073709551615` as `>`
+  ([#701]).
 - Repeated options answer as on real servers ([#702]). SET and GETEX accept an
   option given twice (`EX 10 EX 20`, `NX NX`, `PERSIST PERSIST`) and use, and
   validate, only the last value; SINTERCARD, ZINTERCARD, ZRANGEBYLEX and
@@ -2662,6 +2687,7 @@ requests they contain.
 [#688]: https://github.com/fatal10110/js-redis-server/issues/688
 [#689]: https://github.com/fatal10110/js-redis-server/issues/689
 [#700]: https://github.com/fatal10110/js-redis-server/issues/700
+[#701]: https://github.com/fatal10110/js-redis-server/issues/701
 [#704]: https://github.com/fatal10110/js-redis-server/issues/704
 [#685]: https://github.com/fatal10110/js-redis-server/issues/685
 [#657]: https://github.com/fatal10110/js-redis-server/issues/657

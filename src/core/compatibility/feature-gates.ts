@@ -847,4 +847,23 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // 6.2 signals every one, a FAILed overflow included (redis@6.2.14
   // bitops.c:556-562, 1115). Same servers (#703).
   'bitmap.noop-write-unsignalled': { redis: '7.0.0', valkey: '7.2.0' },
+  // Redis 7.2 / Valkey 7.2 re-execute a blocked command when one of its keys is
+  // ready (redis@7.2.0 blocked.c, `unblockClientOnKey`). Before, the client is
+  // served straight from the ready key (redis@7.0.15 blocked.c:402-511,
+  // redis@6.2.14 blocked.c:386-489), so XREAD / XREADGROUP answer from that one
+  // key, with an empty array when its new entries are already gone, and a lost
+  // group is `-NOGROUP the consumer group this client was blocked on no longer
+  // exists`. Probed on redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and
+  // valkey-server 8.0.0, 9.0.0 (#701).
+  'blocking.reexecute-on-wake': { redis: '7.2.0', valkey: '7.2.0' },
+  // Redis 7.0 unblocks XREADGROUP with `-UNBLOCKED the stream key no longer
+  // exists` once its key is deleted or overwritten (redis@7.0.0 blocked.c:591);
+  // 6.2 keeps it blocked. Read only without `blocking.reexecute-on-wake`: from
+  // 7.2 the re-executed command answers NOGROUP or WRONGTYPE. Same probes
+  // (#701).
+  'xreadgroup.unblocked-error': { redis: '7.0.0', valkey: '7.2.0' },
+  // From Redis 7.2 / Valkey 7.2 XSETID refuses an id below the stream's
+  // max-deleted-entry-id (redis@7.2.0 t_stream.c:2779; absent in 7.0.15). Same
+  // probes (#701).
+  'xsetid.max-deleted-check': { redis: '7.2.0', valkey: '7.2.0' },
 }
