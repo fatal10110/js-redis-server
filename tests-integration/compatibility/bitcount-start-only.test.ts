@@ -56,18 +56,23 @@ describe(`BITCOUNT start-only by profile (${profile}, ${testRunner.getBackendNam
       [[s, '100'], ':0\r\n'],
       [[s, '16'], ':0\r\n'],
       [[s, '24'], ':0\r\n'],
-      ...(lookupFirst
-        ? []
-        : ([
-            [[`bitcount:${randomKey()}:missing`, '0'], ':0\r\n'],
-            [[list, '0'], WRONGTYPE],
-          ] as [string[], string][])),
       [[s, 'a'], NOT_INTEGER],
       [[s, '9223372036854775808'], NOT_INTEGER],
     ]
     for (const [args, reply] of rows) {
       await expectReply(conn, ['BITCOUNT', ...args], startOnly ? reply : SYNTAX)
     }
+    const keyAnswers = startOnly || lookupFirst
+    await expectReply(
+      conn,
+      ['BITCOUNT', `bitcount:${randomKey()}:missing`, '0'],
+      keyAnswers ? ':0\r\n' : SYNTAX,
+    )
+    await expectReply(
+      conn,
+      ['BITCOUNT', list, '0'],
+      keyAnswers ? WRONGTYPE : SYNTAX,
+    )
   })
 
   test('inside MULTI and from a script', async () => {

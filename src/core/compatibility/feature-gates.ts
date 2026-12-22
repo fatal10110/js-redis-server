@@ -836,4 +836,15 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // t_hash.c:338, 451), where Redis 7.4+ keeps a `listpackex`. Probed on
   // redis-server 7.4.4, 8.0.0 and valkey-server 9.0.0 (#657).
   'hash.field-ttl-hashtable': { valkey: '9.0.0' },
+  // BITCOUNT / BITPOS read their range before they look the key up
+  // (redis@7.4.0 bitops.c:785-800, valkey@8.0.0 bitops.c:798-816, 903-921).
+  // Before, a missing or wrong-type key answers first, whatever the range
+  // (redis@7.2.4 bitops.c:805-817, 898-903). Checked against redis-server
+  // 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey-server 8.0.0, 9.0.0 (#658).
+  'bitmap.range-before-lookup': { redis: '7.4.0', valkey: '8.0.0' },
+  // A SETBIT or BITFIELD that changes nothing neither dirties a WATCH nor
+  // publishes `setbit` (redis@7.0.0; redis@7.0.15 bitops.c:564, 1177, 1209).
+  // 6.2 signals every one, a FAILed overflow included (redis@6.2.14
+  // bitops.c:556-562, 1115). Same servers (#703).
+  'bitmap.noop-write-unsignalled': { redis: '7.0.0', valkey: '7.2.0' },
 }
