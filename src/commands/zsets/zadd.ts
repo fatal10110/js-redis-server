@@ -10,6 +10,7 @@ import {
   parseFloatArg,
   zsetEncodingRules,
 } from './helpers'
+import { zincrbyCommand } from './zincrby'
 
 type ZaddPair = { score: number; member: Buffer }
 type ZaddCondition = 'NX' | 'XX'
@@ -106,7 +107,7 @@ export const zaddCommand = defineCommand({
     if (args.options.incr) {
       const [{ score, member }] = args.pairs
       // ZADD INCR is ZINCRBY's operation and publishes its event (t_zset.c).
-      const db = ctx.db.withOrigin('zincrby')
+      const db = ctx.db.withOrigin(zincrbyCommand)
       const newScore = db.updateSortedSet(args.key, zset => {
         zset.prepareForAdd([member], rules)
         const existing = zset.getMember(member)

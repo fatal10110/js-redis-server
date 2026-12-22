@@ -452,6 +452,9 @@ export const pexpireatCommand = defineCommand({
 
 export const renameCommand = defineCommand({
   name: 'rename',
+  notifyEvent: 'rename_to',
+  notifyDeleteEvent: 'rename_from',
+  notifyGeneric: true,
   schema: t.object({ key: t.key(), newKey: t.key() }),
   flags: ['write'],
   keys: args => [args.key, args.newKey],
@@ -481,6 +484,9 @@ export const renameCommand = defineCommand({
 
 export const renamenxCommand = defineCommand({
   name: 'renamenx',
+  notifyEvent: 'rename_to',
+  notifyDeleteEvent: 'rename_from',
+  notifyGeneric: true,
   schema: t.object({ key: t.key(), newKey: t.key() }),
   flags: ['write', 'fast'],
   keys: args => [args.key, args.newKey],
@@ -507,6 +513,9 @@ export const renamenxCommand = defineCommand({
 
 export const moveCommand = defineCommand({
   name: 'move',
+  notifyEvent: 'move_to',
+  notifyDeleteEvent: 'move_from',
+  notifyGeneric: true,
   schema: t.object({ key: t.key(), database: dbIndexSchema }),
   flags: ['write'],
   capabilities: { clusterMode: 'multiDbOnly' },
@@ -534,7 +543,7 @@ export const moveCommand = defineCommand({
 
     // `new` on the target, move_from on the source, then move_to on the
     // target (#445).
-    const target = targetDb.withOrigin('move', ctx.session)
+    const target = targetDb.withOrigin(moveCommand, ctx.session)
     target.announceNew(args.key)
     ctx.db.delete(args.key)
     target.set(args.key, value, { expiresAt, announceNew: false })
@@ -580,6 +589,8 @@ const copyOptionsSchema = t.custom<CopyOptions>((input, index) => {
 
 export const copyCommand = defineCommand({
   name: 'copy',
+  notifyEvent: 'copy_to',
+  notifyGeneric: true,
   since: { redis: '6.2.0', valkey: '7.2.0' },
   schema: t.object({
     source: t.key(),
@@ -596,11 +607,11 @@ export const copyCommand = defineCommand({
       if (options.db < 0 || options.db >= ctx.server.databases.length) {
         throw errors.dbIndexOutOfRange()
       }
-      // The executor tags only the selected database with the command's
-      // name; tag the target too so its write is published as copy_to (#445).
+      // The executor tags only the selected database with the command;
+      // tag the target too so its write is published as copy_to (#445).
       targetDb = ctx.server
         .getDatabase(options.db)
-        .withOrigin('copy', ctx.session)
+        .withOrigin(copyCommand, ctx.session)
     }
 
     if (targetDb.id === ctx.db.id && source.equals(destination)) {

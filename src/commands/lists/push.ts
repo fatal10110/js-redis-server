@@ -32,6 +32,7 @@ export const rpushCommand = defineCommand({
 
 export const lpushxCommand = defineCommand({
   name: 'lpushx',
+  notifyEvent: 'lpush',
   schema: t.object({
     key: t.key(),
     values: t.variadic(t.bulk(), { min: 1 }),
@@ -49,6 +50,7 @@ export const lpushxCommand = defineCommand({
 
 export const rpushxCommand = defineCommand({
   name: 'rpushx',
+  notifyEvent: 'rpush',
   schema: t.object({
     key: t.key(),
     values: t.variadic(t.bulk(), { min: 1 }),

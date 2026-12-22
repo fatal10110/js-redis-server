@@ -166,7 +166,23 @@ export type CommandExecutionResult = RedisResult | Promise<RedisResult>
  */
 export type KeyWithFlags = { key: Buffer; flags: readonly string[] }
 
-export interface CommandDefinition<TArgs = unknown> {
+/**
+ * Where a command's keyspace notifications differ from the default: its
+ * writes are published under its name in the class of the value's type, and
+ * the keys it deletes as `del`.
+ */
+export type CommandNotification = {
+  /** The event a write is published as. */
+  readonly notifyEvent?: string
+  /** The event a deletion is published as. */
+  readonly notifyDeleteEvent?: string
+  /** Writes are of the generic class (`g`), not the value type's. */
+  readonly notifyGeneric?: boolean
+}
+
+export interface CommandDefinition<
+  TArgs = unknown,
+> extends CommandNotification {
   readonly name: string
   readonly since?: VersionGate
   /**

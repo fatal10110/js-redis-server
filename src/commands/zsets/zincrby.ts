@@ -14,6 +14,7 @@ const ZADD_OPTIONS = new Set(['NX', 'XX', 'GT', 'LT', 'CH', 'INCR'])
 
 export const zincrbyCommand = defineCommand({
   name: 'zincrby',
+  notifyEvent: 'zincr',
   schema: t.object({ key: t.key(), increment: t.string(), member: t.bulk() }),
   flags: ['write', 'fast'],
   keys: args => [args.key],

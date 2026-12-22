@@ -809,9 +809,9 @@ function applyPolicyShortCircuit(
 
 /**
  * Derive the context a command executes with: `ctx.db` becomes a view of the
- * selected database whose mutations carry the command's name (see
+ * selected database whose mutations carry the command's definition (see
  * `RedisDatabase.withOrigin`), which keyspace notifications name write events
- * after. The name is bound to this command's handle, so it survives the
+ * from. It is bound to this command's handle, so it survives the
  * command parking and resuming in any order, and cannot leak onto another
  * command's writes (#444). A nested command (Lua `redis.call`, EXEC's queue)
  * derives its own view from this one, shadowing the name.
@@ -861,7 +861,7 @@ function withMutationOrigin(
   plan: CommandPlan,
   ctx: RedisExecutionContext,
 ): RedisExecutionContext {
-  const command = plan.definition.name
+  const { definition } = plan
   let base: RedisDatabase | undefined
   let view: RedisDatabase | undefined
   return Object.create(ctx, {
@@ -870,7 +870,7 @@ function withMutationOrigin(
         const db = ctx.db
         if (db !== base || !view) {
           base = db
-          view = db.withOrigin(command, ctx.session, ctx.inScript === true)
+          view = db.withOrigin(definition, ctx.session, ctx.inScript === true)
         }
         return view
       },

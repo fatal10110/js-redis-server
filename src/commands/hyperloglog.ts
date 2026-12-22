@@ -124,6 +124,7 @@ export const pfcountCommand = defineCommand({
 
 export const pfmergeCommand = defineCommand({
   name: 'pfmerge',
+  notifyEvent: 'pfadd',
   schema: t.object({
     destKey: t.key(),
     sourceKeys: t.variadic(t.key()),

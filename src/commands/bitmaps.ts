@@ -491,6 +491,7 @@ type BitOpArgs = { op: BitOp; destKey: Buffer; sourceKeys: Buffer[] }
 
 export const bitopCommand = defineCommand({
   name: 'bitop',
+  notifyEvent: 'set',
   schema: t.custom(
     { min: 3, keys: [1], keyRange: { start: 2, step: 1, last: -1 } },
     (input, index, ctx): { value: BitOpArgs; nextIndex: number } => {
@@ -869,6 +870,7 @@ function bitFieldSchema(readonly: boolean): CommandSchema<BitFieldArgs> {
 
 export const bitfieldCommand = defineCommand({
   name: 'bitfield',
+  notifyEvent: 'setbit',
   rawKeys: bitfieldGetKeys,
   schema: bitFieldSchema(false),
   flags: ['write', 'denyoom'],

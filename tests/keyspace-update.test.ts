@@ -374,6 +374,7 @@ describe('RedisDatabase.withOrigin — a prototype-linked view (#444)', () => {
 
     assert.deepStrictEqual(Object.getOwnPropertyNames(view), [
       'origin',
+      'originNotification',
       'originClient',
       'originViaScript',
     ])

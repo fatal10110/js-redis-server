@@ -108,52 +108,6 @@ type ResolvedNotification = {
   eventClass: NotifyClass | 'n' | 'm'
 }
 
-// Commands whose write event name differs from the command name (Redis names
-// notifications after a canonical operation, not the literal command).
-const WRITE_EVENT_OVERRIDES: Readonly<Record<string, string>> = {
-  setnx: 'set',
-  setex: 'set',
-  psetex: 'set',
-  getset: 'set',
-  mset: 'set',
-  msetnx: 'set',
-  incr: 'incrby',
-  incrby: 'incrby',
-  decr: 'incrby',
-  decrby: 'incrby',
-  lpushx: 'lpush',
-  rpushx: 'rpush',
-  hmset: 'hset',
-  hsetnx: 'hset',
-  zincrby: 'zincr',
-  // GEOADD rewrites itself into ZADD (geo.c), which publishes the event.
-  geoadd: 'zadd',
-  bitop: 'set',
-  bitfield: 'setbit',
-  pfmerge: 'pfadd',
-  rename: 'rename_to',
-  renamenx: 'rename_to',
-  copy: 'copy_to',
-  move: 'move_to',
-}
-
-// Commands that delete a key as part of a rename or a move emit a dedicated
-// event instead of the default `del`.
-const DELETE_EVENT_OVERRIDES: Readonly<Record<string, string>> = {
-  rename: 'rename_from',
-  renamenx: 'rename_from',
-  move: 'move_from',
-}
-
-// Write events whose class is generic (g) rather than the value's data type.
-const GENERIC_WRITE_COMMANDS = new Set([
-  'rename',
-  'renamenx',
-  'copy',
-  'move',
-  'restore',
-])
-
 // Commands whose write real Redis signals (`signalModifiedKey`) without
 // announcing it: a PFCOUNT storing the cardinality it computed.
 const UNANNOUNCED_WRITE_COMMANDS = new Set(['pfcount'])
@@ -175,9 +129,9 @@ const CLASS_FOR_TYPE: Readonly<Record<RedisDataValue['type'], NotifyClass>> = {
  * from the mutation type, so they are always correct. Write event names
  * (`set`, `lpush`, `hset`, ...) — for both `write` and notification-only
  * `notify` mutations — come from the originating command the mutation carries
- * (`event.command`). Commands that map one logical operation onto several
- * mutations with special names (RENAME → rename_from / rename_to, MOVE →
- * move_from / move_to) are handled via the override tables above.
+ * (`event.command`). A command whose events are named or classed otherwise
+ * (RENAME → rename_from / rename_to, generic) says so on its definition, which
+ * the mutation carries too (`event.notification`).
  */
 export class KeyspaceNotifier {
   constructor(private readonly broker: RedisPubSubBroker) {}
@@ -217,8 +171,8 @@ export class KeyspaceNotifier {
         if (!command || UNANNOUNCED_WRITE_COMMANDS.has(command)) {
           return null
         }
-        const name = WRITE_EVENT_OVERRIDES[command] ?? command
-        const eventClass = GENERIC_WRITE_COMMANDS.has(command)
+        const name = event.notification?.notifyEvent ?? command
+        const eventClass = event.notification?.notifyGeneric
           ? 'g'
           : CLASS_FOR_TYPE[event.valueType]
         return {
@@ -229,7 +183,7 @@ export class KeyspaceNotifier {
         }
       }
       case 'delete': {
-        const name = (command && DELETE_EVENT_OVERRIDES[command]) ?? 'del'
+        const name = event.notification?.notifyDeleteEvent ?? 'del'
         return {
           database: event.database,
           key: event.key,
