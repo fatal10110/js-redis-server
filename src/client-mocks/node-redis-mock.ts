@@ -4,7 +4,10 @@ import { createRedisCommandExecutor } from '../commands'
 import { buildClusterNodes, type ClusterNodePipeline } from '../cluster'
 import { ClientSession } from '../core/client-session'
 import type { CommandExecutor } from '../core/command-executor'
-import type { CompatibilityProfile } from '../core/compatibility'
+import type {
+  CompatibilityProfile,
+  CompatibilitySpec,
+} from '../core/compatibility'
 import {
   decodeRedisMapEntries,
   decodeRedisValue,
@@ -259,11 +262,20 @@ export type NodeRedisMockClientOptions = {
   RESP?: NodeRedisRespVersion
 }
 
-export type CreateNodeRedisMockOptions = NodeRedisMockClientOptions &
-  (
-    | { cluster?: undefined; databaseCount?: number }
-    | { cluster: NodeRedisMockClusterOptions }
-  )
+type NodeRedisMockServerOptions = NodeRedisMockClientOptions & {
+  /** Redis/Valkey version to emulate (defaults to `redis-8.0`). */
+  compatibility?: CompatibilitySpec
+}
+
+export type CreateNodeRedisMockStandaloneOptions =
+  NodeRedisMockServerOptions & { cluster?: undefined; databaseCount?: number }
+
+export type CreateNodeRedisMockClusterOptions = NodeRedisMockServerOptions & {
+  cluster: NodeRedisMockClusterOptions
+}
+
+export type CreateNodeRedisMockOptions =
+  CreateNodeRedisMockStandaloneOptions | CreateNodeRedisMockClusterOptions
 
 /** node-redis' `ZRANGE` options (its `ZRangeOptions`). */
 export type NodeRedisZRangeOptions = {
@@ -292,8 +304,20 @@ export type NodeRedisMockClusterNode = {
 /** One entry of node-redis' `cluster.slots`: the shard owning the slot. */
 export type NodeRedisMockClusterShard = { master: NodeRedisMockClusterNode }
 
-/** Listener invoked for each delivered pub/sub message: `(message, channel)`. */
-export type NodeRedisPubSubListener = (message: string, channel: string) => void
+/**
+ * Listener invoked for each delivered pub/sub message: `(message, channel)`, as
+ * `Buffer`s when it was registered with `bufferMode`.
+ */
+export type NodeRedisPubSubListener<BufferMode extends boolean = false> = (
+  message: BufferMode extends true ? Buffer : string,
+  channel: BufferMode extends true ? Buffer : string,
+) => void
+
+/** The listeners of one channel or pattern, as node-redis' `ChannelListeners`. */
+type PubSubListeners = {
+  strings: Set<NodeRedisPubSubListener>
+  buffers: Set<NodeRedisPubSubListener<true>>
+}
 
 /**
  * node-redis' variadic argument (`RedisVariadicArgument`): one value or an
@@ -375,20 +399,32 @@ export type NodeRedisZKeys =
  * Pass `{ cluster: { masters } }` for a {@link NodeRedisMockCluster}; otherwise
  * a {@link NodeRedisMockClient} backed by a single in-memory pipeline.
  */
+export function createNodeRedisMock(
+  options: CreateNodeRedisMockClusterOptions,
+): Promise<NodeRedisMockCluster>
+export function createNodeRedisMock(
+  options?: CreateNodeRedisMockStandaloneOptions,
+): Promise<NodeRedisMockClient>
+export function createNodeRedisMock(
+  options?: CreateNodeRedisMockOptions,
+): Promise<NodeRedisMockClient | NodeRedisMockCluster>
 export async function createNodeRedisMock(
   options: CreateNodeRedisMockOptions = {},
 ): Promise<NodeRedisMockClient | NodeRedisMockCluster> {
   // node-redis' error classes are resolved by each client's constructor (see
   // redisErrors()), so every construction path — this factory or a direct
   // `new`/`create()` — gets the real WatchError/ErrorReply/ClientClosedError.
-  if ('cluster' in options && options.cluster) {
-    return NodeRedisMockCluster.create(options.cluster, { RESP: options.RESP })
+  const { compatibility } = options
+  if (options.cluster) {
+    return NodeRedisMockCluster.create(
+      options.cluster,
+      { RESP: options.RESP },
+      compatibility,
+    )
   }
-  const databaseCount =
-    ('databaseCount' in options ? options.databaseCount : undefined) ??
-    DEFAULT_DATABASE_COUNT
-  const state = new RedisServerState({ databaseCount })
-  const executor = createRedisCommandExecutor()
+  const databaseCount = options.databaseCount ?? DEFAULT_DATABASE_COUNT
+  const state = new RedisServerState({ databaseCount, compatibility })
+  const executor = createRedisCommandExecutor({ compatibility })
   return new NodeRedisMockClient({
     state,
     executor,
@@ -853,14 +889,8 @@ export class NodeRedisMockClient extends CommandRunner {
    * they survive `quit()` / `destroy()` / `disconnect()`, and {@link connect}
    * re-subscribes them on the new connection before `'ready'` (#600).
    */
-  private readonly channelListeners = new Map<
-    string,
-    Set<NodeRedisPubSubListener>
-  >()
-  private readonly patternListeners = new Map<
-    string,
-    Set<NodeRedisPubSubListener>
-  >()
+  private readonly channelListeners = new Map<string, PubSubListeners>()
+  private readonly patternListeners = new Map<string, PubSubListeners>()
   /**
    * Set synchronously by `destroy()` (and so `disconnect()`), which — unlike
    * `quit()` — flush instead of draining. Every unit of work not yet answered,
@@ -927,6 +957,13 @@ export class NodeRedisMockClient extends CommandRunner {
    * Like node-redis' `RedisCommandsQueue.resubscribe()`, the channels and
    * patterns that still have listeners are subscribed again on the new
    * connection — one `SUBSCRIBE` and one `PSUBSCRIBE` — before `'ready'` (#600).
+   *
+   * When the server refuses the handshake, connect() rejects and the client is
+   * closed, as node-redis' with `reconnectStrategy: false` (by default the real
+   * client retries for ever). One difference: commands issued while that
+   * connect() runs all reject with its error here. The real client writes them
+   * in one batch with the handshake, so the server still answers those that do
+   * not block.
    */
   async connect(): Promise<this> {
     if (!this.closed) {
@@ -941,9 +978,16 @@ export class NodeRedisMockClient extends CommandRunner {
         // Closed again before the re-open got its turn.
         throw clientClosedError()
       }
-      await this.reopen()
+      try {
+        await this.reopen()
+      } catch (err) {
+        if (this.closeCount === closeCount) {
+          await this.failReopen(err as Error)
+          throw err
+        }
+      }
       if (this.closeCount !== closeCount) {
-        // Closed while the re-subscribe ran.
+        // Closed while the handshake ran.
         throw clientClosedError()
       }
       return this
@@ -959,18 +1003,41 @@ export class NodeRedisMockClient extends CommandRunner {
   }
 
   /**
-   * The connect-time handshake: a fresh session, `'connect'`, the re-subscribe
-   * of every channel and pattern that still has a listener, then `'ready'`.
+   * Close after a refused handshake; what was issued meanwhile rejects with it
+   * (for non-blocking commands a divergence, see {@link connect}).
+   */
+  private async failReopen(err: Error): Promise<void> {
+    this.closed = true
+    this.closeCount += 1
+    this.flushPendingWith = () => err
+    await this.teardown()
+    this.emit('error', err)
+  }
+
+  /**
+   * The connect-time handshake: a fresh session, `'connect'`, the SELECT of the
+   * remembered database (one a `multi().select()` left may be refused), the
+   * re-subscribe of every channel and pattern that still has a listener, then
+   * `'ready'`.
    */
   private async reopen(): Promise<void> {
     if (this.ownsState) {
       this.backend.state.reopen()
     }
-    this.session = this.openSession()
+    this.session = this.openSession(0)
     this.tornDown = false
     this.flushPendingWith = undefined
     this.socketEpoch += 1
     this.emit('connect')
+    if (this.selectedDatabase) {
+      this.decode(
+        await runOnSession(
+          this.session,
+          ['SELECT', String(this.selectedDatabase)],
+          this.closed,
+        ),
+      )
+    }
     await this.resubscribe()
     if (!this.closed) {
       this.emit('ready')
@@ -1017,11 +1084,11 @@ export class NodeRedisMockClient extends CommandRunner {
     }
   }
 
-  private openSession(): ClientSession {
+  private openSession(database = this.selectedDatabase): ClientSession {
     const session = new ClientSession({
       server: this.backend.state,
       executor: this.backend.executor,
-      database: this.selectedDatabase,
+      database,
     })
     // node-redis opens a RESP3 client with `HELLO 3` before anything else, and
     // a RESP2 one with no HELLO at all.
@@ -1070,11 +1137,12 @@ export class NodeRedisMockClient extends CommandRunner {
   /**
    * node-redis' `select(db)`, a client method rather than a `COMMANDS` entry:
    * it resolves `undefined` (not `'OK'`) and remembers the database, so a
-   * re-opened connection selects it again (`client/index.js` `SELECT`). A
-   * `duplicate()` still takes the configured `database`, as node-redis'.
+   * re-opened connection selects it again (`client/index.js` `SELECT`). One the
+   * server refuses rejects and is not remembered (#712). A `duplicate()` still
+   * takes the configured `database`, as node-redis'.
    */
   async select(db: number): Promise<void> {
-    await this.run(['SELECT', String(db)])
+    this.decode(await this.run(['SELECT', String(db)]))
     this.selectedDatabase = db
   }
 
@@ -1162,77 +1230,96 @@ export class NodeRedisMockClient extends CommandRunner {
   /**
    * Subscribe `listener` to one channel or an array of them. As in node-redis,
    * one `SUBSCRIBE` carries the channels not yet subscribed, and a listener
-   * added to already-subscribed channels sends no command.
+   * added to already-subscribed channels sends no command. With `bufferMode` the
+   * listener gets the message and the channel as `Buffer`s.
    */
-  subscribe(
+  subscribe<T extends boolean = false>(
     channels: NodeRedisVariadicArgument,
-    listener: NodeRedisPubSubListener,
+    listener: NodeRedisPubSubListener<T>,
+    bufferMode?: T,
   ): Promise<void> {
     return this.subscribeTo(
       'SUBSCRIBE',
       this.channelListeners,
       channels,
       listener,
+      bufferMode,
     )
   }
 
-  pSubscribe(
+  pSubscribe<T extends boolean = false>(
     patterns: NodeRedisVariadicArgument,
-    listener: NodeRedisPubSubListener,
+    listener: NodeRedisPubSubListener<T>,
+    bufferMode?: T,
   ): Promise<void> {
     return this.subscribeTo(
       'PSUBSCRIBE',
       this.patternListeners,
       patterns,
       listener,
+      bufferMode,
     )
   }
 
   /**
-   * node-redis' `unsubscribe(channels?, listener?)`: no channels drops every
-   * channel; channels without a listener drop all of their listeners; with a
-   * listener only that one goes, and only channels left without listeners are
+   * node-redis' `unsubscribe(channels?, listener?, bufferMode?)`: no channels
+   * drops every channel; channels without a listener drop all of their
+   * listeners; with a listener only that one goes, from those registered with
+   * the same `bufferMode`, and only channels left without listeners are
    * unsubscribed (no command at all when every channel keeps one).
    */
-  unsubscribe(
+  unsubscribe<T extends boolean = false>(
     channels?: NodeRedisVariadicArgument,
-    listener?: NodeRedisPubSubListener,
+    listener?: NodeRedisPubSubListener<T>,
+    bufferMode?: T,
   ): Promise<void> {
     return this.unsubscribeFrom(
       'UNSUBSCRIBE',
       this.channelListeners,
       channels,
       listener,
+      bufferMode,
     )
   }
 
-  pUnsubscribe(
+  pUnsubscribe<T extends boolean = false>(
     patterns?: NodeRedisVariadicArgument,
-    listener?: NodeRedisPubSubListener,
+    listener?: NodeRedisPubSubListener<T>,
+    bufferMode?: T,
   ): Promise<void> {
     return this.unsubscribeFrom(
       'PUNSUBSCRIBE',
       this.patternListeners,
       patterns,
       listener,
+      bufferMode,
     )
   }
 
-  private async subscribeTo(
+  private async subscribeTo<T extends boolean>(
     command: 'SUBSCRIBE' | 'PSUBSCRIBE',
-    listeners: Map<string, Set<NodeRedisPubSubListener>>,
+    listeners: Map<string, PubSubListeners>,
     channels: NodeRedisVariadicArgument,
-    listener: NodeRedisPubSubListener,
+    listener: NodeRedisPubSubListener<T>,
+    bufferMode: T | undefined,
   ): Promise<void> {
     const names = variadicArguments([channels]).map(pubSubName)
     const fresh = names.filter(name => !listeners.has(name))
     if (fresh.length > 0 && this.closed) {
       await this.untilReopened()
-      return this.subscribeTo(command, listeners, channels, listener)
+      return this.subscribeTo(
+        command,
+        listeners,
+        channels,
+        listener,
+        bufferMode,
+      )
     }
     // Registered before the command runs, so a message published right after
     // the subscribe lands reaches it; undone if the subscribe fails.
-    const added = names.filter(name => addListener(listeners, name, listener))
+    const added = names.filter(name =>
+      addListener(listeners, name, listener, bufferMode),
+    )
     if (fresh.length === 0) {
       return
     }
@@ -1242,17 +1329,18 @@ export class NodeRedisMockClient extends CommandRunner {
       await runOnSession(pubsub.session, [command, ...fresh], this.closed)
     } catch (err) {
       for (const name of added) {
-        removeListener(listeners, name, listener)
+        removeListener(listeners, name, listener, bufferMode)
       }
       throw err
     }
   }
 
-  private async unsubscribeFrom(
+  private async unsubscribeFrom<T extends boolean>(
     command: 'UNSUBSCRIBE' | 'PUNSUBSCRIBE',
-    listeners: Map<string, Set<NodeRedisPubSubListener>>,
+    listeners: Map<string, PubSubListeners>,
     channels: NodeRedisVariadicArgument | undefined,
-    listener: NodeRedisPubSubListener | undefined,
+    listener: NodeRedisPubSubListener<T> | undefined,
+    bufferMode: T | undefined,
   ): Promise<void> {
     const names =
       channels === undefined
@@ -1269,14 +1357,15 @@ export class NodeRedisMockClient extends CommandRunner {
     } else {
       args = [command]
       for (const name of names) {
-        const set = listeners.get(name)
-        if (set && [...set].some(other => other !== listener)) {
+        if (hasOtherListener(listeners.get(name), listener, bufferMode)) {
           continue
         }
         args.push(name)
       }
       release = () =>
-        names.forEach(name => removeListener(listeners, name, listener))
+        names.forEach(name =>
+          removeListener(listeners, name, listener, bufferMode),
+        )
       if (args.length === 1) {
         // Every channel keeps another listener: no command, as node-redis.
         release()
@@ -1285,7 +1374,13 @@ export class NodeRedisMockClient extends CommandRunner {
     }
     if (this.closed) {
       await this.untilReopened()
-      return this.unsubscribeFrom(command, listeners, channels, listener)
+      return this.unsubscribeFrom(
+        command,
+        listeners,
+        channels,
+        listener,
+        bufferMode,
+      )
     }
     if (!this.pubsub) {
       // Never subscribed on this connection: nothing to tell the server.
@@ -1530,7 +1625,7 @@ export class NodeRedisMockClient extends CommandRunner {
     const session = new ClientSession({
       server: this.backend.state,
       executor: this.backend.executor,
-      database: this.selectedDatabase,
+      database: this.session.selectedDatabase,
     })
     session.setProtocolVersion(this.session.protocolVersion)
     // Drain pushes for the lifetime of the subscription; route each delivered
@@ -1573,24 +1668,23 @@ export class NodeRedisMockClient extends CommandRunner {
     // …); `items` is just the payload. We only deliver actual messages —
     // subscribe/unsubscribe confirmations are consumed elsewhere.
     const items = value.items.map(item =>
-      String(
-        decodeReply(
-          item,
-          pubsub.session.protocolVersion,
-          pubsub.session.server.profile,
-        ),
-      ),
+      decodeRedisValue(item, {
+        ...NODE_REDIS_DECODE_OPTIONS,
+        returnBuffers: true,
+        version: pubsub.session.protocolVersion,
+        profile: pubsub.session.server.profile,
+      }),
     )
 
     if (value.name === 'message') {
       const [channel, message] = items
-      notify(this.channelListeners.get(channel), message, channel)
+      notify(this.channelListeners.get(String(channel)), message, channel)
       return
     }
 
     if (value.name === 'pmessage') {
       const [pattern, channel, message] = items
-      notify(this.patternListeners.get(pattern), message, channel)
+      notify(this.patternListeners.get(String(pattern)), message, channel)
     }
   }
 }
@@ -2033,6 +2127,7 @@ export class NodeRedisMockCluster extends CommandRunner {
   static create(
     options: NodeRedisMockClusterOptions,
     clientOptions: NodeRedisMockClientOptions = {},
+    compatibility?: CompatibilitySpec,
   ): NodeRedisMockCluster {
     const { topology, nodes, replicationLinks } = buildClusterNodes({
       masters: options.masters,
@@ -2041,6 +2136,7 @@ export class NodeRedisMockCluster extends CommandRunner {
       // but each node gets its own `host:port` — the identity node-redis'
       // `masters` / `slots` nodes and CLUSTER SLOTS / NODES / MOVED carry.
       basePort: CLUSTER_BASE_PORT,
+      compatibility,
     })
     const masters = nodes.filter(node => node.role === 'master')
     return new NodeRedisMockCluster(
@@ -2621,35 +2717,60 @@ function toBuffer(arg: NodeRedisCommandArgument, index = 0): Buffer {
   return Buffer.from(arg)
 }
 
+/** The set a listener registered with `bufferMode` belongs to. */
+function listenerSet<T extends boolean>(
+  listeners: PubSubListeners,
+  bufferMode: T | undefined,
+): Set<NodeRedisPubSubListener<T>> {
+  const set = bufferMode ? listeners.buffers : listeners.strings
+  return set as unknown as Set<NodeRedisPubSubListener<T>>
+}
+
 /** Adds `listener` under `key`; false when it was already there. */
-function addListener(
-  map: Map<string, Set<NodeRedisPubSubListener>>,
+function addListener<T extends boolean>(
+  map: Map<string, PubSubListeners>,
   key: string,
-  listener: NodeRedisPubSubListener,
+  listener: NodeRedisPubSubListener<T>,
+  bufferMode: T | undefined,
 ): boolean {
-  const set = map.get(key) ?? new Set<NodeRedisPubSubListener>()
+  const listeners = map.get(key) ?? { strings: new Set(), buffers: new Set() }
+  const set = listenerSet(listeners, bufferMode)
   if (set.has(listener)) {
     return false
   }
   set.add(listener)
-  map.set(key, set)
+  map.set(key, listeners)
   return true
 }
 
 /** Removes `listener` under `key`, and `key` once it has no listener left. */
-function removeListener(
-  map: Map<string, Set<NodeRedisPubSubListener>>,
+function removeListener<T extends boolean>(
+  map: Map<string, PubSubListeners>,
   key: string,
-  listener: NodeRedisPubSubListener,
+  listener: NodeRedisPubSubListener<T>,
+  bufferMode: T | undefined,
 ): void {
-  const set = map.get(key)
-  if (!set) {
+  const listeners = map.get(key)
+  if (!listeners) {
     return
   }
-  set.delete(listener)
-  if (set.size === 0) {
+  listenerSet(listeners, bufferMode).delete(listener)
+  if (listeners.strings.size === 0 && listeners.buffers.size === 0) {
     map.delete(key)
   }
+}
+
+/** Whether removing `listener` would leave another one. */
+function hasOtherListener<T extends boolean>(
+  listeners: PubSubListeners | undefined,
+  listener: NodeRedisPubSubListener<T>,
+  bufferMode: T | undefined,
+): boolean {
+  if (!listeners) {
+    return false
+  }
+  const own = listenerSet(listeners, bufferMode).has(listener) ? 1 : 0
+  return listeners.strings.size + listeners.buffers.size > own
 }
 
 /** A channel or pattern as the listener maps key it (pushes decode to text). */
@@ -2879,16 +3000,31 @@ function zKeysArguments(keys: NodeRedisZKeys): NodeRedisCommandArgument[] {
   return ['1', key, 'WEIGHTS', doubleArgument(weight)]
 }
 
+/**
+ * node-redis' `PubSub` delivery: `Buffer` listeners first, then string ones. The
+ * message of `__redis__:invalidate` is a list of keys, or null after a flush.
+ */
 function notify(
-  listeners: Set<NodeRedisPubSubListener> | undefined,
-  message: string,
-  channel: string,
+  listeners: PubSubListeners | undefined,
+  message: NodeRedisReply,
+  channel: NodeRedisReply,
 ): void {
   if (!listeners) {
     return
   }
-  for (const listener of listeners) {
-    listener(message, channel)
+  for (const listener of listeners.buffers) {
+    listener(message as Buffer, channel as Buffer)
+  }
+  if (listeners.strings.size === 0) {
+    return
+  }
+  const text = Array.isArray(message)
+    ? message.map(String)
+    : message === null
+      ? null
+      : String(message)
+  for (const listener of listeners.strings) {
+    listener(text as string, String(channel))
   }
 }
 

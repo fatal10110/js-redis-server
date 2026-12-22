@@ -219,7 +219,7 @@ describe('CLUSTER INFO (#519)', () => {
   test('has no cluster_enabled line', async () => {
     const { session } = createHarness()
     const result = await session.execute('cluster', [Buffer.from('info')])
-    assert.strictEqual(result.value.kind, 'bulk-string')
+    assert.strictEqual(result.value.kind, 'verbatim')
     const text = String(
       (result.value as { value: Buffer | null }).value?.toString(),
     )

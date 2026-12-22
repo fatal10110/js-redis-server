@@ -288,6 +288,9 @@ a much smaller surface. The methods, signatures and argument forms it does not
 support yet are listed in
 [`tests-integration/socketless/known-gaps.ts`](../tests-integration/socketless/known-gaps.ts).
 
+All three take the same `compatibility` option as `createRedisMock()`, for a
+standalone server or a cluster: `createIoredisMock({ compatibility: 'redis-6.2' })`.
+
 `createNodeRedisMock()` starts on the protocol the installed node-redis
 negotiates by default: RESP3 on v6 (and when `redis` is not installed), RESP2
 on v4 and v5. Its `RESP: 2 | 3` option picks one explicitly, as node-redis'
@@ -349,9 +352,8 @@ dependency, imported lazily — install `ioredis` yourself to use this helper.
 
 ```typescript
 import { createIoredisMock } from 'js-redis-server'
-import type { Redis } from 'ioredis'
 
-const redis = (await createIoredisMock()) as Redis // 16 logical DBs by default
+const redis = await createIoredisMock() // 16 logical DBs by default
 
 await redis.set('k', 'v')
 await redis.get('k') // 'v'
@@ -361,15 +363,16 @@ await redis.hgetall('h') // { f1: 'a', f2: 'b' }
 await redis.quit() // tears down the in-memory state
 ```
 
+A `duplicate()` shares the keyspace and closes on its own: the in-memory state
+goes with the last client that is still open, so close every duplicate too.
+
 Pass `cluster` for a real `Cluster` client; keyed commands follow `MOVED`
 in-process across the synthetic nodes:
 
 ```typescript
-import type { Cluster } from 'ioredis'
-
-const cluster = (await createIoredisMock({
+const cluster = await createIoredisMock({
   cluster: { masters: 3, replicasPerMaster: 1 }, // replicasPerMaster optional
-})) as Cluster
+})
 
 await cluster.set('alpha', '1') // routed to its owning master
 await cluster.get('alpha') // '1'
@@ -383,13 +386,13 @@ connects, so it's ready on the first command. In cluster mode each key is
 routed to its slot-owning master:
 
 ```typescript
-const redis = (await createIoredisMock({
+const redis = await createIoredisMock({
   seed: [
     { key: 'user:1', type: 'string', value: 'alice' },
     { key: 'h:1', type: 'hash', value: { name: 'bob', age: 30 } },
     { key: 'temp', type: 'string', value: 'x', ttlMs: 50_000 },
   ],
-})) as Redis
+})
 
 await redis.get('user:1') // 'alice'
 
@@ -456,7 +459,9 @@ as rest arguments), an object, `Map` or tuples for `hSet(key, fields)` and
 true, GET: true })`, `expire(key, seconds, 'NX')`, `zAdd(key, members, { XX,
 GT, CH })` and weighted `zUnionStore(dest, [{ key, weight }], { AGGREGATE })`.
 `unsubscribe(channel, listener)` removes just that listener, and unsubscribes
-the channel only once it has none left.
+the channel only once it has none left. The pub/sub methods take node-redis'
+last argument, `bufferMode`: `subscribe(channel, listener, true)` delivers the
+message and the channel as `Buffer`s.
 Like node-redis, `mSet()` does not stringify numbers: a number key or value
 rejects with the encoder's `"arguments[N]" must be of type "string | Buffer",
 got number instead.` (`set()` and `hSet()` values do accept numbers). Inside

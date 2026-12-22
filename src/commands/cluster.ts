@@ -66,7 +66,7 @@ export function createClusterCommand(localNodeId: string): CommandDefinition {
       switch (subcommand) {
         case 'slots':
           expectClusterRestLength(args.rest, 'cluster|slots')
-          return clusterSlots(topology)
+          return clusterSlots(topology, ctx.server.profile)
         case 'shards':
           expectClusterRestLength(args.rest, 'cluster|shards')
           return clusterShards(topology)
@@ -427,23 +427,32 @@ function replicasOf(
   )
 }
 
-function nodeEntry(node: RedisClusterNode): RedisValue {
+function nodeEntry(
+  node: RedisClusterNode,
+  profile: CompatibilityProfile,
+): RedisValue {
   return RedisValue.array([
     RedisValue.bulkString(Buffer.from(node.host)),
     RedisValue.integer(node.port),
     RedisValue.bulkString(Buffer.from(node.id)),
-    RedisValue.array([]),
+    // Empty while nodes announce an IP and no hostname.
+    ...(profile.has('cluster.slots-node-metadata') ? [RedisValue.map([])] : []),
   ])
 }
 
 // One entry per run of slots with one owner, in slot order
 // (`clusterReplyMultiBulkSlots` walks slots 0..16383), so a slot moved by
 // SETSLOT NODE splits its old owner's range around it.
-function clusterSlots(topology: RedisClusterTopology): RedisResult {
+function clusterSlots(
+  topology: RedisClusterTopology,
+  profile: CompatibilityProfile,
+): RedisResult {
   const slots: Array<{ min: number; entry: RedisValue }> = []
   for (const master of masters(topology)) {
-    const master_ = nodeEntry(master)
-    const replicas = replicasOf(topology, master.id).map(nodeEntry)
+    const master_ = nodeEntry(master, profile)
+    const replicas = replicasOf(topology, master.id).map(node =>
+      nodeEntry(node, profile),
+    )
     for (const [min, max] of master.slots) {
       slots.push({
         min,
@@ -534,7 +543,9 @@ function clusterNodes(
     lines.push(formatNodeLine(node, localNodeId, epoch, topology))
   }
 
-  return RedisResult.create(RedisValue.bulkString(Buffer.from(lines.join(''))))
+  return RedisResult.create(
+    RedisValue.verbatim('txt', Buffer.from(lines.join(''))),
+  )
 }
 
 function formatNodeLine(
@@ -612,6 +623,6 @@ function clusterInfo(
   ]
 
   return RedisResult.create(
-    RedisValue.bulkString(Buffer.from(`${lines.join('\r\n')}\r\n`)),
+    RedisValue.verbatim('txt', Buffer.from(`${lines.join('\r\n')}\r\n`)),
   )
 }
