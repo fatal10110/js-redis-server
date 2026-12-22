@@ -1233,13 +1233,11 @@ describe(
     })
 
     test('Lua sandbox globals (print / os) match the profile', async () => {
-      // print: only redis-6.2 still exposes it (returns nil, not an error).
+      // print: only redis-6.2 still exposes it. It writes to the server's own
+      // output, never to the client (#784).
       const printReply = await send('EVAL', "print('x')", '0')
       if (profile === 'redis-6.2') {
-        assert.ok(
-          !printReply.startsWith('-'),
-          `print should be available on ${profile}, got ${printReply}`,
-        )
+        assert.strictEqual(printReply, '$-1\r\n')
       } else {
         assert.match(printReply, /nonexistent global variable 'print'/)
       }

@@ -70,6 +70,9 @@ export type LuaReplyValue = ReplyValue
 
 const EMPTY_SCRIPT = Buffer.alloc(0)
 
+/** How the engine ends a run that used up its instruction budget. */
+const FUEL_LIMIT_ERROR = Buffer.from('Script killed by fuel limit')
+
 export class RedisLuaRuntime {
   private readonly hostState: LuaHostState = {
     ctx: null,
@@ -157,7 +160,8 @@ export class RedisLuaRuntime {
   /**
    * Runs a function library that compiles, as FUNCTION LOAD does: what it
    * registered and the source {@link callLibraryFunction} takes, or the
-   * message of the error that stopped it, its `ERR` code included.
+   * message of the error that stopped it, its `ERR` code included. Redis stops
+   * a load after 500 ms; here the engine's instruction budget does (#754).
    */
   loadLibrary(
     body: Buffer,
@@ -180,7 +184,9 @@ export class RedisLuaRuntime {
       const message =
         meta?.kind === 'global-read'
           ? nonexistentGlobal('user_function', meta.line, meta.name)
-          : result.err
+          : FUEL_LIMIT_ERROR.equals(result.err)
+            ? Buffer.from('FUNCTION LOAD timeout')
+            : result.err
       return {
         error: revealGlobals(
           Buffer.concat([
@@ -556,17 +562,59 @@ export async function createRedisLuaRuntime(
   // polling instead of entering that drain until the engine has loaded.
   const keepAlive = setTimeout(() => {}, KEEP_ALIVE_MS)
   try {
-    const module = await load({
+    const options: LoadOptions = {
       ...luaWasmLoadOptions,
       ...(profile ? toLuaCompat(profile) : {}),
       redisProps: {
         ...luaRedisProps(profile),
         ...luaWasmLoadOptions.redisProps,
       },
-    })
+    }
+    const hasPrint = options.compat?.print ?? options.profile === 'redis-6.2'
+    const module = await (hasPrint
+      ? withPrintOnStderr(() => load(options))
+      : load(options))
     return new RedisLuaRuntime(module)
   } finally {
     clearTimeout(keepAlive)
+  }
+}
+
+/** The `console.log` functions being redirected, and by how many loads. */
+const printRedirects = new Map<typeof console.log, number>()
+
+/**
+ * Loads an engine whose scripts have `print`, and sends what they print to
+ * stderr. Redis writes it to the server's own stdout, but here that is the
+ * stdout of the process under test, which under `node --test` carries the
+ * runner's events (#784).
+ *
+ * The engine (lua-redis-wasm 2.1.0) has no hook for it, and a script's globals
+ * are read-only, so `print` cannot be replaced from Lua either. Its Emscripten
+ * glue prints with `console.log.bind(console)`, taken once while the module
+ * loads, so only `bind` is replaced, and only until then: `console.log` itself
+ * keeps working for whoever calls it meanwhile.
+ */
+async function withPrintOnStderr<T>(run: () => Promise<T>): Promise<T> {
+  const { log } = console
+  printRedirects.set(log, (printRedirects.get(log) ?? 0) + 1)
+  Reflect.defineProperty(log, 'bind', {
+    configurable: true,
+    value:
+      () =>
+      (...args: unknown[]) =>
+        console.error(...args),
+  })
+  try {
+    return await run()
+  } finally {
+    const others = printRedirects.get(log)! - 1
+    if (others > 0) {
+      printRedirects.set(log, others)
+    } else {
+      printRedirects.delete(log)
+      Reflect.deleteProperty(log, 'bind')
+    }
   }
 }
 
