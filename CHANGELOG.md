@@ -347,6 +347,20 @@ so the PR body is not a durable home for a breaking-change note.
 - The CLI takes plain decimal numbers only (`--port 1e3` used to listen on 1000,
   and `0x1F90` was accepted), says `Missing value for --mode`, and prints an
   error's message without its stack trace, which `--debug` brings back ([#718]).
+- `seed()` checks the whole batch before it writes any of it ([#716]), on a
+  cluster across every node: an invalid entry used to leave the entries before it
+  in place, and a bad `ttlMs` its own key without a TTL. It now also refuses what
+  it stored or skipped silently: an unknown `type`, a `NaN` or non-number zset
+  score, a fractional `ttlMs`, and a key or value that does not fit the
+  `SeedEntry` type.
+- Seeding a key again replaces its value and TTL for every type, whatever the key
+  held ([#716]). A list used to append, a hash, set or zset to merge, and a key of
+  another type to fail with `WRONGTYPE`. The last entry for a key in one batch
+  wins, and an empty collection leaves no key.
+- `mock.reset()` also puts the `CONFIG SET` parameters back to their defaults and
+  empties the script cache, on every cluster node ([#716]); `mock.flush()` still
+  clears the data only, as `FLUSHALL` does. Both now wait for the running command
+  to finish, like `seed()`.
 
 ### Added
 
@@ -2922,6 +2936,7 @@ requests they contain.
 [#703]: https://github.com/fatal10110/js-redis-server/issues/703
 [#702]: https://github.com/fatal10110/js-redis-server/issues/702
 [#718]: https://github.com/fatal10110/js-redis-server/issues/718
+[#716]: https://github.com/fatal10110/js-redis-server/issues/716
 [#691]: https://github.com/fatal10110/js-redis-server/issues/691
 [#708]: https://github.com/fatal10110/js-redis-server/issues/708
 [#687]: https://github.com/fatal10110/js-redis-server/issues/687
