@@ -403,7 +403,8 @@ ascending by value while the set would be an intset, insertion order
 otherwise. [`src/state/set-encoding.ts`](../src/state/set-encoding.ts)
 mirrors `t_set.c`'s conversions (an intset gaining a non-integer or passing
 `set-max-intset-entries`, SADD's 7.2+ size hint), so every reader, from
-`SMEMBERS` to `SORT`, just walks the map. The limit and the profile's
+`SMEMBERS` to `SORT`, just walks the map. A `hashtable` flag tells a hashtable
+from a listpack, for `SSCAN`. The limits and the profile's
 `set.listpack-encoding` gate reach the state layer as `SetEncodingRules`,
 built per command by `setEncodingRules()` in
 [`src/commands/sets.ts`](../src/commands/sets.ts); the
@@ -415,7 +416,14 @@ an `encoding` field, `listpack` or `skiplist`, kept by
 member, SORT, the STORE commands' convert-if-it-fits); `ZSCAN` reads it for
 its order and score spelling, and a listpack stores `-0` as `0` from 7.0.
 Its `ZsetEncodingRules` come from `zsetEncodingRules()` in
-[`src/commands/zsets/helpers.ts`](../src/commands/zsets/helpers.ts). Stream values store ordered entries plus consumer groups, per-group
+[`src/commands/zsets/helpers.ts`](../src/commands/zsets/helpers.ts). Hash
+values carry an `encoding` too, `listpack` or `hashtable`, kept by
+[`src/state/hash-encoding.ts`](../src/state/hash-encoding.ts) with the rules
+`hashEncodingRules()` in [`src/commands/hashes.ts`](../src/commands/hashes.ts)
+builds. The keyed scans read these encodings: a compact value is answered
+whole, any other is paged by a hash of each element
+([`src/commands/scan.ts`](../src/commands/scan.ts)), so a cursor stays valid
+while the value changes. Stream values store ordered entries plus consumer groups, per-group
 pending-entry lists, and consumer idle metadata. Key (and hash-field) expiration is handled by
 both an active sweep and a lazy fallback. `RedisServerState` runs a
 background active-expiry pass that sweeps every database under one turn of

@@ -30,17 +30,20 @@ import {
   convertToIntsetIfPossible,
   type SetEncodingRules,
 } from '../state/set-encoding'
-import { configuredSetMaxIntsetEntries } from './config'
+import { configuredEncodingLimits } from './config'
 
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-/** The server settings that decide when a set is an intset (#504). */
+/** The server settings that decide a set's encoding (#504, #657). */
 export function setEncodingRules(server: RedisServerState): SetEncodingRules {
+  const limits = configuredEncodingLimits(server)
   return {
-    maxIntsetEntries: configuredSetMaxIntsetEntries(server),
+    maxIntsetEntries: limits.setMaxIntsetEntries,
     listpack: server.profile.has('set.listpack-encoding'),
+    maxListpackEntries: limits.setMaxListpackEntries,
+    maxListpackValue: limits.setMaxListpackValue,
   }
 }
 
@@ -420,12 +423,9 @@ export const spopCommand = defineCommand({
       // survivors of a non-intset set become an intset; from 7.2 a
       // non-intset set is rebuilt as a listpack, in its old order.
       const remaining = entries.length - count
-      if (
-        remaining * SPOP_MOVE_STRATEGY_MUL <= count &&
-        !rules.listpack &&
-        !set.intset
-      ) {
-        set.convertToIntsetIfPossible(rules)
+      if (remaining * SPOP_MOVE_STRATEGY_MUL <= count && !set.intset) {
+        if (rules.listpack) set.rebuildAsListpack(rules)
+        else set.convertToIntsetIfPossible(rules)
       }
       return members
     })
@@ -614,11 +614,12 @@ export const sinterstoreCommand = defineCommand({
   execute: (args, ctx) => {
     // The members arrive in the smallest set's order. A result made only of
     // integers is then stored as an intset, sorted (`maybeConvertToIntset`).
+    const rules = setEncodingRules(ctx.server)
     const inter = createSetData()
     for (const member of intersectInOrder(ctx.db, args.keys)) {
-      inter.members.set(member.toString('hex'), member)
+      addSetMember(inter, member, rules)
     }
-    convertToIntsetIfPossible(inter, setEncodingRules(ctx.server))
+    convertToIntsetIfPossible(inter, rules)
     return integer(storeSetResult(ctx.db, args.destination, inter))
   },
 })

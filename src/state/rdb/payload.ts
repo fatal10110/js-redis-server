@@ -34,7 +34,8 @@ import type {
   RedisStreamPendingEntry,
   StreamId,
 } from '../data-types'
-import { convertToIntsetIfPossible, intsetValue } from '../set-encoding'
+import { createSetData } from '../data-types'
+import { addSetMember, intsetValue } from '../set-encoding'
 import {
   streamEstimateEntriesRead,
   type StreamLagRules,
@@ -713,24 +714,35 @@ function loadObject(
     }
 
     case RDB_TYPE.SET: {
+      // Added one by one to an empty intset, or to a hashtable when there
+      // are too many for one.
       const n = r.len()
-      const members: Buffer[] = []
-      for (let i = 0; i < n; i++) members.push(r.string())
-      const set = buildSet(members)
-      convertToIntsetIfPossible(set, {
+      if (n === 0) throw new RdbFormatError()
+      const set = createSetData({ intset: n <= limits.setMaxIntsetEntries })
+      set.hashtable = !set.intset
+      const rules = {
         maxIntsetEntries: limits.setMaxIntsetEntries,
-        listpack: true,
-      })
+        listpack: format.listpackSets,
+        maxListpackEntries: limits.setMaxListpackEntries,
+        maxListpackValue: limits.setMaxListpackValue,
+      }
+      for (let i = 0; i < n; i++) {
+        if (!addSetMember(set, r.string(), rules)) throw new RdbFormatError()
+      }
       return set
     }
     case RDB_TYPE.SET_INTSET: {
       const values = decodeIntset(r.string())
       const set = buildSet(values.map(v => Buffer.from(v.toString())))
       set.intset = values.length <= limits.setMaxIntsetEntries
+      set.hashtable = !set.intset
       return set
     }
-    case RDB_TYPE.SET_LISTPACK:
-      return buildSet(decodeListpack(r.string()).map(elementBytes))
+    case RDB_TYPE.SET_LISTPACK: {
+      const set = buildSet(decodeListpack(r.string()).map(elementBytes))
+      set.hashtable = set.members.size > limits.setMaxListpackEntries
+      return set
+    }
 
     case RDB_TYPE.ZSET:
     case RDB_TYPE.ZSET_2: {
@@ -770,14 +782,22 @@ function loadObject(
       for (let i = 0; i < n; i++) {
         fields.push({ field: r.string(), value: r.string() })
       }
-      return buildHash(fields)
+      return buildHash(fields, limits)
     }
     case RDB_TYPE.HASH_ZIPMAP:
-      return buildHash(pairsOf(decodeZipmap(r.string())))
+      return buildHash(pairsOf(decodeZipmap(r.string())), limits)
     case RDB_TYPE.HASH_ZIPLIST:
-      return buildHash(pairsOf(decodeZiplist(r.string()).map(elementBytes)))
+      return buildHash(
+        pairsOf(decodeZiplist(r.string()).map(elementBytes)),
+        limits,
+        true,
+      )
     case RDB_TYPE.HASH_LISTPACK:
-      return buildHash(pairsOf(decodeListpack(r.string()).map(elementBytes)))
+      return buildHash(
+        pairsOf(decodeListpack(r.string()).map(elementBytes)),
+        limits,
+        true,
+      )
     case RDB_TYPE.HASH_LISTPACK_EX: {
       r.millis() // the minimum expiry, recomputed from the fields
       const elements = decodeListpack(r.string())
@@ -792,7 +812,7 @@ function loadObject(
           expiresAt: ttl === 0n ? undefined : Number(ttl),
         })
       }
-      return buildHash(fields)
+      return buildHash(fields, limits, true)
     }
     case RDB_TYPE.HASH_METADATA: {
       const minExpire = r.millis()
@@ -808,7 +828,7 @@ function loadObject(
           expiresAt: ttl === 0n ? undefined : Number(minExpire + ttl - 1n),
         })
       }
-      return buildHash(fields)
+      return buildHash(fields, limits)
     }
     case RDB_TYPE.VALKEY_HASH_2: {
       const n = r.len()
@@ -824,7 +844,8 @@ function loadObject(
           expiresAt: expiry === -1n ? undefined : Number(expiry),
         })
       }
-      return buildHash(fields)
+      // A field TTL needs a hashtable, so this type always loads as one.
+      return { ...buildHash(fields, limits), encoding: 'hashtable' }
     }
 
     case RDB_TYPE.STREAM_LISTPACKS:
@@ -899,7 +920,16 @@ function buildZset(
   }
 }
 
-function buildHash(fields: readonly RedisHashField[]): RedisHashData {
+/**
+ * A hash as `rdbLoadObject()` leaves it: a hashtable when it holds more
+ * entries than `hash-max-listpack-entries`, or a field or value longer than
+ * `hash-max-listpack-value` in a payload that is not already a listpack.
+ */
+function buildHash(
+  fields: readonly RedisHashField[],
+  limits: EncodingLimits,
+  fromListpack = false,
+): RedisHashData {
   if (fields.length === 0) throw new RdbFormatError()
   const map = new Map<string, RedisHashField>()
   for (const field of fields) {
@@ -907,7 +937,19 @@ function buildHash(fields: readonly RedisHashField[]): RedisHashData {
     if (map.has(hex)) throw new RdbFormatError()
     map.set(hex, field)
   }
-  return { type: 'hash', fields: map }
+  const converts =
+    map.size > limits.hashMaxListpackEntries ||
+    (!fromListpack &&
+      fields.some(
+        ({ field, value }) =>
+          field.length > limits.hashMaxListpackValue ||
+          value.length > limits.hashMaxListpackValue,
+      ))
+  return {
+    type: 'hash',
+    fields: map,
+    encoding: converts ? 'hashtable' : 'listpack',
+  }
 }
 
 function asInt(element: PackedElement | undefined): bigint {

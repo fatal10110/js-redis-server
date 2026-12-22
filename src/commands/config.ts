@@ -564,7 +564,8 @@ export function configuredZsetListpackLimits(server: object): {
 }
 
 /**
- * The live encoding limits DUMP derives a value's encoding from (#202).
+ * The live encoding limits: what DUMP derives a value's encoding from (#202),
+ * and what decides when a hash or a set becomes a hashtable (#657).
  * stream-node-max-bytes / -entries are not configurable in the mock and keep
  * their defaults.
  */

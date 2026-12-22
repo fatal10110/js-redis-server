@@ -554,7 +554,7 @@ with `GT` or `LT`.
 #### Notes / gaps vs. real Redis
 
 - Score replies from `ZSCORE`, `ZINCRBY`, `ZRANK WITHSCORE`, `ZREVRANK WITHSCORE`, `ZRANGE WITHSCORES`, `ZREVRANGE WITHSCORES`, `ZRANGEBYSCORE WITHSCORES`, `ZREVRANGEBYSCORE WITHSCORES`, `ZPOPMIN`, `ZPOPMAX`, `ZMPOP`, `BZMPOP`, `BZPOPMIN`, `BZPOPMAX`, and `ZSCAN` serialize infinite scores as `inf` / `-inf`.
-- A sorted set is a listpack or a skiplist as on Redis (#512): `ZSCAN` walks a listpack in (score, member) order and spells scores like `ZSCORE`, and walks a skiplist in insertion order (Redis' hash order is undefined) spelling every score `%.17Lg` (`0.10000000000000001`) on every version. From 7.0 a listpack stores `-0` as `0`; a skiplist keeps it.
+- A sorted set is a listpack or a skiplist as on Redis (#512): `ZSCAN` walks a listpack in (score, member) order and spells scores like `ZSCORE`, and pages a skiplist in hash order (undefined on Redis) spelling every score `%.17Lg` (`0.10000000000000001`) on every version. From 7.0 a listpack stores `-0` as `0`; a skiplist keeps it.
 - `ZREVRANGE` is intentionally limited to `key start stop [WITHSCORES]`, matching real Redis: the command was deprecated in 6.2 in favor of `ZRANGE ... REV` and never gained `BYSCORE`/`BYLEX`/`REV`/`LIMIT` itself (verified against live Redis 7.2.5, which also rejects those tokens with `ERR syntax error`). Use `ZRANGE ... REV` for the unified syntax.
 
 ## 9. Stream Commands
@@ -591,6 +591,15 @@ with `GT` or `LT`.
 - [x] `SSCAN key cursor [MATCH pattern] [COUNT count]` - Iterate set members
 - [x] `ZSCAN key cursor [MATCH pattern] [COUNT count] [NOSCORES]` - Iterate sorted set members/scores
 - [x] `KEYS pattern` - Return all keys matching a glob pattern
+
+An element that is there for the whole iteration is always returned, whatever is
+added, deleted or expires between two calls (#685): the cursor is a place in
+hash order, not an index, so a paged scan has no useful order (Redis' is
+undefined too). `HSCAN`/`SSCAN`/`ZSCAN` page only a value a real server would
+hold as a hashtable or a skiplist. A listpack, ziplist or intset comes back
+whole with cursor `0`, whatever the cursor and `COUNT` (#657). The
+`hash-max-listpack-*`, `set-max-*` and `zset-max-listpack-*` settings decide
+which one it is, as of the last write.
 
 `TYPE` is only accepted by `SCAN` (matching real Redis); `HSCAN`/`SSCAN`/`ZSCAN`
 reject it.

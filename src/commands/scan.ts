@@ -8,6 +8,8 @@ import { RedisValue } from '../core/redis-value'
 import type { CompatibilityProfile } from '../core/compatibility'
 import type { RedisDataTypeName } from '../state'
 import { formatLongDoubleAuto } from '../core/double-format'
+import { hashEncoding } from '../state/hash-encoding'
+import { setEncoding } from '../state/set-encoding'
 import { zsetEncoding, zsetScanOrder } from '../state/zset-encoding'
 import { array, parseClampedInt64Token, scoreBuffer } from './helpers'
 
@@ -34,11 +36,14 @@ type KeyedScanArgs = {
   options: readonly Buffer[]
 }
 
-type ScanResultOptions = {
-  cursor: bigint
+type ScanFilter = {
   match?: Buffer
-  count?: number
   type?: string
+}
+
+type ScanPageOptions = ScanFilter & {
+  cursor: bigint
+  count?: number
 }
 
 type ScanItem = {
@@ -75,7 +80,7 @@ export const scanCommand = defineCommand({
       type: entry.value.type,
     }))
 
-    return scanResult(items, args)
+    return pagedScanResult(items, args)
   },
 })
 
@@ -106,7 +111,9 @@ export const hscanCommand = defineCommand({
         : [RedisValue.bulkString(field), RedisValue.bulkString(value)],
     }))
 
-    return scanResult(items, { cursor: args.cursor, ...options })
+    return hashEncoding(hash) === 'hashtable'
+      ? pagedScanResult(items, { cursor: args.cursor, ...options })
+      : wholeScanResult(items, options)
   },
 })
 
@@ -135,7 +142,9 @@ export const sscanCommand = defineCommand({
       })
     }
 
-    return scanResult(items, { cursor: args.cursor, ...options })
+    return setEncoding(set) === 'hashtable'
+      ? pagedScanResult(items, { cursor: args.cursor, ...options })
+      : wholeScanResult(items, options)
   },
 })
 
@@ -173,7 +182,9 @@ export const zscanCommand = defineCommand({
       })
     }
 
-    return scanResult(items, { cursor: args.cursor, ...options })
+    return skiplist
+      ? pagedScanResult(items, { cursor: args.cursor, ...options })
+      : wholeScanResult(items, options)
   },
 })
 
@@ -349,32 +360,76 @@ function matchesPattern(value: Buffer, pattern?: Buffer): boolean {
 
 /** `shared.emptyscan`: the reply for a keyed scan whose key does not exist. */
 function emptyScanResult(): RedisResult {
-  return scanResult([], { cursor: 0n })
+  return wholeScanResult([], {})
 }
 
-function scanResult(
+/**
+ * A keyed scan of a value in a compact encoding (intset, listpack, ziplist):
+ * every element at once with cursor 0, whatever cursor and COUNT were given.
+ * `scanGenericCommand()` pages only a hashtable or a skiplist (#657).
+ */
+function wholeScanResult(items: ScanItem[], filter: ScanFilter): RedisResult {
+  return scanReply(items, 0, filter)
+}
+
+/**
+ * One page of a hashtable, at least COUNT elements unless the scan ends.
+ *
+ * Like a real server's, the cursor is a place in hash order rather than an
+ * index: the scan visits elements by ascending `scanPosition()`, which depends
+ * on nothing but the element, and the cursor is the lowest position not
+ * visited yet. Adding, deleting or expiring other elements between two calls
+ * therefore never moves an element across the cursor, and one that is there
+ * for the whole iteration is always returned (#685). Elements sharing a
+ * position go out together, as a bucket does. Within a page they keep their
+ * storage order.
+ */
+function pagedScanResult(
   items: ScanItem[],
-  options: ScanResultOptions,
+  options: ScanPageOptions,
 ): RedisResult {
-  const itemCount = items.length
-  const startItem = normalizeScanCursor(options.cursor, itemCount)
-  const pageSize = options.count ?? DEFAULT_SCAN_COUNT
-  const endItem = Math.min(itemCount, startItem + pageSize)
-  const nextCursor = endItem >= itemCount ? 0 : endItem
-  const page = items
-    .slice(startItem, endItem)
-    .filter(item => matchesScanItem(item, options))
+  const from = Number(options.cursor)
+  const left = items
+    .map(item => ({ item, position: scanPosition(item.matchValue) }))
+    .filter(({ position }) => position >= from)
+  const count = options.count ?? DEFAULT_SCAN_COUNT
+  const positions = left.map(({ position }) => position).sort((a, b) => a - b)
+  const last = positions[Math.min(count, positions.length) - 1]
+  const nextCursor = positions.find(position => position > last) ?? 0
+  const page = left
+    .filter(({ position }) => position <= last)
+    .map(({ item }) => item)
+
+  return scanReply(page, nextCursor, options)
+}
+
+/** An element's fixed place in the scan order: its 32-bit FNV-1a hash. */
+function scanPosition(id: Buffer): number {
+  let hash = 0x811c9dc5
+  for (const byte of id) {
+    hash = Math.imul(hash ^ byte, 0x01000193)
+  }
+  return hash >>> 0
+}
+
+function scanReply(
+  page: ScanItem[],
+  nextCursor: number,
+  filter: ScanFilter,
+): RedisResult {
+  const values = page
+    .filter(item => matchesScanItem(item, filter))
     .flatMap(item => item.values)
 
   return RedisResult.create(
     RedisValue.array([
       RedisValue.bulkString(Buffer.from(nextCursor.toString())),
-      RedisValue.array(page),
+      RedisValue.array(values),
     ]),
   )
 }
 
-function matchesScanItem(item: ScanItem, options: ScanResultOptions): boolean {
+function matchesScanItem(item: ScanItem, options: ScanFilter): boolean {
   if (!matchesPattern(item.matchValue, options.match)) {
     return false
   }
@@ -384,18 +439,6 @@ function matchesScanItem(item: ScanItem, options: ScanResultOptions): boolean {
   }
 
   return true
-}
-
-function normalizeScanCursor(cursor: bigint, itemCount: number): number {
-  if (cursor <= 0n) {
-    return 0
-  }
-
-  if (cursor > BigInt(Number.MAX_SAFE_INTEGER)) {
-    return itemCount
-  }
-
-  return Math.min(Number(cursor), itemCount)
 }
 
 const DEFAULT_SCAN_COUNT = 10

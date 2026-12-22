@@ -817,4 +817,23 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // -9223372036854775808 is out of range. redis@7.2.4 and valkey@7.2.5
   // t_list.c:1063 take it and remove every match (#704).
   'lrem.count-range-check': { redis: '7.4.0', valkey: '8.0.0' },
+  // Redis 7.2 / Valkey 7.2: hashTypeTryConversion() counts the pairs HSET was
+  // given (redis@7.2.0 t_hash.c:46-54), so an HSET of more pairs than
+  // hash-max-listpack-entries makes a hashtable up front, duplicate fields
+  // included; 6.2 / 7.0 look at the resulting size only (redis@7.0.15
+  // t_hash.c:40-58). Probed with OBJECT ENCODING on redis-server 6.2.14,
+  // 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey-server 8.0.0, 9.0.0 (#657).
+  'hash.encoding-size-hint': { redis: '7.2.0', valkey: '7.2.0' },
+  // Redis 7.0: hashTypeSet() checks the field and value lengths itself
+  // (redis@7.0.0 t_hash.c:193-199), so HINCRBY / HINCRBYFLOAT of a field over
+  // hash-max-listpack-value converts the hash; on 6.2 it stays a ziplist
+  // (redis@6.2.14 t_hash.c:207-240). HSETNX on 6.2 converts before it looks
+  // for the field (t_hash.c:646), from 7.0 only when it writes. Same probes
+  // (#657).
+  'hash.write-length-check': { redis: '7.0.0', valkey: '7.2.0' },
+  // Valkey 9.0 has no listpack form for field TTLs: HEXPIRE, HGETEX and HSETEX
+  // setting a future one make the hash a hashtable (valkey@9.0.0
+  // t_hash.c:338, 451), where Redis 7.4+ keeps a `listpackex`. Probed on
+  // redis-server 7.4.4, 8.0.0 and valkey-server 9.0.0 (#657).
+  'hash.field-ttl-hashtable': { valkey: '9.0.0' },
 }

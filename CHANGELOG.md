@@ -51,6 +51,21 @@ so the PR body is not a durable home for a breaking-change note.
   existing stream, XPENDING an empty array, and XPENDING takes a negative
   `IDLE`; `XSETID ... ENTRIESADDED -1` answers `entries_added must be
   positive` ([#704]).
+- SCAN, HSCAN, SSCAN and ZSCAN return every element that is there for the whole
+  iteration, whatever is added, deleted or expires between two calls
+  ([#685]). The cursor was an index, so the usual "delete each batch while
+  scanning" loop skipped half of the elements. It is now a place in hash order,
+  as on a real server; a paged scan no longer returns elements in insertion
+  order.
+- HSCAN, SSCAN and ZSCAN answer a small collection whole with cursor `0`,
+  whatever the cursor and `COUNT`, as every version does for a listpack,
+  ziplist or intset; only a hashtable or a skiplist is paged ([#657]). A hash
+  is a hashtable past `hash-max-listpack-entries` or with a field or value over
+  `hash-max-listpack-value`, and on Valkey 9 once a field has a TTL; a set of
+  strings is one past the `set-max-listpack-*` limits, and always before 7.2.
+  A value stays one when it shrinks. New `FeatureId` members
+  `hash.encoding-size-hint`, `hash.write-length-check` and
+  `hash.field-ttl-hashtable`.
 - Pipelines, `MULTI` blocks and concurrent commands no longer cost about 40 ms
   each over TCP ([#686]). Accepted sockets set `TCP_NODELAY`, and the replies
   to the commands of one read leave in one write, as in real Redis (more than
@@ -2620,6 +2635,8 @@ requests they contain.
 [#689]: https://github.com/fatal10110/js-redis-server/issues/689
 [#700]: https://github.com/fatal10110/js-redis-server/issues/700
 [#704]: https://github.com/fatal10110/js-redis-server/issues/704
+[#685]: https://github.com/fatal10110/js-redis-server/issues/685
+[#657]: https://github.com/fatal10110/js-redis-server/issues/657
 [unreleased]: https://github.com/fatal10110/js-redis-server/compare/v0.5.0...HEAD
 [0.5.0]: https://github.com/fatal10110/js-redis-server/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/fatal10110/js-redis-server/compare/v0.3.0...v0.4.0

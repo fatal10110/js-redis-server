@@ -8,9 +8,18 @@ export type RedisStringData = {
   value: Buffer
 }
 
+/** How a real server would hold a hash (`hash-encoding.ts`, #657). */
+export type HashEncoding = 'listpack' | 'hashtable'
+
 export type RedisHashData = {
   type: 'hash'
   fields: Map<string, RedisHashField>
+  /**
+   * Whether a real server would hold this hash as a listpack (a ziplist on
+   * 6.2) or a hashtable; absent means listpack. Kept by the helpers in
+   * `hash-encoding.ts`.
+   */
+  encoding?: HashEncoding
 }
 
 export type RedisHashField = {
@@ -34,6 +43,11 @@ export type RedisSetData = {
   members: Map<string, Buffer>
   /** Whether a real server would hold this set as an intset. */
   intset?: boolean
+  /**
+   * Whether a real server would hold this set as a hashtable (#657). A set
+   * that is neither an intset nor a hashtable is a listpack.
+   */
+  hashtable?: boolean
 }
 
 /** How a real server would hold a sorted set (`zset-encoding.ts`, #512). */
@@ -141,6 +155,7 @@ export function cloneRedisDataValue(value: RedisDataValue): RedisDataValue {
             },
           ]),
         ),
+        encoding: value.encoding,
       }
     case 'list':
       return {
@@ -157,6 +172,7 @@ export function cloneRedisDataValue(value: RedisDataValue): RedisDataValue {
           ]),
         ),
         intset: value.intset,
+        hashtable: value.hashtable,
       }
     case 'zset':
       return {
