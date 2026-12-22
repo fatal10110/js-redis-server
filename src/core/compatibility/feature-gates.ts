@@ -883,4 +883,15 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey-server 8.0.0,
   // 9.0.0 (#699).
   'watch.ignores-expired-key': { redis: '7.0.0', valkey: '7.2.0' },
+  // The errors of `redis.register_function` name it `server.register_function`
+  // from Valkey 8.0 on (valkey@8.0.0 function_lua.c:277-401); Valkey 7.2 still
+  // says `redis.` (valkey@7.2.5). Probed on redis-server 7.0.15, 7.2.4, 7.4.4,
+  // 8.0.0 and valkey-server 8.0.0, 8.1.0, 9.0.0 (#693).
+  'function.register-server-wording': { valkey: '8.0.0' },
+  // Valkey 8.1 checks the names a library registered once it has run, not as
+  // it registers them, so a bad or repeated one is not an `Error registering
+  // functions: ERR ...`, and a bad one reads `Function names can only contain
+  // ...` instead of `Library names ...` (valkey@8.1.0 functions.c:1028-1037).
+  // Same probes (#693).
+  'function.names-checked-after-load': { valkey: '8.1.0' },
 }

@@ -376,12 +376,58 @@ redis.register_function('dup', function(keys, args) return 'dup' end)`
 
     assert.deepStrictEqual(
       await session.execute('function', [Buffer.from('restore'), payload]),
-      RedisResult.error("Library 'duplib' already exists", 'ERR'),
+      RedisResult.error('Library duplib already exists', 'ERR'),
     )
     const list = await session.execute('function', [Buffer.from('list')])
     assert.ok(list instanceof RedisResult)
     assert.ok(arrayBulkTexts(list.value).includes('duplib'))
     assert.ok(!arrayBulkTexts(list.value).includes('newlib'))
+  })
+
+  // Checked against redis-server 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey-server
+  // 8.0.0, 9.0.0 with their own FUNCTION DUMP payloads (#694).
+  test('FUNCTION RESTORE refuses a function name another library has', async () => {
+    const { session } = createSession()
+    const call = (...args: Array<string | Buffer>) =>
+      session.execute(
+        'function',
+        args.map(arg => Buffer.from(arg)),
+      )
+    const library = (name: string, fn: string) =>
+      `#!lua name=${name}\nlocal v = '${name}' redis.register_function('${fn}', function() return v end)`
+
+    await call('load', library('lib1', 'fn_a'))
+    const payload = await call('dump')
+    assert.ok(payload instanceof RedisResult)
+    assert.strictEqual(payload.value.kind, 'bulk-string')
+    const dump = payload.value.value as Buffer
+    await call('flush')
+    await call('load', library('lib2', 'FN_a'))
+
+    for (const mode of ['append', 'replace']) {
+      assert.deepStrictEqual(
+        await call('restore', dump, mode),
+        RedisResult.error('Function fn_a already exists', 'ERR'),
+      )
+    }
+    const fcall = () =>
+      session.execute('fcall', [Buffer.from('Fn_A'), Buffer.from('0')])
+    assert.deepStrictEqual(
+      await fcall(),
+      RedisResult.create(RedisValue.bulkString(Buffer.from('lib2'))),
+    )
+    assert.deepStrictEqual(
+      await call('restore', dump, 'flush'),
+      RedisResult.ok(),
+    )
+    assert.deepStrictEqual(
+      await fcall(),
+      RedisResult.create(RedisValue.bulkString(Buffer.from('lib1'))),
+    )
+    assert.deepStrictEqual(
+      await call('restore', dump, 'replace'),
+      RedisResult.ok(),
+    )
   })
 
   // #538, checked against redis-server 7.0.15 (and the #538 transcripts for
