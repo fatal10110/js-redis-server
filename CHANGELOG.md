@@ -394,6 +394,14 @@ so the PR body is not a durable home for a breaking-change note.
   `HPTTL` give Valkey's argument errors there: `syntax error` for a wrong
   `numfields`, and no check of the `FIELDS` keyword ([#651]). On Redis they check
   the key's type before their other arguments.
+- HyperLogLogs are stored as real Redis stores them ([#664]): the `HYLL` header
+  with its cached count, `MurmurHash64A`, and the sparse encoding up to
+  `hll-sparse-max-bytes`, then the dense one. `GET`, `STRLEN` and `DUMP` of a
+  key built by `PFADD` / `PFMERGE` answer the real bytes on every profile,
+  `PFCOUNT` gives the real estimate, and values from a real server work after
+  `SET` or `RESTORE`, both ways. A corrupted sparse value is `INVALIDOBJ
+  Corrupted HLL object detected`. The mock used to keep 16384 bytes of its own.
+- `CONFIG GET` / `CONFIG SET` know `hll-sparse-max-bytes` ([#664]).
 - `HRANDFIELD` and `ZRANDMEMBER` with a count that covers the collection reply it
   in the server's order instead of shuffled ([#706]): a hash in insertion order, a
   sorted set from the highest rank down. A smaller count replies its sample in

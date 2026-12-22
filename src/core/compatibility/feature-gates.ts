@@ -950,4 +950,14 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // Probed with --requirepass on redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4,
   // 8.0.0 and valkey-server 8.0.0, 9.0.0 (#649).
   'auth.before-command-lookup': { valkey: '9.0.0' },
+  // PFMERGE and a PFCOUNT of several keys refuse a sparse HyperLogLog with VAL
+  // opcodes after its last register (INVALIDOBJ), which `hllMerge` and
+  // `hllSparseToDense` used to ignore: a check of the CVE-2025-32023 patch
+  // releases (valkey@9.0.0 hyperloglog.c:617-682, 1361-1408; absent in the
+  // release before each of these, and never in 7.0). Probed on redis-server
+  // 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey-server 8.0.0, 9.0.0 (#664).
+  'hyperloglog.overflow-check': {
+    redis: ['6.2.19', '7.2.10', '7.4.5', '8.0.3'],
+    valkey: ['7.2.10', '8.0.4', '8.1.3'],
+  },
 }
