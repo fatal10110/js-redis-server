@@ -70,6 +70,9 @@ npx js-redis-server
 # Run on a specific port
 npx js-redis-server --port 6380
 
+# Accept connections from other machines or containers (default: loopback only)
+npx js-redis-server --host 0.0.0.0
+
 # Run a cluster with 3 masters
 npx js-redis-server --cluster --masters 3
 
@@ -97,6 +100,8 @@ Cluster options:
   --base-port <number>   Starting port for cluster nodes (default 30000)
 
 General:
+  --host <address>       Address to bind (default 127.0.0.1; 0.0.0.0 accepts
+                         connections on every interface)
   --compat <preset>       Compatibility profile (or REDIS_COMPAT env)
   -d, --debug            Enable debug logging
   -h, --help             Show help
@@ -310,6 +315,7 @@ createRedisServer(options: CreateRedisServerClusterOptions): Promise<RedisCluste
 
 | Parameter       | Type                    | Default       | Description                                  |
 | :-------------- | :---------------------- | :------------ | :------------------------------------------- |
+| `host`          | `string`                | `'127.0.0.1'` | Address to bind ([details](#bind-host)).     |
 | `port`          | `number`                | `0`           | Bind port (`0` = OS-assigned).               |
 | `databaseCount` | `number`                | `16`          | Logical database count (matches real Redis). |
 | `compatibility` | `CompatibilitySpec`     | `'redis-8.0'` | Redis / Valkey compatibility profile.        |
@@ -320,10 +326,26 @@ createRedisServer(options: CreateRedisServerClusterOptions): Promise<RedisCluste
 | Parameter          | Type                                     | Default       | Description                                      |
 | :----------------- | :--------------------------------------- | :------------ | :----------------------------------------------- |
 | `cluster`          | `{ masters: number; replicas?: number }` | **Required**  | Builds a cluster instead of a standalone server. |
+| `host`             | `string`                                 | `'127.0.0.1'` | Address to bind ([details](#bind-host)).         |
 | `basePort`         | `number`                                 | `0`           | Cluster base port (`0` = each node OS-assigned). |
 | `databasesPerNode` | `number`                                 | `1`           | Databases per cluster node.                      |
 | `compatibility`    | `CompatibilitySpec`                      | `'redis-8.0'` | Redis / Valkey compatibility profile.            |
 | `logger`           | `Pick<Logger, 'error'>`                  | `undefined`   | Optional logger.                                 |
+
+#### Bind host
+
+By default a server accepts connections from its own machine only. Set `host`
+(CLI: `--host`) to bind another address; `createRedisMock` and the cluster
+builders take the same option. The host you set is also what the server reports
+and what cluster nodes announce, with one exception: a wildcard (`0.0.0.0` or
+`::`) accepts connections on every interface but is not an address to connect
+to, so `host`, `url`, `addresses()` and cluster nodes give the loopback address
+(`127.0.0.1` or `::1`) instead.
+
+#### Closing
+
+`close()` stops listening and drops every client still connected, blocked ones
+included, then resolves. Calling it again is harmless.
 
 ---
 
@@ -347,7 +369,7 @@ createRedisCluster(options: RedisClusterOptions): RedisCluster
 | `masters`           | `number`                | **Required**  | Number of master nodes in the cluster.                 |
 | `replicasPerMaster` | `number`                | `0`           | Replicas per master node.                              |
 | `basePort`          | `number`                | **Required**  | Base port range. If `0`, random OS ports are assigned. |
-| `host`              | `string`                | `'127.0.0.1'` | Host address to bind to.                               |
+| `host`              | `string`                | `'127.0.0.1'` | Address to bind and announce ([details](#bind-host)).  |
 | `databasesPerNode`  | `number`                | `1`           | Number of databases per cluster node.                  |
 | `compatibility`     | `CompatibilitySpec`     | `'redis-8.0'` | Redis / Valkey compatibility profile.                  |
 | `logger`            | `Pick<Logger, 'error'>` | `undefined`   | Optional logger.                                       |
@@ -375,6 +397,7 @@ new Resp2Server(options: Resp2ServerOptions)
 | `executor` | `CommandExecutor`       | Yes      | The command executor handling pipeline and execution policies. |
 | `logger`   | `Pick<Logger, 'error'>` | No       | Optional logger for error logging.                             |
 | `nodeRole` | `RedisClusterNodeRole`  | No       | Cluster role; a replica redirects keyed commands to master.    |
+| `host`     | `string`                | No       | Address `listen()` binds. Defaults to `127.0.0.1`.             |
 
 ---
 

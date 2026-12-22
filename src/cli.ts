@@ -1,4 +1,5 @@
 import { createRedisServer } from './mock'
+import { formatHostPort } from './core/network-address'
 import type { Logger } from './logger'
 import type { CompatibilitySpec } from './core/compatibility'
 
@@ -10,6 +11,7 @@ export type CliOptions = {
   masters: number
   slaves: number
   basePort: number
+  host?: string
   compatibility?: CompatibilitySpec
   help: boolean
   debug: boolean
@@ -77,6 +79,15 @@ export function parseArgs(args: string[]): CliOptions {
 
     if (arg === '--slaves') {
       options.slaves = parseInteger(args[++i], '--slaves')
+      continue
+    }
+
+    if (arg === '--host') {
+      const value = args[++i]
+      if (!value) {
+        throw new Error('Missing value for --host')
+      }
+      options.host = value
       continue
     }
 
@@ -158,6 +169,8 @@ Cluster options:
   --base-port <number>   Starting port for cluster nodes (default 30000)
 
 General:
+  --host <address>       Address to bind (default 127.0.0.1; 0.0.0.0 accepts
+                         connections on every interface)
   --compat <preset>       Compatibility profile (or REDIS_COMPAT env)
   -d, --debug            Enable debug logging
   -h, --help             Show help
@@ -170,6 +183,7 @@ async function runSingle(options: CliOptions, logger: Logger) {
 
   const { server } = await createRedisServer({
     port: options.port,
+    host: options.host,
     compatibility: resolveCliCompatibility(options),
     logger,
   })
@@ -195,11 +209,14 @@ async function runCluster(options: CliOptions, logger: Logger) {
   const cluster = await createRedisServer({
     cluster: { masters: options.masters, replicas: options.slaves },
     basePort: options.basePort,
+    host: options.host,
     compatibility: resolveCliCompatibility(options),
     logger,
   })
 
-  const nodes = cluster.nodes.map(n => `${n.id} ${n.host}:${n.port}`).join(', ')
+  const nodes = cluster.nodes
+    .map(n => `${n.id} ${formatHostPort(n.host, n.port)}`)
+    .join(', ')
   logger.info(`Cluster nodes: ${nodes}`)
 
   const shutdown = async () => {

@@ -23,6 +23,10 @@ export type RedisClusterOptions = {
   masters: number
   replicasPerMaster?: number
   basePort: number
+  /**
+   * Address the nodes announce (`MOVED`, `CLUSTER SLOTS`, ...). A socket-backed
+   * cluster also binds it. Defaults to `127.0.0.1`.
+   */
   host?: string
   databasesPerNode?: number
   replicaUpdateDelayMs?: number

@@ -2,7 +2,11 @@ import { Server, Socket, createServer } from 'net'
 import type { CommandExecutor } from '../../command-executor'
 import type { Logger } from '../../../logger'
 import type { RedisClusterNodeRole, RedisServerState } from '../../../state'
-import { formatHostPort, formatSocketAddressParts } from '../../network-address'
+import {
+  DEFAULT_HOST,
+  formatHostPort,
+  formatSocketAddressParts,
+} from '../../network-address'
 import { attachSession } from '../attach-session'
 import { SocketConnectionTransport } from '../socket-connection-transport'
 
@@ -11,21 +15,31 @@ export type Resp2ServerOptions = {
   executor: CommandExecutor
   logger?: Pick<Logger, 'error'>
   nodeRole?: RedisClusterNodeRole
+  /** Address or host name to bind. Defaults to `127.0.0.1` (loopback only). */
+  host?: string
 }
 
 export class Resp2Server {
   readonly server: Server
+  /** The host {@link listen} binds, as configured. */
+  readonly host: string
 
   private readonly state: RedisServerState
   private readonly executor: CommandExecutor
   private readonly logger?: Pick<Logger, 'error'>
   private readonly nodeRole?: RedisClusterNodeRole
+  private readonly sockets = new Set<Socket>()
+  /** The {@link listen} / {@link close} in progress, if any. */
+  private listening?: Promise<void>
+  private closing?: Promise<void>
 
   constructor(options: Resp2ServerOptions) {
     this.state = options.server
     this.executor = options.executor
     this.logger = options.logger
     this.nodeRole = options.nodeRole
+    // `||`: Node binds every interface for an empty host.
+    this.host = options.host || DEFAULT_HOST
 
     this.server = createServer({ keepAlive: true })
       .on('error', err => this.logger?.error(err))
@@ -33,7 +47,7 @@ export class Resp2Server {
   }
 
   listen(port?: number): Promise<void> {
-    return new Promise((resolve, reject) => {
+    this.listening = new Promise<void>((resolve, reject) => {
       const onError = (err: Error) => {
         this.server.removeListener('listening', onListening)
         reject(err)
@@ -45,25 +59,44 @@ export class Resp2Server {
 
       this.server.once('error', onError)
       this.server.once('listening', onListening)
-      this.server.listen(port)
+      this.server.listen(port, this.host)
+    }).finally(() => {
+      this.listening = undefined
     })
+    return this.listening
   }
 
+  /**
+   * Stop listening, drop every connection as an exiting server does, and
+   * release the state. Safe to call again, or before {@link listen}.
+   */
   close(): Promise<void> {
-    return new Promise((resolve, reject) =>
-      this.server.close(err => {
-        this.state.close()
-        if (err) {
-          reject(err)
-          return
-        }
-        resolve()
-      }),
-    )
+    this.closing ??= this.shutDown().finally(() => {
+      this.closing = undefined
+    })
+    return this.closing
   }
 
+  private async shutDown(): Promise<void> {
+    // Node resolves the host before it binds, so closing now would leave the
+    // listen in progress to bind afterwards.
+    if (this.listening) {
+      await this.listening.catch(() => {})
+    }
+
+    await new Promise<void>(resolve => {
+      // The only error Node reports here is ERR_SERVER_NOT_RUNNING.
+      this.server.close(() => resolve())
+      for (const socket of this.sockets) {
+        socket.destroy()
+      }
+    })
+    this.state.close()
+  }
+
+  /** The bound `host:port`. */
   getAddress(): string {
-    return formatHostPort('127.0.0.1', this.getPort())
+    return formatHostPort(this.host, this.getPort())
   }
 
   getPort(): number {
@@ -75,6 +108,12 @@ export class Resp2Server {
   }
 
   private handleConnection(socket: Socket) {
+    this.sockets.add(socket)
+    socket.once('close', () => this.sockets.delete(socket))
+    // As Redis does (`connEnableTcpNoDelay`): Nagle's algorithm would hold a
+    // second small write until the client's delayed ACK, about 40 ms.
+    socket.setNoDelay(true)
+
     const transport = new SocketConnectionTransport(socket)
     // Fire-and-forget: the returned `done` promise already swallows and logs
     // its own errors, and the session tears itself down when the socket closes.

@@ -1,6 +1,7 @@
 import { describe, test } from 'node:test'
 import assert from 'node:assert'
 import {
+  connectableHost,
   formatHostPort,
   formatSocketAddressParts,
 } from '../src/core/network-address'
@@ -20,6 +21,13 @@ describe('network address formatting', () => {
       formatSocketAddressParts('2001:db8::1', 52967),
       '[2001:db8::1]:52967',
     )
+  })
+
+  test('maps a wildcard bind host to the loopback of its family', () => {
+    assert.strictEqual(connectableHost('0.0.0.0'), '127.0.0.1')
+    assert.strictEqual(connectableHost('::'), '::1')
+    assert.strictEqual(connectableHost('192.0.2.1'), '192.0.2.1')
+    assert.strictEqual(connectableHost('redis.test'), 'redis.test')
   })
 
   test('returns an address without a port when the socket has no remote port', () => {
