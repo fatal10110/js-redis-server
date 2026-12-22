@@ -197,9 +197,7 @@ export class RedisServerState {
   publish(channel: Buffer, message: Buffer): number {
     const receivers = this.pubsubBroker.publish(channel, message)
     for (const peer of this.clusterPeers) {
-      void peer.receiveClusterMessage(() =>
-        peer.pubsubBroker.publish(channel, message),
-      )
+      void peer.runInTurn(() => peer.pubsubBroker.publish(channel, message))
     }
     return receivers
   }
@@ -211,21 +209,19 @@ export class RedisServerState {
   spublish(channel: Buffer, message: Buffer): number {
     const receivers = this.pubsubBroker.spublish(channel, message)
     for (const peer of this.shardPeers) {
-      void peer.receiveClusterMessage(() =>
-        peer.pubsubBroker.spublish(channel, message),
-      )
+      void peer.runInTurn(() => peer.pubsubBroker.spublish(channel, message))
     }
     return receivers
   }
 
   /**
-   * A message off the cluster bus. Like any other event of a single-threaded
-   * server it is handled between two commands, hence the turn.
+   * Run `work` under this server's turn, so it never interleaves with a
+   * command: a message off the cluster bus, seeding, a flush from the mock.
    */
-  private async receiveClusterMessage(deliver: () => void): Promise<void> {
+  async runInTurn(work: () => void): Promise<void> {
     const turn = await this.turnQueue.waitTurn()
     try {
-      deliver()
+      work()
     } finally {
       turn.release()
     }
@@ -301,6 +297,16 @@ export class RedisServerState {
         database.flush()
       }
     })
+  }
+
+  /**
+   * Put the CONFIG parameters kept on this object back to their defaults. The
+   * others live with CONFIG, whose `resetConfig` resets both.
+   */
+  resetSettings(): void {
+    this.notifyKeyspaceEvents = new Set()
+    this.protoMaxBulkLen = DEFAULT_PROTO_MAX_BULK_LEN
+    this.maxClients = DEFAULT_MAX_CLIENTS
   }
 
   sweepExpired(now = Date.now()): number {

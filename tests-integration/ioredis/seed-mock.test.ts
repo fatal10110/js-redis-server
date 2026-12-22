@@ -83,6 +83,21 @@ describe('createRedisMock seed readback via ioredis (standalone)', () => {
     await mock.flush()
     assert.strictEqual(await client.get('user:1'), null)
   })
+
+  test('reset() also restores the config and forgets the scripts', async () => {
+    await mock.seed([{ key: 'user:1', type: 'string', value: 'alice' }])
+    await client.config('SET', 'notify-keyspace-events', 'AKE')
+    const sha = (await client.script('LOAD', 'return 1')) as string
+    assert.deepStrictEqual(await client.script('EXISTS', sha), [1])
+
+    await mock.reset()
+    assert.strictEqual(await client.get('user:1'), null)
+    assert.deepStrictEqual(
+      await client.config('GET', 'notify-keyspace-events'),
+      ['notify-keyspace-events', ''],
+    )
+    assert.deepStrictEqual(await client.script('EXISTS', sha), [0])
+  })
 })
 
 describe('createRedisMock seed readback via ioredis (cluster)', () => {

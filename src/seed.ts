@@ -2,13 +2,18 @@ import type { RedisCluster } from './cluster-server'
 import { hashEncodingRules } from './commands/hashes'
 import { setEncodingRules } from './commands/sets'
 import { zsetEncodingRules } from './commands/zsets/helpers'
-import type { RedisDatabase, RedisServerState } from './state'
+import { RedisDatabase, type RedisServerState } from './state'
 
 /**
  * Public seeding contract for {@link RedisMock}. Callers describe data with
  * plain keys/types/values (plus optional `ttlMs` and `db`); the mock owns the
  * conversion into the internal {@link RedisDataValue} representation and the
  * placement onto the right database (and, in cluster mode, the right node).
+ *
+ * An entry replaces its key, value and TTL, whatever the key held: seeding the
+ * same entries again gives the same state. In one batch the last entry for a
+ * key wins, and an empty collection leaves no key, as Redis has none. A batch
+ * with an invalid entry is rejected before any of it is written.
  *
  * Streams are intentionally not seedable yet — their public entry shape (entry
  * ids, fields, consumer groups) is not finalized, and exposing the internal
@@ -51,107 +56,195 @@ export type SeedEntry =
       db?: number
     }
 
-function toBuffer(value: string | number): Buffer {
-  return Buffer.from(typeof value === 'number' ? String(value) : value)
+/** An entry checked and converted, so that writing it cannot fail. */
+type PlannedEntry = {
+  key: Buffer
+  db: RedisDatabase
+  ttlMs?: number
+  /** Stores the entry's value under its key in an empty database. */
+  store: (db: RedisDatabase) => void
 }
 
-function writeEntry(
-  db: RedisDatabase,
-  entry: SeedEntry,
-  server: RedisServerState,
-): void {
-  const key = Buffer.from(entry.key)
+function invalidValue(entry: SeedEntry, expected: string): Error {
+  return new Error(
+    `Invalid ${entry.type} value for key "${entry.key}": expected ${expected}`,
+  )
+}
 
+function isScalar(value: unknown): value is string | number {
+  return typeof value === 'string' || typeof value === 'number'
+}
+
+function toBuffer(value: string | number): Buffer {
+  return Buffer.from(String(value))
+}
+
+function keyBuffer(entry: SeedEntry): Buffer {
+  const key: unknown = entry.key
+  if (typeof key !== 'string') {
+    throw new Error(`Invalid seed key ${String(key)}: expected a string`)
+  }
+  return Buffer.from(key)
+}
+
+/** The items of a list or set entry. */
+function parseItems(entry: SeedEntry & { type: 'list' | 'set' }): Buffer[] {
+  const items: unknown = entry.value
+  if (!Array.isArray(items) || !items.every(isScalar)) {
+    throw invalidValue(entry, 'an array of strings and numbers')
+  }
+  return items.map(toBuffer)
+}
+
+/** The `[name, value]` pairs of a hash or zset entry. */
+function parsePairs(
+  entry: SeedEntry & { type: 'hash' | 'zset' },
+): [string, unknown][] {
+  const value: unknown = entry.value
+  // An array or a Map has no such pairs: `Object.entries` would misread it.
+  if (typeof value !== 'object' || value === null || Symbol.iterator in value) {
+    throw invalidValue(entry, 'a plain object')
+  }
+  return Object.entries(value)
+}
+
+/** Checks the entry's value against its type; the result stores it. */
+function planValue(
+  entry: SeedEntry,
+  key: Buffer,
+  server: RedisServerState,
+): PlannedEntry['store'] {
   switch (entry.type) {
-    case 'string':
-      db.setString(key, toBuffer(entry.value))
-      break
+    case 'string': {
+      if (!isScalar(entry.value)) {
+        throw invalidValue(entry, 'a string or a number')
+      }
+      const value = toBuffer(entry.value)
+      return db => db.setString(key, value)
+    }
     case 'hash': {
       // Seeded like `HSET key ...pairs`, so a large one is a hashtable (#657).
-      const pairs = Object.entries(entry.value).map(([field, value]) => ({
-        field: Buffer.from(field),
-        value: toBuffer(value),
-      }))
-      const rules = hashEncodingRules(server)
-      db.updateHash(key, hash => {
-        hash.prepareForAdd(pairs, rules)
-        for (const { field, value } of pairs) {
-          hash.setField(field, value, {}, rules)
+      const pairs = parsePairs(entry).map(([field, value]) => {
+        if (!isScalar(value)) {
+          throw invalidValue(entry, `a string or a number in field "${field}"`)
         }
+        return { field: Buffer.from(field), value: toBuffer(value) }
       })
-      break
+      return db => {
+        const rules = hashEncodingRules(server)
+        db.updateHash(key, hash => {
+          hash.prepareForAdd(pairs, rules)
+          for (const { field, value } of pairs) {
+            hash.setField(field, value, {}, rules)
+          }
+        })
+      }
     }
-    case 'list':
-      db.updateList(key, list => {
-        list.pushRight(entry.value.map(toBuffer))
-      })
-      break
+    case 'list': {
+      const items = parseItems(entry)
+      return db => {
+        db.updateList(key, list => {
+          list.pushRight(items)
+        })
+      }
+    }
     case 'set': {
       // Seeded like `SADD key ...members`, so an integer set is an intset.
-      const members = entry.value.map(toBuffer)
-      if (members.length === 0) break
-      const rules = setEncodingRules(server)
-      db.updateSet(key, set => {
-        set.prepareForAdd(members[0], members.length, rules)
-        for (const member of members) {
-          set.addMember(member, rules)
-        }
-      })
-      break
+      const members = parseItems(entry)
+      return db => {
+        if (members.length === 0) return
+        const rules = setEncodingRules(server)
+        db.updateSet(key, set => {
+          set.prepareForAdd(members[0], members.length, rules)
+          for (const member of members) {
+            set.addMember(member, rules)
+          }
+        })
+      }
     }
     case 'zset': {
       // Seeded like `ZADD key ...pairs`, so a large one is a skiplist (#512).
-      const pairs = Object.entries(entry.value)
-      if (pairs.length === 0) break
-      const rules = zsetEncodingRules(server)
-      db.updateSortedSet(key, zset => {
-        zset.prepareForAdd(
-          pairs.map(([member]) => Buffer.from(member)),
-          rules,
-        )
-        for (const [member, score] of pairs) {
-          zset.addScore(Buffer.from(member), score, rules)
+      const pairs = parsePairs(entry).map(([member, score]) => {
+        if (typeof score !== 'number' || Number.isNaN(score)) {
+          throw new Error(
+            `Invalid zset score ${String(score)} for member "${member}" of key "${entry.key}"`,
+          )
         }
+        return { member: Buffer.from(member), score }
       })
-      break
+      return db => {
+        if (pairs.length === 0) return
+        const rules = zsetEncodingRules(server)
+        db.updateSortedSet(key, zset => {
+          zset.prepareForAdd(
+            pairs.map(({ member }) => member),
+            rules,
+          )
+          for (const { member, score } of pairs) {
+            zset.addScore(member, score, rules)
+          }
+        })
+      }
     }
-  }
-
-  if (entry.ttlMs !== undefined) {
-    if (!Number.isFinite(entry.ttlMs) || entry.ttlMs <= 0) {
-      throw new Error(`Invalid ttlMs ${entry.ttlMs} for key "${entry.key}"`)
+    default: {
+      const { type, key: name } = entry as { type: unknown; key: string }
+      throw new Error(
+        `Unsupported seed type "${String(type)}" for key "${name}"`,
+      )
     }
-    db.expire(key, Date.now() + entry.ttlMs)
   }
 }
 
-/**
- * Run `write` under the server's serialization turn so seeding never
- * interleaves with an in-flight command.
- */
-async function withServerTurn(
-  state: RedisServerState,
-  write: () => void,
-): Promise<void> {
-  const turn = await state.turnQueue.waitTurn()
-  try {
-    write()
-  } finally {
-    turn.release()
+function planEntry(entry: SeedEntry, server: RedisServerState): PlannedEntry {
+  const { ttlMs } = entry
+  // Whole milliseconds, like PX, small enough for an exact deadline.
+  if (
+    ttlMs !== undefined &&
+    !(ttlMs > 0 && Number.isSafeInteger(ttlMs + Date.now()))
+  ) {
+    throw new Error(`Invalid ttlMs ${ttlMs} for key "${entry.key}"`)
   }
+
+  const key = keyBuffer(entry)
+  return {
+    key,
+    db: server.getDatabase(entry.db ?? 0),
+    ttlMs,
+    store: planValue(entry, key, server),
+  }
+}
+
+/** Writes a batch, all under one server turn so that no client sees half. */
+function writeEntries(
+  state: RedisServerState,
+  entries: readonly PlannedEntry[],
+): Promise<void> {
+  return state.runInTurn(() => {
+    for (const { key, db, ttlMs, store } of entries) {
+      // Built aside, then stored whole: one write that replaces the key.
+      const scratch = new RedisDatabase(db.id)
+      store(scratch)
+      const value = scratch.get(key)
+      if (value === null) {
+        db.delete(key)
+        continue
+      }
+      db.set(key, value, {
+        expiresAt: ttlMs === undefined ? undefined : Date.now() + ttlMs,
+        expireEvent: true,
+      })
+    }
+  })
 }
 
 export async function seedStandalone(
   state: RedisServerState,
   entries: readonly SeedEntry[],
 ): Promise<void> {
-  // One turn covers every database, so the whole batch lands atomically: no
-  // client observes a half-applied seed.
-  await withServerTurn(state, () => {
-    for (const entry of entries) {
-      writeEntry(state.getDatabase(entry.db ?? 0), entry, state)
-    }
-  })
+  await writeEntries(
+    state,
+    entries.map(entry => planEntry(entry, state)),
+  )
 }
 
 /**
@@ -170,9 +263,10 @@ export async function seedCluster(
   cluster: SeedClusterTarget,
   entries: readonly SeedEntry[],
 ): Promise<void> {
+  // The whole batch is planned before any node is written to.
+  const batches = new Map<RedisServerState, PlannedEntry[]>()
   for (const entry of entries) {
-    const key = Buffer.from(entry.key)
-    const slot = cluster.topology.calculateSlot(key)
+    const slot = cluster.topology.calculateSlot(keyBuffer(entry))
     const owner = cluster.topology.getSlotOwner(slot)
     if (!owner) {
       throw new Error(
@@ -185,14 +279,14 @@ export async function seedCluster(
       throw new Error(`Missing node handle for slot owner ${owner.id}`)
     }
 
-    // Writing into the master's keyspace fires mutation events that the
-    // existing replication links propagate to replicas — no extra work here.
-    await withServerTurn(handle.server, () =>
-      writeEntry(
-        handle.server.getDatabase(entry.db ?? 0),
-        entry,
-        handle.server,
-      ),
-    )
+    const batch = batches.get(handle.server) ?? []
+    batch.push(planEntry(entry, handle.server))
+    batches.set(handle.server, batch)
   }
+
+  // Writing into the master's keyspace fires mutation events that the
+  // existing replication links propagate to replicas — no extra work here.
+  await Promise.all(
+    Array.from(batches, ([server, batch]) => writeEntries(server, batch)),
+  )
 }

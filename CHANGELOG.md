@@ -357,6 +357,20 @@ so the PR body is not a durable home for a breaking-change note.
 - `HELLO` on Redis 7.2+ and Valkey reads all its options before it authenticates
   ([#668]): an invalid `SETNAME` or a bad option is answered instead of `NOAUTH`
   or `WRONGPASS`, and leaves the client unauthenticated.
+- `seed()` checks the whole batch before it writes any of it ([#716]), on a
+  cluster across every node: an invalid entry used to leave the entries before it
+  in place, and a bad `ttlMs` its own key without a TTL. It now also refuses what
+  it stored or skipped silently: an unknown `type`, a `NaN` or non-number zset
+  score, a fractional `ttlMs`, and a key or value that does not fit the
+  `SeedEntry` type.
+- Seeding a key again replaces its value and TTL for every type, whatever the key
+  held ([#716]). A list used to append, a hash, set or zset to merge, and a key of
+  another type to fail with `WRONGTYPE`. The last entry for a key in one batch
+  wins, and an empty collection leaves no key.
+- `mock.reset()` also puts the `CONFIG SET` parameters back to their defaults and
+  empties the script cache, on every cluster node ([#716]); `mock.flush()` still
+  clears the data only, as `FLUSHALL` does. Both now wait for the running command
+  to finish, like `seed()`.
 
 ### Added
 
@@ -2934,6 +2948,7 @@ requests they contain.
 [#718]: https://github.com/fatal10110/js-redis-server/issues/718
 [#649]: https://github.com/fatal10110/js-redis-server/issues/649
 [#668]: https://github.com/fatal10110/js-redis-server/issues/668
+[#716]: https://github.com/fatal10110/js-redis-server/issues/716
 [#691]: https://github.com/fatal10110/js-redis-server/issues/691
 [#708]: https://github.com/fatal10110/js-redis-server/issues/708
 [#687]: https://github.com/fatal10110/js-redis-server/issues/687

@@ -596,6 +596,12 @@ function configStoreFor(server: object): Map<string, string> {
   return store
 }
 
+/** Puts every parameter CONFIG SET can change back to its default. */
+export function resetConfig(server: RedisServerState): void {
+  configStores.delete(server)
+  server.resetSettings()
+}
+
 const SET_MAX_INTSET_ENTRIES_DEFAULT = 512
 
 /**

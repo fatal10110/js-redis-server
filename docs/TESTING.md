@@ -19,7 +19,8 @@ use `seed()` and `flush()` explicitly when needed; data is not reset automatical
 | `host` / `port` / `url` | Connection coordinates of the (first) node.                                         |
 | `addresses()`           | `{ host, port }[]` — one entry standalone, every node for cluster. Client-agnostic. |
 | `seed(entries)`         | Preload data (see [Seeding](#seeding)).                                             |
-| `flush()` / `reset()`   | Clear all keyspace data between tests.                                              |
+| `flush()`               | Clear all keyspace data between tests.                                              |
+| `reset()`               | `flush()`, plus `CONFIG SET` values back to defaults and the script cache emptied.  |
 | `close()`               | Shut down the server / cluster, dropping clients still connected.                   |
 | `state` / `nodes`       | Escape hatches to the underlying `RedisServerState` / node handles.                 |
 
@@ -98,7 +99,8 @@ test('increments a seeded counter', async () => {
 ```
 
 Prefer a fresh `createRedisMock()` per test for full isolation; to reuse one
-instance across a file, call `await mock.flush()` in `afterEach` instead.
+instance across a file, call `await mock.flush()` in `afterEach` instead, or
+`await mock.reset()` when tests also change the config or load scripts.
 
 ### Cluster mocks
 
@@ -244,6 +246,12 @@ type SeedEntry =
       db?: number
     }
 ```
+
+The whole batch is checked first: an entry that does not fit its type, a `NaN`
+score, or a `ttlMs` that is not a positive whole number rejects the call, and
+nothing is written. Each entry replaces its key, value and TTL, whatever the key
+held, so seeding the same batch again gives the same state. The last entry for a
+key wins, and an empty collection leaves no key.
 
 `db` selects the logical database (standalone mocks). Streams are not seedable
 yet. For anything beyond these shapes, drive your client directly or reach for
