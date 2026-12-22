@@ -2606,12 +2606,14 @@ function encodeArguments(args: readonly NodeRedisCommandArgument[]): Buffer[] {
  * `Buffer.from` alone is not narrow enough: it happily converts arrays and
  * TypedArrays that node-redis rejects. Hence the explicit check, whose message
  * mirrors the encoder's.
+ *
+ * A `Buffer` is copied, since commands store their arguments (#709). That
+ * happens here, when the command is written, and not when it is issued or
+ * queued: node-redis encodes that late too, so a change the caller makes
+ * before then is sent.
  */
 function toBuffer(arg: NodeRedisCommandArgument, index = 0): Buffer {
-  if (Buffer.isBuffer(arg)) {
-    return arg
-  }
-  if (typeof arg !== 'string') {
+  if (typeof arg !== 'string' && !Buffer.isBuffer(arg)) {
     throw new TypeError(
       `"arguments[${index}]" must be of type "string | Buffer", got ${typeof arg} instead.`,
     )

@@ -390,9 +390,11 @@ describe('redisErrorText', () => {
 })
 
 describe('toRedisArgument', () => {
-  test('passes Buffers through and stringifies strings and numbers', () => {
+  test('copies Buffers and stringifies strings and numbers', () => {
     const buffer = Buffer.from('b')
-    assert.strictEqual(toRedisArgument(buffer), buffer)
+    const argument = toRedisArgument(buffer)
+    assert.deepStrictEqual(argument, buffer)
+    assert.notStrictEqual(argument, buffer)
     assert.deepStrictEqual(toRedisArgument('s'), Buffer.from('s'))
     // The `number` branch exists for InMemoryRedisClient only — the node-redis
     // facade keeps its own narrower coercion so it throws like the real client.
