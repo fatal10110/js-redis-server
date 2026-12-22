@@ -41,8 +41,44 @@ export type RedisMonitorContext = {
   readonly deferredEvents?: RedisMonitorCommandEvent[]
 }
 
+/**
+ * CLIENT REPLY state of one connection, as real Redis' client flags:
+ * `CLIENT_REPLY_OFF`, `CLIENT_REPLY_SKIP` (this command's reply is dropped)
+ * and `CLIENT_REPLY_SKIP_NEXT` (set by CLIENT REPLY SKIP, armed for the next
+ * command when this one is done).
+ */
+export type ClientReplyState = {
+  off: boolean
+  skip: boolean
+  skipNext: boolean
+}
+
+/**
+ * What commands record about a client. It lives on the session, not in a
+ * module: the root and `/core` bundles each have their own copy of every
+ * module, and a client of one server must look the same to both (#767).
+ */
+export type ClientAttributes = {
+  /** CLIENT SETNAME; `null` without a name. */
+  name: Buffer | null
+  /** CLIENT SETINFO LIB-NAME / LIB-VER. */
+  libraryName: Buffer | null
+  libraryVersion: Buffer | null
+  noEvict: boolean
+  noTouch: boolean
+  /** How many of the client's commands are blocked on keys. */
+  blockedCommands: number
+  readonly reply: ClientReplyState
+}
+
 export interface RedisClientSession {
   readonly id: string
+  /**
+   * CLIENT ID: a counter of the server's, taken as the client connects and
+   * never reused.
+   */
+  readonly clientId: number
+  readonly attributes: ClientAttributes
   readonly clientAddress?: string
   readonly connectedAtMs: number
   readonly selectedDatabase: number

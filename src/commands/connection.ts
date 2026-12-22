@@ -36,7 +36,7 @@ import {
 } from './container-help'
 import { isClientBlocked } from './blocking'
 import { resetClientReplyMode, setClientReplyMode } from '../core/client-reply'
-import { findClientById, getClientId } from '../core/client-id'
+import { findClientById } from '../core/client-id'
 import type { ClientPauseMode } from '../state/client-pause'
 import type { ClientTrackingTable } from '../state/client-tracking'
 import {
@@ -52,11 +52,6 @@ const MASTER_REPLID = '0000000000000000000000000000000000000000'
 // There is no persistence, so LASTSAVE reports the process/server start time.
 const serverStartTimeSeconds = Math.floor(Date.now() / 1000)
 
-const clientNames = new WeakMap<RedisClientSession, Buffer>()
-const clientLibraryNames = new WeakMap<RedisClientSession, Buffer>()
-const clientLibraryVersions = new WeakMap<RedisClientSession, Buffer>()
-const noEvictClients = new WeakSet<RedisClientSession>()
-const noTouchClients = new WeakSet<RedisClientSession>()
 const INVALID_CLIENT_NAME_MESSAGE =
   'Client names cannot contain spaces, newlines or special characters.'
 
@@ -73,12 +68,7 @@ function assertValidClientName(name: Buffer): void {
 function setClientName(session: RedisClientSession, name: Buffer): void {
   assertValidClientName(name)
 
-  if (name.length === 0) {
-    clientNames.delete(session)
-    return
-  }
-
-  clientNames.set(session, name)
+  session.attributes.name = name.length === 0 ? null : name
 }
 
 function redisMode(ctx: RedisExecutionContext): string {
@@ -332,14 +322,14 @@ function formatClientLine(
   profile: CompatibilityProfile,
   tracking: ClientTrackingTable,
 ): string {
-  const name = clientNames.get(session)?.toString() ?? ''
+  const { name, libraryName, libraryVersion } = session.attributes
   const redis7 = profile.has('client.list.redis7-fields')
   const fields = [
-    `id=${getClientId(session)}`,
+    `id=${session.clientId}`,
     `addr=${clientPeerAddress(session)}`,
     `laddr=${clientLocalAddress(session)}`,
     `fd=${session.fd ?? -1}`,
-    `name=${name}`,
+    `name=${name?.toString() ?? ''}`,
     `age=${clientAgeSeconds(session)}`,
     `idle=${clientIdleSeconds(session)}`,
     `flags=${clientFlags(session, tracking)}`,
@@ -378,8 +368,8 @@ function formatClientLine(
   }
   if (profile.has('client.setinfo')) {
     fields.push(
-      `lib-name=${clientLibraryNames.get(session)?.toString() ?? ''}`,
-      `lib-ver=${clientLibraryVersions.get(session)?.toString() ?? ''}`,
+      `lib-name=${libraryName?.toString() ?? ''}`,
+      `lib-ver=${libraryVersion?.toString() ?? ''}`,
     )
   }
   if (profile.has('client.list.io-thread')) {
@@ -414,8 +404,8 @@ function clientFlags(
   if (session.isWatchDirty()) flags += 'd'
   if (session.closePending) flags += 'c'
   if (session.clusterReadOnly) flags += 'r'
-  if (noEvictClients.has(session)) flags += 'e'
-  if (noTouchClients.has(session)) flags += 'T'
+  if (session.attributes.noEvict) flags += 'e'
+  if (session.attributes.noTouch) flags += 'T'
   return flags === '' ? 'N' : flags
 }
 
@@ -801,10 +791,7 @@ function matchesClientFilter(
   if (filter.type !== undefined && clientType(session) !== filter.type) {
     return false
   }
-  if (
-    filter.ids !== undefined &&
-    !filter.ids.has(BigInt(getClientId(session)))
-  ) {
+  if (filter.ids !== undefined && !filter.ids.has(BigInt(session.clientId))) {
     return false
   }
   if (filter.skipMe && session === currentSession) {
@@ -1182,7 +1169,7 @@ export const clientCommand = defineCommand({
         0,
         ctx.server.profile,
       )
-      return bulk(clientNames.get(ctx.session) ?? null)
+      return bulk(ctx.session.attributes.name)
     }
 
     if (subcommand === 'setinfo') {
@@ -1203,9 +1190,9 @@ export const clientCommand = defineCommand({
       )
       const attribute = asciiLowerCase(args.args[0].toString())
       if (attribute === 'lib-name') {
-        clientLibraryNames.set(ctx.session, args.args[1])
+        ctx.session.attributes.libraryName = args.args[1]
       } else if (attribute === 'lib-ver') {
-        clientLibraryVersions.set(ctx.session, args.args[1])
+        ctx.session.attributes.libraryVersion = args.args[1]
       }
       return ok()
     }
@@ -1228,11 +1215,11 @@ export const clientCommand = defineCommand({
       )
       const mode = asciiLowerCase(args.args[0].toString())
       if (mode === 'on') {
-        noEvictClients.add(ctx.session)
+        ctx.session.attributes.noEvict = true
         return ok()
       }
       if (mode === 'off') {
-        noEvictClients.delete(ctx.session)
+        ctx.session.attributes.noEvict = false
         return ok()
       }
 
@@ -1257,11 +1244,11 @@ export const clientCommand = defineCommand({
       )
       const mode = asciiLowerCase(args.args[0].toString())
       if (mode === 'on') {
-        noTouchClients.add(ctx.session)
+        ctx.session.attributes.noTouch = true
         return ok()
       }
       if (mode === 'off') {
-        noTouchClients.delete(ctx.session)
+        ctx.session.attributes.noTouch = false
         return ok()
       }
 
@@ -1352,7 +1339,7 @@ export const clientCommand = defineCommand({
         0,
         ctx.server.profile,
       )
-      return integer(getClientId(ctx.session))
+      return integer(ctx.session.clientId)
     }
 
     if (subcommand === 'info') {
@@ -1493,7 +1480,7 @@ export const helloCommand = defineCommand({
       [value('server'), value(ctx.server.profile.flavor)],
       [value('version'), value(ctx.server.profile.version)],
       [value('proto'), RedisValue.integer(version)],
-      [value('id'), RedisValue.integer(getClientId(ctx.session))],
+      [value('id'), RedisValue.integer(ctx.session.clientId)],
       [value('mode'), value(redisMode(ctx))],
       [value('role'), value(ctx.nodeRole ?? 'master')],
       [value('modules'), RedisValue.array([])],
@@ -1563,11 +1550,12 @@ export const resetCommand = defineCommand({
   flags: ['admin', 'subscribed', 'transaction', 'noscript'],
   keys: () => [],
   execute: (_args, ctx) => {
-    clientNames.delete(ctx.session)
-    clientLibraryNames.delete(ctx.session)
-    clientLibraryVersions.delete(ctx.session)
-    noEvictClients.delete(ctx.session)
-    noTouchClients.delete(ctx.session)
+    const { attributes } = ctx.session
+    attributes.name = null
+    attributes.libraryName = null
+    attributes.libraryVersion = null
+    attributes.noEvict = false
+    attributes.noTouch = false
     resetClientReplyMode(ctx.session)
     ctx.session.resetPushProducers()
     ctx.session.resetPubSub()

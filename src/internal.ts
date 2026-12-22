@@ -23,6 +23,8 @@ export type {
 
 export type {
   RedisClientSession,
+  ClientAttributes,
+  ClientReplyState,
   ClientSessionMode,
   ParkHandler,
   ParkRequest,
