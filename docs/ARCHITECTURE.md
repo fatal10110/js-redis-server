@@ -721,7 +721,10 @@ a cluster fan-out), and `state`/`nodes` escape hatches.
 holding a [`ClientSession`](../src/core/client-session.ts) and calling
 `session.execute` directly, bypassing both the TCP loopback and RESP
 encode/decode. Replies are decoded from `RedisValue` into native JS (integers
-narrowed to `number` when safe; `-ERR` surfaced as `RedisCommandError`).
+narrowed to `number` when safe; `-ERR` surfaced as `RedisCommandError` or the
+subclass for that reply, in place when nested in an array). It honours the
+reply options a transport does: `close` / `disconnect` close the client,
+`omitReply` resolves to `undefined`.
 Push-mode commands (`SUBSCRIBE`, `MONITOR`) return their immediate reply;
 later frames come from `client.pushes()`. It owns its own `RedisServerState` + executor
 (built internally from `databaseCount`/`seed`), so `client.close()` tears them

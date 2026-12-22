@@ -98,7 +98,12 @@ export type ClientDecodeOptions = {
   pushShape: 'items' | 'tagged'
   /** Builds the error thrown for an `error` reply, from its on-the-wire text. */
   error: (text: string, code?: string) => Error
-  /** Return `Buffer`s for bulk-string/verbatim replies instead of utf8 strings. */
+  /**
+   * Return `Buffer`s for bulk-string/verbatim replies instead of utf8 strings.
+   * Each is the caller's own copy: a {@link RedisValue} may hold the very
+   * `Buffer` the keyspace stores, and a client that reads its reply off a
+   * socket can never reach that one (#709).
+   */
   returnBuffers?: boolean
   /**
    * What an `error` *inside* an array, set, map or push becomes. A top-level
@@ -155,9 +160,9 @@ export function decodeRedisValue(
       if (value.value === null) {
         return null
       }
-      return options.returnBuffers ? value.value : value.value.toString('utf8')
+      return decodeBytes(value.value, options)
     case 'verbatim':
-      return options.returnBuffers ? value.value : value.value.toString('utf8')
+      return decodeBytes(value.value, options)
     case 'integer':
       if (typeof value.value !== 'bigint') {
         return value.value
@@ -191,8 +196,7 @@ export function decodeRedisValue(
       if (options.version === 3) {
         return value.value
       }
-      const digits = bigNumberBytes(value)
-      return options.returnBuffers ? digits : digits.toString('utf8')
+      return decodeBytes(bigNumberBytes(value), options)
     }
     case 'array':
     case 'set':
@@ -257,6 +261,14 @@ export function decodeRedisMapEntries(
   return out
 }
 
+/** Bytes as the client reads them; see {@link ClientDecodeOptions.returnBuffers}. */
+function decodeBytes(
+  bytes: Buffer,
+  { returnBuffers }: ClientDecodeOptions,
+): Buffer | string {
+  return returnBuffers ? Buffer.from(bytes) : bytes.toString('utf8')
+}
+
 /** Decode one element of a container, honouring {@link ClientDecodeOptions.nestedErrors}. */
 function decodeNested(
   item: RedisValue,
@@ -294,11 +306,12 @@ export function decodeRedisKey(value: RedisValue): string {
   }
 }
 
-/** Coerce a client-supplied command argument to its wire `Buffer`. */
+/**
+ * Coerce a client-supplied command argument to its wire `Buffer`. Always a new
+ * one: commands store their argument `Buffer`s, and the caller may reuse its
+ * own as soon as the command was sent (#709).
+ */
 export function toRedisArgument(arg: string | number | Buffer): Buffer {
-  if (Buffer.isBuffer(arg)) {
-    return arg
-  }
   return Buffer.from(typeof arg === 'number' ? String(arg) : arg)
 }
 

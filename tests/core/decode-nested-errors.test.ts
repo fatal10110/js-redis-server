@@ -3,6 +3,7 @@ import assert from 'node:assert'
 import { SimpleError } from 'redis'
 import { NODE_REDIS_DECODE_OPTIONS } from '../../src/client-mocks/node-redis-mock'
 import { IN_MEMORY_DECODE_OPTIONS } from '../../src/in-memory-client'
+import { RedisCommandError } from '../../src/core/redis-error'
 import {
   decodeRedisValue,
   decodeRedisMapEntries,
@@ -61,15 +62,19 @@ describe('decodeRedisValue nestedErrors', () => {
     assert.throws(() => decodeRedisValue(err, returning), /^Error: ERR x$/)
   })
 
-  test('the node-redis facade returns nested errors, the in-memory client throws', () => {
+  test('both socketless clients return nested errors, each in its own class', () => {
     const reply: RedisValue = { kind: 'array', items: [one, err] }
     const nodeRedis = decodeRedisValue(reply, {
       ...NODE_REDIS_DECODE_OPTIONS,
       version: 2,
     })
     assert.ok(Array.isArray(nodeRedis) && nodeRedis[1] instanceof SimpleError)
-    assert.throws(() =>
-      decodeRedisValue(reply, { ...IN_MEMORY_DECODE_OPTIONS, version: 2 }),
+    const inMemory = decodeRedisValue(reply, {
+      ...IN_MEMORY_DECODE_OPTIONS,
+      version: 2,
+    })
+    assert.ok(
+      Array.isArray(inMemory) && inMemory[1] instanceof RedisCommandError,
     )
   })
 })

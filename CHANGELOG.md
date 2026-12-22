@@ -253,6 +253,22 @@ so the PR body is not a durable home for a breaking-change note.
   libraries replicate. As on real servers, `EXEC` of a queued `SPUBLISH` is still
   `MOVED` on Redis 7.0 / 7.2, and `SUNSUBSCRIBE` is routed like a keyed command on
   Redis 7.4+.
+- `createInMemoryClient()`, `createInMemoryRedis()` and `createNodeRedisMock()`
+  no longer share memory with the keyspace ([#709]). Reusing a `Buffer` after
+  passing it to RPUSH, SADD, ZADD, HSET, XADD, LSET and others used to change the
+  stored value, and could leave a hash whose HGETALL listed a field HEXISTS
+  denied; with `returnBuffers: true`, so did writing to a `Buffer` read by HGET,
+  HGETALL and the other hash reads. Arguments and replies are now copies, as they
+  are over a socket.
+- `createInMemoryClient()` and `createInMemoryRedis()` connections close as real
+  ones do ([#710]). After `close()`, `QUIT` or `CLIENT KILL` every command rejects
+  with `InMemoryRedisClient is closed`, where a killed connection threw a raw
+  `AbortError` and one that had sent `QUIT` went on answering. A command still
+  waiting for its turn is rejected without being run. `pushes(signal)` no longer
+  leaves a listener behind per call.
+- Errors from those clients are instances of the exported class for the reply
+  (`WrongTypeRedisError`, `UnknownRedisCommandError`, ...), where all were the
+  base `RedisCommandError` ([#710]).
 
 ### Added
 
@@ -286,6 +302,12 @@ so the PR body is not a durable home for a breaking-change note.
   restore instead of a `FUNCTION DUMP` payload, `findFunction()` returns
   `{ fn, source }`, and a library has a `source` where each of its functions had
   a `script`. `load()` refuses a function name another library has ([#694]).
+- `createInMemoryClient()` / `createInMemoryRedis()`: an error inside a reply is
+  returned in its place instead of rejecting the call ([#710]), so `EXEC` with a
+  failing command resolves to every reply, `['OK', WrongTypeRedisError, 2]`, and a
+  script's nested error does too. A command the server does not answer (`CLIENT
+  REPLY OFF` / `SKIP`) resolves to `undefined`. The type `RedisNativeReply` now
+  includes `Error`, and `command()` / `send()` may resolve to `undefined`.
 
 ## [0.5.0] - 2026-11-01
 
@@ -2829,6 +2851,8 @@ requests they contain.
 [#697]: https://github.com/fatal10110/js-redis-server/issues/697
 [#693]: https://github.com/fatal10110/js-redis-server/issues/693
 [#694]: https://github.com/fatal10110/js-redis-server/issues/694
+[#709]: https://github.com/fatal10110/js-redis-server/issues/709
+[#710]: https://github.com/fatal10110/js-redis-server/issues/710
 [unreleased]: https://github.com/fatal10110/js-redis-server/compare/v0.5.0...HEAD
 [0.5.0]: https://github.com/fatal10110/js-redis-server/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/fatal10110/js-redis-server/compare/v0.3.0...v0.4.0
