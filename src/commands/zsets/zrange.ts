@@ -109,7 +109,11 @@ function parseZrangeOptions(
   }
 
   by ??= 'index'
-  if (limit && by === 'index') throw errors.zrangeLimitWithoutBy()
+  // -1 is also the count real Redis starts from when no LIMIT is given: with it
+  // a range by rank takes the LIMIT and ignores it, offset included.
+  if (limit && limit.count !== -1 && by === 'index') {
+    throw errors.zrangeLimitWithoutBy()
+  }
   if (withScores && by === 'lex') throw errors.zrangeWithScoresByLex()
 
   return { by, rev: rev ?? false, limit, withScores }
