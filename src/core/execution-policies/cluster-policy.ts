@@ -9,10 +9,10 @@ import {
   errors,
 } from '../redis-error'
 import { RedisResult } from '../redis-result'
-import type { CommandDefinition } from '../command-definition'
+import type { CommandPlan } from '../command-definition'
 import type { RedisClientSession, ScriptSlotPin } from '../redis-context'
 import type { CompatibilityProfile } from '../compatibility'
-import { isWriteCommand } from '../write-command'
+import { commandTableFlags, isWriteCommand } from '../write-command'
 import type { RedisClusterTopology, RedisDatabase } from '../../state'
 
 export type ClusterPolicyOptions = {
@@ -37,15 +37,16 @@ const PUBLISH_OR_SUBSCRIBE: ReadonlySet<string> = new Set([
  * (`pubsubshard_included`): its channels are not looked up as keys, and a
  * replica serves it for its master's slots without READONLY. Any pub/sub
  * command counts, not only a shard one: that shows in EXEC, which goes by its
- * queue, as the others have no channel to route.
+ * queue, as the others have no channel to route. The flag is the subcommand's
+ * own: `PUBSUB HELP` does not have it.
  */
 function countsAsShardPubSub(
-  definition: CommandDefinition,
+  plan: CommandPlan,
   profile: CompatibilityProfile,
 ): boolean {
   return profile.has('cluster.sunsubscribe-routed-as-key')
-    ? PUBLISH_OR_SUBSCRIBE.has(definition.name)
-    : definition.flags.includes('pubsub')
+    ? PUBLISH_OR_SUBSCRIBE.has(plan.definition.name)
+    : commandTableFlags(plan, profile).includes('pubsub')
 }
 
 /** What EXEC routes the whole queue by, as `getNodeByQuery` does for EXEC. */
@@ -91,10 +92,7 @@ export function createClusterPolicy(
 
       const capabilities = plan.definition.capabilities
       const write = isWriteCommand(plan, ctx.server)
-      const shardPubSub = countsAsShardPubSub(
-        plan.definition,
-        ctx.server.profile,
-      )
+      const shardPubSub = countsAsShardPubSub(plan, ctx.server.profile)
 
       // A replica takes no writes. A script's command is refused before its
       // keys are routed (`scriptVerifyWriteCommandAllow`), a client's after

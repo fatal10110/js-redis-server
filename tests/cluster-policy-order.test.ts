@@ -218,6 +218,9 @@ for (const profile of PROFILES) {
         [['PUBLISH c m', 'SET k 1'], counts ? '[:0,+OK]' : ASK],
         [['GET k', 'PUBLISH c m'], isValkey ? '[nil,:0]' : ASK],
         [['PUBSUB NUMPAT', 'GET k'], isValkey ? '[:0,nil]' : ASK],
+        // The one PUBSUB subcommand without the `pubsub` flag.
+        [['PUBSUB HELP', 'GET k'], ASK],
+        [['GET k', 'PUBSUB HELP'], ASK],
         [['GET {k}x', 'PUBLISH c m', 'GET k'], isValkey ? '[nil,:0,nil]' : ASK],
         [['SUBSCRIBE c', 'GET k'], counts ? '[[subscribe,c,:1],nil]' : ASK],
         [['PSUBSCRIBE c', 'GET k'], counts ? '[[psubscribe,c,:1],nil]' : ASK],
