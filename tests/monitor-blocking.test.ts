@@ -5,10 +5,13 @@ import {
   RedisServerState,
   createRedisCommandExecutor,
 } from '../src/internal'
+import type { CompatibilitySpec } from '../src/internal'
 
 /** A server whose monitor feed is recorded as text argument vectors. */
-function createMonitoredServer(requirepass?: string) {
-  const server = new RedisServerState({ requirepass })
+function createMonitoredServer(
+  options: { requirepass?: string; compatibility?: CompatibilitySpec } = {},
+) {
+  const server = new RedisServerState(options)
   const executor = createRedisCommandExecutor({ compatibility: server.profile })
   const events: string[][] = []
   server.monitorFeed.subscribe(event => {
@@ -29,8 +32,13 @@ function createMonitoredServer(requirepass?: string) {
 const settle = () => new Promise(resolve => setImmediate(resolve))
 
 describe('MONITOR feed of commands that wait or are refused (#713)', () => {
+  // Pinned to redis 7.0: only redis 6.2, 7.0 and valkey 9.0 show a postponed
+  // command when it runs. Redis 7.2+ and valkey 8.x never do, which the mock
+  // does not match yet (#776).
   test('CLIENT PAUSE postpones a command unseen; it is fed when it blocks', async () => {
-    const { events, run, session } = createMonitoredServer()
+    const { events, run, session } = createMonitoredServer({
+      compatibility: 'redis-7.0',
+    })
     const admin = session()
     const blocked = session()
 
@@ -71,7 +79,9 @@ describe('MONITOR feed of commands that wait or are refused (#713)', () => {
   // Probed on all seven profiles: of what an unauthenticated client sends,
   // only EXEC is shown.
   test('EXEC refused with NOAUTH is fed, GET is not', async () => {
-    const { events, run, session } = createMonitoredServer('secret')
+    const { events, run, session } = createMonitoredServer({
+      requirepass: 'secret',
+    })
     const actor = session()
     assert.strictEqual((await run(actor, 'get', 'k')).value.kind, 'error')
     assert.strictEqual((await run(actor, 'exec')).value.kind, 'error')
