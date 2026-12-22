@@ -916,17 +916,22 @@ function authenticateUser(
 }
 
 /**
- * Parse HELLO's option list. AUTH is processed inline (it can unlock the
- * connection). From 7.2 (`hello.setname-after-auth`) SETNAME is only collected
- * as `pendingName` — it must not be applied until the caller has cleared the
- * NOAUTH gate, so a HELLO that fails on a password-protected server leaves
- * connection state untouched. 6.2 and 7.0 set the name inline, in option
- * order, before that gate (redis@7.0.15:src/networking.c:3491-3493).
+ * Parse HELLO's option list and run its AUTH (it can unlock the connection).
+ * From 7.2 (`hello.setname-after-auth`) the options are only collected and
+ * checked in order, an invalid name included, and AUTH runs after the last
+ * one: a bad option leaves the client unauthenticated, and is answered ahead
+ * of WRONGPASS and NOAUTH (redis@7.2.4:src/networking.c:3546-3593). SETNAME is
+ * returned as `pendingName` — it must not be applied until the caller has
+ * cleared the NOAUTH gate, so a HELLO that fails on a password-protected server
+ * leaves connection state untouched. 6.2 and 7.0 run both inline, in option
+ * order, before that gate (redis@7.0.15:src/networking.c:3480-3498).
  */
 function parseHelloOptions(
   ctx: RedisExecutionContext,
   args: readonly Buffer[],
 ): { pendingName?: Buffer } {
+  const collect = ctx.server.profile.has('hello.setname-after-auth')
+  let credentials: { username: string; password: Buffer } | undefined
   let pendingName: Buffer | undefined
 
   for (let i = 0; i < args.length; i++) {
@@ -937,7 +942,13 @@ function parseHelloOptions(
         throw errors.syntax()
       }
 
-      authenticateUser(ctx, args[i + 1].toString(), args[i + 2])
+      const username = args[i + 1].toString()
+      const password = args[i + 2]
+      if (collect) {
+        credentials = { username, password }
+      } else {
+        authenticateUser(ctx, username, password)
+      }
       i += 2
       continue
     }
@@ -947,7 +958,8 @@ function parseHelloOptions(
         throw errors.syntax()
       }
 
-      if (ctx.server.profile.has('hello.setname-after-auth')) {
+      if (collect) {
+        assertValidClientName(args[i + 1])
         pendingName = args[i + 1]
       } else {
         setClientName(ctx.session, args[i + 1])
@@ -957,6 +969,10 @@ function parseHelloOptions(
     }
 
     throw errors.syntax()
+  }
+
+  if (credentials) {
+    authenticateUser(ctx, credentials.username, credentials.password)
   }
 
   return { pendingName }

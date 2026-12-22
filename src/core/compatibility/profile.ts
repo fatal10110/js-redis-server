@@ -158,6 +158,7 @@ export type FeatureId =
   | 'client.list.kill-filters'
   | 'info.latencystats'
   | 'info.redis8-sections'
+  | 'auth.before-command-lookup'
   | 'timeout.ceil-ms'
   | 'lpos.rank-range-check'
   | 'geo.unit-case-folding'
