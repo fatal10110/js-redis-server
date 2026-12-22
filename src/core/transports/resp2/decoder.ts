@@ -1,5 +1,6 @@
 import type { CompatibilityProfile } from '../../compatibility'
 import { parseInt64 } from '../../int64'
+import { shareClass } from '../../shared-class'
 
 export type Resp2CommandFrame = {
   command: Buffer
@@ -32,6 +33,10 @@ export type Resp2CommandDecoderOptions = {
 }
 
 export class Resp2ParseError extends Error {
+  static {
+    shareClass(this, 'Resp2ParseError')
+  }
+
   /**
    * The error text exactly as it goes on the wire, as raw bytes.
    *
