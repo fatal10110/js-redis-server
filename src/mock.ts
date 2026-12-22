@@ -1,4 +1,5 @@
 import { createRedisCommandExecutor } from './commands'
+import { resetConfig } from './commands/config'
 import {
   createRedisCluster,
   type RedisCluster,
@@ -177,9 +178,17 @@ export interface RedisMock {
    * @example new Redis.Cluster(mock.addresses())    // ioredis, cluster
    */
   addresses(): RedisAddress[]
+  /**
+   * Preload keys. Each entry replaces its key, value and TTL; a batch with an
+   * invalid entry is rejected without writing any of it.
+   */
   seed(entries: readonly SeedEntry[]): Promise<void>
+  /** Clear the data of every database, on every node, as `FLUSHALL` does. */
   flush(): Promise<void>
-  /** Alias for {@link RedisMock.flush}. */
+  /**
+   * {@link RedisMock.flush}, and also put the `CONFIG SET` parameters back to
+   * their defaults and empty the script cache.
+   */
   reset(): Promise<void>
   close(): Promise<void>
   /** Escape hatch: the underlying state (standalone mocks only). */
@@ -237,8 +246,8 @@ async function createTcpStandaloneMock(
     url: `redis://${formatHostPort(address.host, address.port)}`,
     addresses: () => [{ ...address }],
     seed: entries => seedStandalone(state, entries),
-    flush: async () => state.flushAllDatabases(),
-    reset: async () => state.flushAllDatabases(),
+    flush: () => flushServers([state]),
+    reset: () => resetServers([state]),
     close: async () => {
       await server.close()
     },
@@ -270,15 +279,31 @@ async function createClusterMock(
     addresses: () =>
       built.nodes.map(node => ({ host: node.host, port: node.port })),
     seed: entries => seedCluster(built, entries),
-    flush: () => flushCluster(built),
-    reset: () => flushCluster(built),
+    flush: () => flushServers(built.nodes.map(node => node.server)),
+    reset: () => resetServers(built.nodes.map(node => node.server)),
     close: () => built.close(),
     nodes: built.nodes,
   }
 }
 
-async function flushCluster(cluster: RedisCluster): Promise<void> {
-  for (const node of cluster.nodes) {
-    node.server.flushAllDatabases()
-  }
+async function flushServers(
+  servers: readonly RedisServerState[],
+): Promise<void> {
+  await Promise.all(
+    servers.map(server => server.runInTurn(() => server.flushAllDatabases())),
+  )
+}
+
+async function resetServers(
+  servers: readonly RedisServerState[],
+): Promise<void> {
+  await Promise.all(
+    servers.map(server =>
+      server.runInTurn(() => {
+        server.flushAllDatabases()
+        server.scriptCache.flush()
+        resetConfig(server)
+      }),
+    ),
+  )
 }

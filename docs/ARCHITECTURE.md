@@ -718,8 +718,9 @@ beside it:
 - cluster mocks delegate straight to `createRedisCluster`.
 
 The returned `RedisMock` exposes connection helpers (`addresses()`, `url`),
-`flush()`/`reset()` (→ `state.flushAllDatabases()` or
-a cluster fan-out), and `state`/`nodes` escape hatches.
+`flush()` (→ `state.flushAllDatabases()` on every node), `reset()` (the same,
+plus the script cache and `resetConfig`), and `state`/`nodes` escape hatches.
+Both run under each server's turn (`state.runInTurn`).
 
 [`createInMemoryClient`](../src/in-memory-client.ts) returns an
 `InMemoryRedisClient` — a socketless client (the bespoke-client sibling of
@@ -739,13 +740,14 @@ down. To drive an existing mock's keyspace instead, construct
 `createRedisCommandExecutor()` from `js-redis-server/core`.
 
 [`seed`](../src/seed.ts) converts a public `SeedEntry[]` into keyspace writes:
-each entry maps to a `RedisDataValue` via the existing tracked
-`updateHash`/`updateList`/… helpers (so the conversion stays in one place), with
-`ttlMs` applied as an expiration and `db` selecting the logical database. In
-cluster mode it resolves each key's slot owner via the topology and writes into
-that master, letting the normal replication links propagate to replicas. Writes
-acquire the server's `SerialTurnQueue` turn, so seeding never interleaves with
-an in-flight command.
+the whole batch is checked and converted first, then written, so an invalid entry
+leaves the keyspace untouched. Each value is built in a scratch `RedisDatabase`
+with the tracked `updateHash`/`updateList`/… helpers (so the conversion stays in
+one place), then stored whole with `set`, which replaces the key; `ttlMs` becomes
+its expiration and `db` selects the logical database. In cluster mode each key's
+slot owner is resolved via the topology and written to as a master, letting the
+normal replication links propagate to replicas. A server's writes share one
+`SerialTurnQueue` turn, so seeding never interleaves with an in-flight command.
 
 ## Lua scripting
 
