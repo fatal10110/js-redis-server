@@ -269,6 +269,13 @@ so the PR body is not a durable home for a breaking-change note.
 - Errors from those clients are instances of the exported class for the reply
   (`WrongTypeRedisError`, `UnknownRedisCommandError`, ...), where all were the
   base `RedisCommandError` ([#710]).
+- The package root and `js-redis-server/core`, each in its ESM and its CJS build,
+  recognise each other's errors ([#711]). A `core` executor or `Resp2Server` on
+  the `state` of a `createRedisMock()` answers `WRONGTYPE` as real servers do, also
+  in `EXEC` and from a script, where it answered `ERR internal server error`. A
+  command defined with one build of `core` reports its argument errors on an
+  executor of the other, and `instanceof` with an exported error class holds for
+  an error any of the builds threw.
 
 ### Added
 
@@ -2853,6 +2860,7 @@ requests they contain.
 [#694]: https://github.com/fatal10110/js-redis-server/issues/694
 [#709]: https://github.com/fatal10110/js-redis-server/issues/709
 [#710]: https://github.com/fatal10110/js-redis-server/issues/710
+[#711]: https://github.com/fatal10110/js-redis-server/issues/711
 [unreleased]: https://github.com/fatal10110/js-redis-server/compare/v0.5.0...HEAD
 [0.5.0]: https://github.com/fatal10110/js-redis-server/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/fatal10110/js-redis-server/compare/v0.3.0...v0.4.0

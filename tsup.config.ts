@@ -14,7 +14,9 @@ export default defineConfig([
     clean: true,
     // Bundle each entry standalone — no shared chunks between `index` and
     // `core`. Keeps the published output a couple of self-contained files
-    // rather than a web of cross-referenced chunks.
+    // rather than a web of cross-referenced chunks. Each file therefore has
+    // its own copy of every class; the error classes recognise each other's
+    // instances through `shareClass` (src/core/shared-class.ts).
     splitting: false,
     // The node-redis facade resolves its optional `redis` peer lazily and
     // synchronously with `createRequire(__filename)` (destroy() is synchronous,

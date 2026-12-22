@@ -1,7 +1,12 @@
 import { textOrBytes } from './byte-text'
 import type { CompatibilityProfile } from './compatibility'
+import { shareClass } from './shared-class'
 
 export class RedisCommandError extends Error {
+  static {
+    shareClass(this, 'RedisCommandError')
+  }
+
   /**
    * The byte-exact reply body, set only when the error was built from a
    * Buffer. `Error.message` is a `string`, so an error that echoes raw client
@@ -50,8 +55,15 @@ export function errorReplyBytes(error: RedisCommandError): Buffer {
 // prefix. A fixed message raised from more than one place, or one whose
 // wording depends on the profile, is a factory on `errors` below; a message
 // raised from exactly one place may stay inline there.
+//
+// Each class is shared (`shareClass`): `instanceof` has to hold for an error
+// another copy of the package threw (#711).
 
 export class WrongNumberOfArgumentsError extends RedisCommandError {
+  static {
+    shareClass(this, 'WrongNumberOfArgumentsError')
+  }
+
   constructor(commandName: string) {
     super(`wrong number of arguments for '${commandName}' command`)
   }
@@ -59,12 +71,20 @@ export class WrongNumberOfArgumentsError extends RedisCommandError {
 
 /** A command was issued before authenticating on a password-protected server. */
 export class NoAuthError extends RedisCommandError {
+  static {
+    shareClass(this, 'NoAuthError')
+  }
+
   constructor(message = 'Authentication required.') {
     super(message, 'NOAUTH')
   }
 }
 
 export class WrongTypeRedisError extends RedisCommandError {
+  static {
+    shareClass(this, 'WrongTypeRedisError')
+  }
+
   constructor() {
     super(
       'Operation against a key holding the wrong kind of value',
@@ -74,12 +94,20 @@ export class WrongTypeRedisError extends RedisCommandError {
 }
 
 export class RedisCrossSlotError extends RedisCommandError {
+  static {
+    shareClass(this, 'RedisCrossSlotError')
+  }
+
   constructor() {
     super(`Keys in request don't hash to the same slot`, 'CROSSSLOT')
   }
 }
 
 export class RedisMovedError extends RedisCommandError {
+  static {
+    shareClass(this, 'RedisMovedError')
+  }
+
   constructor(slot: number, host: string, port: number) {
     super(`${slot} ${host}:${port}`, 'MOVED')
   }
@@ -87,6 +115,10 @@ export class RedisMovedError extends RedisCommandError {
 
 /** A key of a MIGRATING slot is not here: ask the target node (`-ASK`). */
 export class RedisAskError extends RedisCommandError {
+  static {
+    shareClass(this, 'RedisAskError')
+  }
+
   constructor(slot: number, host: string, port: number) {
     super(`${slot} ${host}:${port}`, 'ASK')
   }
@@ -97,12 +129,20 @@ export class RedisAskError extends RedisCommandError {
  * this node and some not (`-TRYAGAIN`).
  */
 export class RedisTryAgainError extends RedisCommandError {
+  static {
+    shareClass(this, 'RedisTryAgainError')
+  }
+
   constructor() {
     super('Multiple keys request during rehashing of slot', 'TRYAGAIN')
   }
 }
 
 export class RedisClusterDownError extends RedisCommandError {
+  static {
+    shareClass(this, 'RedisClusterDownError')
+  }
+
   constructor() {
     super('Hash slot not served', 'CLUSTERDOWN')
   }
@@ -110,6 +150,10 @@ export class RedisClusterDownError extends RedisCommandError {
 
 /** EXEC itself is malformed (e.g. wrong arity) — discards the transaction immediately. */
 export class ExecCommandAbortError extends RedisCommandError {
+  static {
+    shareClass(this, 'ExecCommandAbortError')
+  }
+
   constructor(reason: string) {
     super(`Transaction discarded because of: ${reason}`, 'EXECABORT')
   }
@@ -145,6 +189,10 @@ const UNKNOWN_COMMAND_FORMATS = {
  * to spaces by the encoder, as for every error reply (#384).
  */
 export class UnknownRedisCommandError extends RedisCommandError {
+  static {
+    shareClass(this, 'UnknownRedisCommandError')
+  }
+
   constructor(
     commandName: string | Buffer,
     args: readonly Buffer[],
@@ -185,7 +233,11 @@ export class UnknownRedisCommandError extends RedisCommandError {
  * failed 7.0+ subcommand *lookup* in `CommandExecutor.plan()` apart from other
  * planning errors, and answer it like an unknown command (#439).
  */
-export class UnknownSubcommandError extends RedisCommandError {}
+export class UnknownSubcommandError extends RedisCommandError {
+  static {
+    shareClass(this, 'UnknownSubcommandError')
+  }
+}
 
 /** `%.<precision>s` over raw bytes: stop at the first NUL or `precision`. */
 function cString(value: Buffer, precision: number): Buffer {
