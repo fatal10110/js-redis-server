@@ -32,6 +32,7 @@ import {
   parseInt64InRange,
   parseInt64Token,
   parseRandomCount,
+  randomElement,
   randomSample,
   ttlMilliseconds,
 } from './helpers'
@@ -1238,15 +1239,15 @@ export const hrandfieldCommand = defineCommand({
       args.key,
       () => (args.count === undefined ? bulk(null) : array([])),
       hash => {
-        const entries = Array.from(hash.entries())
-        if (entries.length === 0) {
-          return args.count === undefined ? bulk(null) : array([])
+        if (args.count === undefined) {
+          // entries() first: the walk it starts also skips a field that
+          // expires by the time `size` is read.
+          const entry = randomElement(hash.entries(), hash.size)
+          return bulk(entry?.field ?? null)
         }
 
-        if (args.count === undefined) {
-          const entry = entries[Math.floor(Math.random() * entries.length)]
-          return bulk(entry.field)
-        }
+        const entries = Array.from(hash.entries())
+        if (entries.length === 0) return array([])
 
         return RedisResult.create(
           randomFields(entries, args.count, args.withValues),

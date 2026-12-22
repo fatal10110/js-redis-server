@@ -10,6 +10,7 @@ import {
   clampRandomCount,
   parseInt64InRange,
   parseRandomCount,
+  randomElement,
   randomPositions,
   randomSample,
   setReply,
@@ -50,30 +51,18 @@ export function setEncodingRules(server: RedisServerState): SetEncodingRules {
   }
 }
 
-function getSetMembers(db: RedisDatabase, key: Buffer): Set<string> {
-  const setData = db.readSet(key) // throws WrongTypeRedisError if wrong type
-  if (!setData) return new Set()
-  return new Set(setData.members.keys())
-}
-
-function computeInter(sets: Set<string>[]): Set<string> {
-  if (sets.length === 0) return new Set()
-  const result = new Set(sets[0])
-  for (let i = 1; i < sets.length; i++) {
-    for (const m of result) {
-      if (!sets[i].has(m)) result.delete(m)
-    }
-  }
-  return result
-}
-
 /**
  * `sinterGenericCommand()`'s walk: the sets sorted smallest first (a stable
  * sort, so equal sizes keep argument order), and the members of the smallest
  * that every other set holds, in its storage order. A missing key is an empty
- * set, so it empties the result.
+ * set, so it empties the result. SINTERCARD's `limit` ends the walk early;
+ * every key's type is checked before it.
  */
-function intersectInOrder(db: RedisDatabase, keys: Buffer[]): Buffer[] {
+function intersectInOrder(
+  db: RedisDatabase,
+  keys: Buffer[],
+  limit = Infinity,
+): Buffer[] {
   const sets = keys.map(key => db.readSet(key))
   const present: StoredView<RedisSetData>[] = []
   for (const set of sets) {
@@ -84,7 +73,9 @@ function intersectInOrder(db: RedisDatabase, keys: Buffer[]): Buffer[] {
   const [smallest, ...rest] = present
   const result: Buffer[] = []
   for (const [hex, member] of smallest.members) {
-    if (rest.every(set => set.members.has(hex))) result.push(member)
+    if (!rest.every(set => set.members.has(hex))) continue
+    result.push(member)
+    if (result.length >= limit) break
   }
   return result
 }
@@ -427,9 +418,9 @@ export const srandmemberCommand = defineCommand({
     const set = ctx.db.readSet(args.key)
 
     if (count === undefined) {
-      if (!set || set.members.size === 0) return bulk(null)
-      const values = Array.from(set.members.values())
-      return bulk(values[Math.floor(Math.random() * values.length)])
+      if (!set) return bulk(null)
+      const { members } = set
+      return bulk(randomElement(members.values(), members.size) ?? null)
     }
 
     if (!set || set.members.size === 0) return array([])
@@ -486,10 +477,9 @@ export const sintercardCommand = defineCommand({
   flags: ['readonly'],
   keys: args => args.keys,
   execute: (args, ctx) => {
-    const sets = args.keys.map(k => getSetMembers(ctx.db, k))
-    const count = computeInter(sets).size
-    if (args.limit > 0) return integer(Math.min(count, args.limit))
-    return integer(count)
+    // LIMIT 0 is no limit.
+    const limit = args.limit || undefined
+    return integer(intersectInOrder(ctx.db, args.keys, limit).length)
   },
 })
 

@@ -7,8 +7,8 @@ import { t } from '../../core/command-schema'
 import { WrongNumberOfArgumentsError, errors } from '../../core/redis-error'
 import { RedisResult } from '../../core/redis-result'
 import { RedisValue } from '../../core/redis-value'
+import { getMemberRank } from '../../state/zset-order'
 import { array, integer, scoreValue } from '../helpers'
-import { getSortedMembers } from './helpers'
 
 type ZRankArgs = {
   key: Buffer
@@ -64,11 +64,9 @@ export const zrankCommand = defineCommand({
   execute: (args, ctx) => {
     const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return RedisResult.nil()
-    const hex = args.member.toString('hex')
-    const entry = zset.members.get(hex)
+    const entry = zset.members.get(args.member.toString('hex'))
     if (!entry) return RedisResult.nil()
-    const sorted = getSortedMembers(zset)
-    const rank = sorted.findIndex(m => m.member.toString('hex') === hex)
+    const rank = getMemberRank(zset, entry)
     return rankResponse(rank, entry.score, args.withScore)
   },
 })
@@ -82,14 +80,9 @@ export const zrevrankCommand = defineCommand({
   execute: (args, ctx) => {
     const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return RedisResult.nil()
-    const hex = args.member.toString('hex')
-    const entry = zset.members.get(hex)
+    const entry = zset.members.get(args.member.toString('hex'))
     if (!entry) return RedisResult.nil()
-    const sorted = getSortedMembers(zset)
-    const rank = sorted
-      .slice()
-      .reverse()
-      .findIndex(m => m.member.toString('hex') === hex)
+    const rank = zset.members.size - 1 - getMemberRank(zset, entry)
     return rankResponse(rank, entry.score, args.withScore)
   },
 })

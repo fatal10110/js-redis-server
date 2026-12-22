@@ -9,7 +9,7 @@ import { WrongNumberOfArgumentsError, errors } from '../../core/redis-error'
 import { RedisValue } from '../../core/redis-value'
 import type { RedisDatabase } from '../../state'
 import { parseInt64InRange, scoreValue } from '../helpers'
-import { getSortedMembers } from './helpers'
+import { membersToPop } from './helpers'
 import {
   blockOrTimeOut,
   blockingTimeoutMs,
@@ -124,9 +124,7 @@ export function tryZsetMultiPop(
     const zset = db.readSortedSet(key)
     if (!zset || zset.members.size === 0) continue
 
-    const sorted = getSortedMembers(zset)
-    const candidates = side === 'min' ? sorted : sorted.slice().reverse()
-    const toRemove = candidates.slice(0, count)
+    const toRemove = membersToPop(zset, side, count)
     if (toRemove.length === 0) continue
 
     // Published as the underlying zpopmin/zpopmax, as real Redis does (#446).

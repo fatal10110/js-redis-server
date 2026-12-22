@@ -424,6 +424,13 @@ so the PR body is not a durable home for a breaking-change note.
   `CLIENT TRACKING` on ([#715]): the tracking table kept the session until each
   key was written or the data flushed. `CLIENT TRACKING OFF` and `RESET` still
   leave the keys, as real Redis does.
+- Ordered reads no longer sort or walk the whole value on every call ([#690]).
+  `ZRANK`, `ZRANGE`, `ZPOPMIN` and the other rank, range and pop commands sort a
+  sorted set once and then keep the order up to date, `XRANGE`, `XREAD`,
+  `XREADGROUP`, `XCLAIM` and `XDEL` find an entry by its id with a binary search,
+  and `SINTERCARD ... LIMIT` stops at its limit. On a sorted set of 100,000
+  members `ZRANGE z 0 9` takes about 0.1 ms instead of 22. A single
+  `SRANDMEMBER`, `HRANDFIELD` or `ZRANDMEMBER` no longer copies the collection.
 
 ### Added
 

@@ -2,7 +2,7 @@ import { defineCommand } from '../../core/command-definition'
 import { t } from '../../core/command-schema'
 import { integer } from '../helpers'
 import { updateMaxDeletedId } from './groups'
-import { compareStreamId, parseExactId } from './ids'
+import { parseExactId } from './ids'
 
 export const xdelCommand = defineCommand({
   name: 'xdel',
@@ -19,7 +19,7 @@ export const xdelCommand = defineCommand({
 
     const targets = args.ids.map(parseExactId)
     const deleted = ctx.db.updateStream(args.key, stream =>
-      stream.deleteEntries(targets, compareStreamId, entry =>
+      stream.deleteEntries(targets, entry =>
         updateMaxDeletedId(stream.value, entry.id),
       ),
     )

@@ -7,18 +7,40 @@ import type {
   StoredView,
   StreamId,
 } from './data-types'
+import { firstIndexWhere } from './sorted-search'
 import { compareStreamId } from './stream-ids'
 
 // Pure consumer-group lookups. State-layer so TrackedStreamData can reach them;
 // the command-layer groups module re-exports them.
 
+/** The index of the first entry with an id of `id` or higher. */
+export function firstEntryFrom(
+  stream: StoredView<RedisStreamData>,
+  id: StreamId,
+): number {
+  return firstIndexWhere(
+    stream.entries,
+    entry => compareStreamId(entry.id, id) >= 0,
+  )
+}
+
+/** The index of the first entry with an id higher than `id`. */
+export function firstEntryAfter(
+  stream: StoredView<RedisStreamData>,
+  id: StreamId,
+): number {
+  return firstIndexWhere(
+    stream.entries,
+    entry => compareStreamId(entry.id, id) > 0,
+  )
+}
+
 export function findEntry(
   stream: RedisStreamData,
   id: StreamId,
 ): RedisStreamEntry | null {
-  return (
-    stream.entries.find(entry => compareStreamId(entry.id, id) === 0) ?? null
-  )
+  const entry = stream.entries[firstEntryFrom(stream, id)]
+  return entry && compareStreamId(entry.id, id) === 0 ? entry : null
 }
 
 export function pendingEntriesSorted(

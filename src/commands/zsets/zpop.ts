@@ -7,7 +7,7 @@ import { RedisResult } from '../../core/redis-result'
 import { RedisValue } from '../../core/redis-value'
 import type { RedisDatabase } from '../../state'
 import { array, scorePairs, scoreValue } from '../helpers'
-import { getSortedMembers } from './helpers'
+import { membersToPop } from './helpers'
 import {
   blockOrTimeOut,
   blockingTimeoutMs,
@@ -61,8 +61,7 @@ export const zpopminCommand = defineCommand({
     const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return array([])
     const count = args.count ?? 1
-    const sorted = getSortedMembers(zset)
-    const toRemove = sorted.slice(0, count)
+    const toRemove = membersToPop(zset, 'min', count)
     if (toRemove.length === 0) return array([])
     ctx.db.updateSortedSet(args.key, z => {
       for (const entry of toRemove) {
@@ -83,8 +82,7 @@ export const zpopmaxCommand = defineCommand({
     const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return array([])
     const count = args.count ?? 1
-    const sorted = getSortedMembers(zset).slice().reverse()
-    const toRemove = sorted.slice(0, count)
+    const toRemove = membersToPop(zset, 'max', count)
     if (toRemove.length === 0) return array([])
     ctx.db.updateSortedSet(args.key, z => {
       for (const entry of toRemove) {
@@ -144,8 +142,7 @@ function tryBlockingZsetPop(
     const zset = db.readSortedSet(key)
     if (!zset || zset.members.size === 0) continue
 
-    const sorted = getSortedMembers(zset)
-    const entry = side === 'min' ? sorted[0] : sorted[sorted.length - 1]
+    const [entry] = membersToPop(zset, side, 1)
 
     // Published as the underlying zpopmin/zpopmax, as real Redis does (#446).
     db.withOrigin(side === 'min' ? 'zpopmin' : 'zpopmax').updateSortedSet(

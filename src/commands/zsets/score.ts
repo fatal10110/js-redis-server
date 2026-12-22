@@ -1,6 +1,13 @@
 import type { CompatibilityProfile } from '../../core/compatibility/profile'
 import { parseScoreRangeToken } from '../../core/double-token'
 import { errors } from '../../core/redis-error'
+import type {
+  RedisSortedSetData,
+  RedisSortedSetMember,
+  StoredView,
+} from '../../state/data-types'
+import { firstIndexWhere } from '../../state/sorted-search'
+import { getSortedMembers } from './helpers'
 
 export type ScoreBound = { value: number; exclusive: boolean }
 
@@ -28,7 +35,25 @@ export function scoreWithinBounds(
   min: ScoreBound,
   max: ScoreBound,
 ) {
-  if (min.exclusive ? score <= min.value : score < min.value) return false
-  if (max.exclusive ? score >= max.value : score > max.value) return false
-  return true
+  return !isBelow(score, min) && !isAbove(score, max)
+}
+
+function isBelow(score: number, min: ScoreBound): boolean {
+  return min.exclusive ? score <= min.value : score < min.value
+}
+
+function isAbove(score: number, max: ScoreBound): boolean {
+  return max.exclusive ? score >= max.value : score > max.value
+}
+
+/** The members with a score within the bounds, in rank order. */
+export function membersInScoreRange(
+  zset: StoredView<RedisSortedSetData>,
+  min: ScoreBound,
+  max: ScoreBound,
+): RedisSortedSetMember[] {
+  const sorted = getSortedMembers(zset)
+  const start = firstIndexWhere(sorted, entry => !isBelow(entry.score, min))
+  const end = firstIndexWhere(sorted, entry => isAbove(entry.score, max))
+  return sorted.slice(start, Math.max(start, end))
 }

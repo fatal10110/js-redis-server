@@ -2,10 +2,10 @@ import { defineCommand } from '../../core/command-definition'
 import { t } from '../../core/command-schema'
 import { RedisValue } from '../../core/redis-value'
 import { array, integer } from '../helpers'
+import { getSortedMembers } from './helpers'
 import {
   applyLexLimit,
   createLexRangeSchema,
-  getLexSortedMembers,
   lexMemberWithinBounds,
   parseLexBoundArg,
 } from './lex'
@@ -20,7 +20,7 @@ export const zrangebylexCommand = defineCommand({
     const max = parseLexBoundArg(args.second)
     const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return array([])
-    const matched = getLexSortedMembers(zset).filter(m =>
+    const matched = getSortedMembers(zset).filter(m =>
       lexMemberWithinBounds(m.member, min, max),
     )
     const limited = applyLexLimit(matched, args.limit)
@@ -39,7 +39,7 @@ export const zrevrangebylexCommand = defineCommand({
     const min = parseLexBoundArg(args.second)
     const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return array([])
-    const matched = getLexSortedMembers(zset)
+    const matched = getSortedMembers(zset)
       .filter(m => lexMemberWithinBounds(m.member, min, max))
       .reverse()
     const limited = applyLexLimit(matched, args.limit)

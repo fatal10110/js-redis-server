@@ -7,7 +7,11 @@ import { RedisResult } from '../../core/redis-result'
 import type { RedisSortedSetMember } from '../../state/data-types'
 import { array, integer, parseClampedInt64Token, scorePairs } from '../helpers'
 import { getSortedMembers } from './helpers'
-import { parseScoreBoundArg, scoreWithinBounds } from './score'
+import {
+  membersInScoreRange,
+  parseScoreBoundArg,
+  scoreWithinBounds,
+} from './score'
 
 // ZRANGEBYSCORE key min max [WITHSCORES] [LIMIT offset count]
 // ZREVRANGEBYSCORE key max min [WITHSCORES] [LIMIT offset count]
@@ -97,9 +101,7 @@ export const zrangebyscoreCommand = defineCommand({
     const max = parseScoreBoundArg(args.second, ctx.server.profile)
     const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return array([])
-    const matched = getSortedMembers(zset).filter(m =>
-      scoreWithinBounds(m.score, min, max),
-    )
+    const matched = membersInScoreRange(zset, min, max)
     return buildScoreRangeResult(
       applyScoreLimit(matched, args.limit),
       args.withScores,
@@ -118,9 +120,7 @@ export const zrevrangebyscoreCommand = defineCommand({
     const min = parseScoreBoundArg(args.second, ctx.server.profile)
     const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return array([])
-    const matched = getSortedMembers(zset)
-      .filter(m => scoreWithinBounds(m.score, min, max))
-      .reverse()
+    const matched = membersInScoreRange(zset, min, max).reverse()
     return buildScoreRangeResult(
       applyScoreLimit(matched, args.limit),
       args.withScores,

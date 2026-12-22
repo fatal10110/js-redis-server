@@ -2,11 +2,7 @@ import { asciiUpperCase } from '../../core/ascii-case'
 import { t } from '../../core/command-schema'
 import { WrongNumberOfArgumentsError, errors } from '../../core/redis-error'
 import { parseClampedInt64Token } from '../helpers'
-import type {
-  RedisSortedSetData,
-  RedisSortedSetMember,
-  StoredView,
-} from '../../state/data-types'
+import type { RedisSortedSetMember } from '../../state/data-types'
 
 // Lexicographic range bounds — used by ZRANGEBYLEX/ZREVRANGEBYLEX/ZLEXCOUNT/
 // ZREMRANGEBYLEX. All members are assumed to share the same score, so ordering
@@ -51,16 +47,6 @@ export function lexMemberWithinBounds(
   }
 
   return true
-}
-
-export function getLexSortedMembers(
-  zset: StoredView<RedisSortedSetData>,
-): RedisSortedSetMember[] {
-  return Array.from(zset.members.values()).sort((a, b) =>
-    a.score !== b.score
-      ? a.score - b.score
-      : Buffer.compare(a.member, b.member),
-  )
 }
 
 /**

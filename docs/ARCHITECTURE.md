@@ -459,6 +459,10 @@ Commands look values up with `RedisDatabase.read*()`, which returns the stored
 value itself behind a read-only type (`StoredView`); `get*()` returns a deep
 copy. A stored `Buffer` is replaced, never changed in place, so a reply can
 hold it until it is encoded (#690).
+A sorted set's members are a Map in insertion order; their rank order is built on
+the first ordered read and then follows the writes
+([`src/state/zset-order.ts`](../src/state/zset-order.ts)), and stream entries,
+sorted by id, are found by binary search.
 A `flush` reaches the per-key listeners of the keys it removed only.
 Every mutation (`write`/`delete`/`expire`/`persist`/`evict`/`flush`/`notify`/`propagate`)
 flows through [`RedisMutationBus.emit`](../src/state/mutation-events.ts#L102),
