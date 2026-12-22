@@ -43,7 +43,7 @@ export function parseUint64(token: string): bigint | null {
 }
 
 // The longest id real Redis copies into its parse buffer.
-const MAX_ID_LENGTH = 127
+export const MAX_ID_LENGTH = 127
 
 function parseIdParts(token: string): { ms: bigint; seq: bigint | null } {
   if (token.length > MAX_ID_LENGTH) throw errors.invalidStreamId()

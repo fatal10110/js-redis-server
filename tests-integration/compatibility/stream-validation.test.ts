@@ -579,6 +579,8 @@ describe(`stream validation (${testRunner.getBackendName()}, ${profile})`, () =>
               ),
             (key: string) =>
               send(conn, ['XADD', key, 'MAXLEN', '0', '2-2', 'a', '1']),
+            (key: string) =>
+              send(conn, ['XADD', key, 'MINID', '3', '2-2', 'a', '1']),
           ]) {
             const key = randomKey()
             await addEntries(conn, key, '1-1')
