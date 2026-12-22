@@ -850,7 +850,9 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // Redis 7.2 / Valkey 7.2 re-execute a blocked command when one of its keys is
   // ready (redis@7.2.0 blocked.c, `unblockClientOnKey`). Before, the client is
   // served straight from the ready key (redis@7.0.15 blocked.c:402-511,
-  // redis@6.2.14 blocked.c:386-489), so XREAD / XREADGROUP answer from that one
+  // redis@6.2.14 blocked.c:386-489), so BLPOP and the other list and sorted set
+  // commands pop from that key, not from the first of theirs that holds
+  // something (#708), and XREAD / XREADGROUP answer from that one
   // key, with an empty array when its new entries are already gone, and a lost
   // group is `-NOGROUP the consumer group this client was blocked on no longer
   // exists`. Probed on redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and

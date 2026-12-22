@@ -145,7 +145,7 @@ function blockingListMultiPop(
       keys,
       type: 'list',
       timeoutMs: blockingTimeoutMs(timeoutMs),
-      attempt: () => tryListMultiPop(keys, side, count, ctx.db),
+      attempt: from => tryListMultiPop(from, side, count, ctx.db),
     },
     () => RedisResult.create(RedisValue.nullArray()),
   )

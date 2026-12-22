@@ -35,13 +35,7 @@ export function blockOnReadyStreams(
       keys,
       wakesOn: signalsReadyStream,
       timeoutMs,
-      attempt: readyKeys => {
-        for (const key of readyKeys) {
-          const reply = serve(key)
-          if (reply) return reply
-        }
-        return null
-      },
+      attempt: ([readyKey]) => serve(readyKey),
     },
     timedOut,
   )

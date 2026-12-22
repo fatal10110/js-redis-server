@@ -1,6 +1,7 @@
 import { asciiLowerCase } from '../core/ascii-case'
 import { defineCommand } from '../core/command-definition'
 import { t } from '../core/command-schema'
+import { RedisCommandError } from '../core/redis-error'
 import { RedisResult } from '../core/redis-result'
 import { RedisValue } from '../core/redis-value'
 import type { RedisExecutionContext } from '../core/redis-context'
@@ -51,8 +52,20 @@ export const ssubscribeCommand = defineCommand({
   }),
   flags: ['pubsub', 'noscript', 'subscribed'],
   keys: args => args.channels,
-  execute: (args, ctx) =>
-    confirmations(ctx, ctx.session.pubsubSubscribe('shard', args.channels)),
+  execute: (args, ctx) => {
+    // EXEC runs its commands on a client that may not block. SUBSCRIBE and
+    // PSUBSCRIBE let MULTI through that check, SSUBSCRIBE does not
+    // (redis@7.0.15:src/pubsub.c:532-544, 708-715).
+    if (ctx.transactionReplay) {
+      throw new RedisCommandError(
+        "SSUBSCRIBE isn't allowed for a DENY BLOCKING client",
+      )
+    }
+    return confirmations(
+      ctx,
+      ctx.session.pubsubSubscribe('shard', args.channels),
+    )
+  },
 })
 
 export const sunsubscribeCommand = defineCommand({

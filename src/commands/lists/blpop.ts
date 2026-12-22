@@ -47,7 +47,7 @@ function blockingListPop(
       keys,
       type: 'list',
       timeoutMs: blockingTimeoutMs(timeoutMs),
-      attempt: () => tryListPop(keys, side, ctx.db),
+      attempt: from => tryListPop(from, side, ctx.db),
     },
     () => RedisResult.create(RedisValue.nullArray()),
   )
