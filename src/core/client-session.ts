@@ -511,7 +511,7 @@ export class ClientSession implements RedisClientSession {
     noBlockCtx: RedisExecutionContext,
   ): Promise<RedisResult> {
     const values: RedisValue[] = []
-    const encodedValues: Buffer[] = []
+    const encodedValues: (() => Buffer)[] = []
     const trailingFrames: RedisValue[] = []
     const heldPushes: RedisResult[] = []
     const afterReplies: (() => void)[] = []
@@ -561,10 +561,9 @@ export class ClientSession implements RedisClientSession {
         heldPushes.push(...pushes)
       } else if (pushes.length > 0) {
         const last = encodedValues.length - 1
-        encodedValues[last] = Buffer.concat([
-          ...pushes.map(push => this.encodePush(push)),
-          encodedValues[last],
-        ])
+        const encodeItem = encodedValues[last]
+        const inline = pushes.map(push => this.encodePush(push))
+        encodedValues[last] = () => Buffer.concat([...inline, encodeItem()])
         trailingFrames.push(...pushes.map(push => push.value))
         preEncode = true
       }
@@ -595,7 +594,7 @@ export class ClientSession implements RedisClientSession {
 
     return RedisResult.preEncoded(
       value,
-      encodeTransactionArray(encodedValues),
+      encodeTransactionArray(encodedValues.map(encode => encode())),
       options,
     )
   }
@@ -639,21 +638,22 @@ export class ClientSession implements RedisClientSession {
         })
   }
 
+  /**
+   * An item's bytes are made only if the EXEC reply is pre-encoded, in the
+   * protocol in force now: a later queued HELLO must not change them.
+   */
   private appendTransactionValue(
     value: RedisValue,
     values: RedisValue[],
-    encodedValues: Buffer[],
+    encodedValues: (() => Buffer)[],
     encoded?: Buffer,
   ): void {
+    const options = {
+      version: this.protocolVersion,
+      profile: this.server.profile,
+    }
     values.push(value)
-    encodedValues.push(
-      encoded
-        ? Buffer.from(encoded)
-        : encodeRedisValue(value, {
-            version: this.protocolVersion,
-            profile: this.server.profile,
-          }),
-    )
+    encodedValues.push(() => encoded ?? encodeRedisValue(value, options))
   }
 
   /**

@@ -32,7 +32,7 @@ import {
   parseInt64InRange,
   parseInt64Token,
   parseRandomCount,
-  repeatedPicks,
+  randomSample,
   ttlMilliseconds,
 } from './helpers'
 
@@ -892,50 +892,36 @@ function shouldApplyHashExpire(
   return true
 }
 
-function randomHashEntries<TValue>(entries: TValue[], count: number): TValue[] {
-  if (count === 0) return []
-
-  if (count > 0) {
-    const limit = Math.min(count, entries.length)
-    const pool = entries.slice()
-    const result: TValue[] = []
-
-    for (let i = 0; i < limit; i++) {
-      const j = i + Math.floor(Math.random() * (pool.length - i))
-      ;[pool[i], pool[j]] = [pool[j], pool[i]]
-      result.push(pool[i])
-    }
-
-    return result
-  }
-
-  const picks = repeatedPicks(count)
-  const result: TValue[] = []
-  for (let i = 0; i < picks; i++) {
-    result.push(entries[Math.floor(Math.random() * entries.length)])
-  }
-
-  return result
+function fieldValuePair({
+  field,
+  value,
+}: FieldValuePair): [RedisValue, RedisValue] {
+  return [RedisValue.bulkString(field), RedisValue.bulkString(value)]
 }
 
-function hashEntriesResult(
+/**
+ * HRANDFIELD with a count. A positive one replies distinct fields in insertion
+ * order, the whole hash when it covers it; a negative one that many picks,
+ * repeats included. WITHVALUES is a flat [field, value, ...] array on RESP2 and
+ * an array of [field, value] pairs on RESP3, like sorted-set WITHSCORES.
+ */
+function randomFields(
   entries: FieldValuePair[],
+  count: number,
   withValues: boolean,
-): RedisResult {
-  if (!withValues) {
-    return array(entries.map(({ field }) => RedisValue.bulkString(field)))
+): RedisValue {
+  const sample = count < 0 ? entries : randomSample(entries, count)
+  if (withValues) {
+    const pairs = sample.map(fieldValuePair)
+    return count < 0
+      ? RedisValue.randomPairs(pairs, -count)
+      : RedisValue.flatPairs(pairs)
   }
 
-  // WITHVALUES is a flat [field, value, ...] array on RESP2 and an array of
-  // [field, value] pairs on RESP3 — same shape as sorted-set WITHSCORES.
-  return RedisResult.create(
-    RedisValue.flatPairs(
-      entries.map(({ field, value }) => [
-        RedisValue.bulkString(field),
-        RedisValue.bulkString(value),
-      ]),
-    ),
-  )
+  const fields = sample.map(({ field }) => RedisValue.bulkString(field))
+  return count < 0
+    ? RedisValue.randomPicks(fields, -count)
+    : RedisValue.array(fields)
 }
 
 export const hsetCommand = defineCommand({
@@ -1262,9 +1248,8 @@ export const hrandfieldCommand = defineCommand({
           return bulk(entry.field)
         }
 
-        return hashEntriesResult(
-          randomHashEntries(entries, args.count),
-          args.withValues,
+        return RedisResult.create(
+          randomFields(entries, args.count, args.withValues),
         )
       },
     )

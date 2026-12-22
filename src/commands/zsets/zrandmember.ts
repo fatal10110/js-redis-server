@@ -4,15 +4,16 @@ import { t } from '../../core/command-schema'
 import { WrongNumberOfArgumentsError, errors } from '../../core/redis-error'
 import { RedisResult } from '../../core/redis-result'
 import { RedisValue } from '../../core/redis-value'
-import type { RedisSortedSetMember } from '../../state/data-types'
 import {
   array,
   bulk,
   clampRandomCount,
   parseRandomCount,
-  repeatedPicks,
+  randomSample,
+  scorePair,
   scorePairs,
 } from '../helpers'
+import { getSortedMembers } from './helpers'
 
 type ZrandmemberArgs = {
   key: Buffer
@@ -71,22 +72,26 @@ export const zrandmemberCommand = defineCommand({
     }
 
     if (!zset || zset.members.size === 0) return array([])
-    const all = Array.from(zset.members.values())
-    const chosen: RedisSortedSetMember[] = []
-
     if (args.count < 0) {
-      const n = repeatedPicks(args.count)
-      for (let i = 0; i < n; i++) {
-        chosen.push(all[Math.floor(Math.random() * all.length)])
-      }
-    } else {
-      const shuffled = all.slice()
-      for (let i = shuffled.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1))
-        ;[shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]
-      }
-      chosen.push(...shuffled.slice(0, Math.min(args.count, shuffled.length)))
+      const all = Array.from(zset.members.values())
+      return RedisResult.create(
+        args.withScores
+          ? RedisValue.randomPairs(all.map(scorePair), -args.count)
+          : RedisValue.randomPicks(
+              all.map(entry => RedisValue.bulkString(entry.member)),
+              -args.count,
+            ),
+      )
     }
+
+    // A count that covers the set replies it from the highest rank down
+    // (zuiInitIterator() starts at the tail); a sample goes up, as the
+    // listpack is walked for it from 7.2.
+    const ranked = getSortedMembers(zset)
+    const chosen =
+      args.count >= ranked.length
+        ? ranked.reverse()
+        : randomSample(ranked, args.count)
 
     if (args.withScores) {
       return RedisResult.create(scorePairs(chosen))
