@@ -347,6 +347,16 @@ so the PR body is not a durable home for a breaking-change note.
 - The CLI takes plain decimal numbers only (`--port 1e3` used to listen on 1000,
   and `0x1F90` was accepted), says `Missing value for --mode`, and prints an
   error's message without its stack trace, which `--debug` brings back ([#718]).
+- On Valkey 9.0 a client that has not authenticated gets `NOAUTH` for an unknown
+  command or subcommand and a wrong number of arguments too, as the real server
+  checks `AUTH` before the command lookup ([#649]). Other versions still answer
+  the lookup error.
+- An `EXEC` sent before `AUTH` is refused with `EXECABORT Transaction discarded
+  because of: NOAUTH Authentication required.` on every version ([#649]). It used
+  to get a plain `NOAUTH`.
+- `HELLO` on Redis 7.2+ and Valkey reads all its options before it authenticates
+  ([#668]): an invalid `SETNAME` or a bad option is answered instead of `NOAUTH`
+  or `WRONGPASS`, and leaves the client unauthenticated.
 
 ### Added
 
@@ -2922,6 +2932,8 @@ requests they contain.
 [#703]: https://github.com/fatal10110/js-redis-server/issues/703
 [#702]: https://github.com/fatal10110/js-redis-server/issues/702
 [#718]: https://github.com/fatal10110/js-redis-server/issues/718
+[#649]: https://github.com/fatal10110/js-redis-server/issues/649
+[#668]: https://github.com/fatal10110/js-redis-server/issues/668
 [#691]: https://github.com/fatal10110/js-redis-server/issues/691
 [#708]: https://github.com/fatal10110/js-redis-server/issues/708
 [#687]: https://github.com/fatal10110/js-redis-server/issues/687

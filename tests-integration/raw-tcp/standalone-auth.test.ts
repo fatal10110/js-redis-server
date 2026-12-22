@@ -24,13 +24,17 @@ const MISSING_KEY = `missing:${randomKey()}`
 const NOAUTH = '-NOAUTH Authentication required.\r\n'
 const WRONGPASS =
   '-WRONGPASS invalid username-password pair or user is disabled.\r\n'
+const BAD_CLIENT_NAME =
+  '-ERR Client names cannot contain spaces, newlines or special characters.\r\n'
 const NOPASS_CONFIGURED =
   '-ERR AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?\r\n'
+// 6.2 and 7.0 run the options of HELLO as they read them, 7.2+ once all are
+// read (`hello.setname-after-auth`).
+const authInline =
+  activeProfile === 'redis-6.2' || activeProfile === 'redis-7.0'
 // 6.2 and 7.0 leave `<proto>` out (`hello.noauth-proto-wording`).
 const HELLO_NOAUTH = `-NOAUTH HELLO must be called with the client already authenticated, otherwise the ${
-  activeProfile === 'redis-6.2' || activeProfile === 'redis-7.0'
-    ? 'HELLO AUTH'
-    : 'HELLO <proto> AUTH'
+  authInline ? 'HELLO AUTH' : 'HELLO <proto> AUTH'
 } <user> <pass> option can be used to authenticate the client and select the RESP protocol version at the same time\r\n`
 
 async function helloFlat(
@@ -87,16 +91,69 @@ describe(`Raw TCP AUTH with no password configured (${testRunner.getBackendName(
 })
 
 describe(`Raw TCP AUTH enforcement with requirepass (${testRunner.getBackendName()})`, () => {
+  let port: number
   let conn: RawRedisConnection
 
   before(async () => {
-    const port = await testRunner.setupRawStandaloneAuth()
+    port = await testRunner.setupRawStandaloneAuth()
     conn = await RawRedisConnection.connect('127.0.0.1', port)
   })
 
   after(async () => {
     conn.close()
     await testRunner.cleanup()
+  })
+
+  test('HELLO refuses an invalid SETNAME before it asks for AUTH', async t => {
+    // Its own connection: 6.2 and 7.0 end up authenticated.
+    const conn = await RawRedisConnection.connect('127.0.0.1', port)
+    t.after(() => conn.close())
+
+    // Every version checks the name as it reads the option (#668).
+    await expectReply(
+      conn,
+      ['HELLO', '2', 'SETNAME', 'bad name'],
+      BAD_CLIENT_NAME,
+    )
+    await expectReply(
+      conn,
+      ['HELLO', '2', 'SETNAME', 'bad name', 'BOGUS'],
+      BAD_CLIENT_NAME,
+    )
+    await expectReply(
+      conn,
+      [
+        'HELLO',
+        '3',
+        'SETNAME',
+        'bad name',
+        'AUTH',
+        'default',
+        STANDALONE_AUTH_PASSWORD,
+      ],
+      BAD_CLIENT_NAME,
+    )
+    // 6.2 and 7.0 authenticate as they read AUTH, 7.2+ after the last option.
+    await expectReply(
+      conn,
+      ['HELLO', '3', 'AUTH', 'default', 'wrong', 'SETNAME', 'bad name'],
+      authInline ? WRONGPASS : BAD_CLIENT_NAME,
+    )
+    await expectReply(
+      conn,
+      [
+        'HELLO',
+        '3',
+        'AUTH',
+        'default',
+        STANDALONE_AUTH_PASSWORD,
+        'SETNAME',
+        'bad name',
+      ],
+      BAD_CLIENT_NAME,
+    )
+    // So there the AUTH of the refused HELLO has unlocked the connection.
+    await expectReply(conn, ['PING'], authInline ? '+PONG\r\n' : NOAUTH)
   })
 
   // One ordered sequence on a single connection: the negative cases must run
@@ -125,7 +182,7 @@ describe(`Raw TCP AUTH enforcement with requirepass (${testRunner.getBackendName
 
     conn.write(commandFrame('CLIENT', 'GETNAME'))
     const name = (await conn.readRawFrame()).toString()
-    if (activeProfile === 'redis-6.2' || activeProfile === 'redis-7.0') {
+    if (authInline) {
       assert.strictEqual(name, '$6\r\nleaked\r\n')
       await expectReply(conn, ['CLIENT', 'SETNAME', ''], '+OK\r\n')
     } else {

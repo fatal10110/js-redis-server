@@ -30,8 +30,11 @@ shapes; see the gate matrix in [Compatibility Profiles](API.md#compatibility-pro
 > is a no-op `OK` (any other username is `WRONGPASS`). When `requirepass` is set,
 > connections start unauthenticated and every command except `AUTH`/`HELLO`/
 > `RESET`/`QUIT` is rejected with `NOAUTH Authentication required.` until a
-> correct `AUTH` (or `HELLO ... AUTH`) succeeds. `AUTH` and `HELLO` are flagged
-> `noscript` (rejected from Lua), matching real Redis.
+> correct `AUTH` (or `HELLO ... AUTH`) succeeds (`EXEC` with `EXECABORT
+> Transaction discarded because of: NOAUTH Authentication required.`). An
+> unknown command or a wrong number of arguments is answered as such before
+> that, except on Valkey 9.0. `AUTH` and `HELLO` are flagged `noscript`
+> (rejected from Lua), matching real Redis.
 
 #### CLIENT
 

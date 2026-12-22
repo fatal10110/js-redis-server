@@ -789,8 +789,10 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // the name and sets it only after the NOAUTH check (redis@7.2.0:src/
   // networking.c:3546-3600), so a refused HELLO leaves the name unset; 6.2 and
   // 7.0 set it while parsing the options, before that check (redis@7.0.15:src/
-  // networking.c:3491-3507), so the name sticks. Probed on redis-server 6.2.14
-  // and 7.0.15 with --requirepass (#522).
+  // networking.c:3491-3507), so the name sticks. AUTH runs after the last
+  // option too, so an invalid name or option comes before WRONGPASS. Probed on
+  // redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey-server 8.0.0,
+  // 9.0.0 with --requirepass (#522, #668).
   'hello.setname-after-auth': { redis: '7.2.0', valkey: '7.2.0' },
   // A sync FLUSHDB / FLUSHALL (no ASYNC, outside MULTI and scripts) runs as a
   // blocking async flush on Redis 7.4+, replying `+OK` only once the
@@ -926,4 +928,10 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // 8.0 (redis@8.0.0 server.c:6036) and in no Valkey. Same probes (#714).
   'info.latencystats': { redis: '7.0.0', valkey: '7.2.0' },
   'info.redis8-sections': { redis: '8.0.0' },
+  // A client that has not authenticated gets NOAUTH before the lookup errors
+  // (unknown command or subcommand, arity) from valkey@9.0.0 server.c:4218;
+  // redis@7.0.15 server.c:3709-3760 and valkey 8.0 look the command up first.
+  // Probed with --requirepass on redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4,
+  // 8.0.0 and valkey-server 8.0.0, 9.0.0 (#649).
+  'auth.before-command-lookup': { valkey: '9.0.0' },
 }
