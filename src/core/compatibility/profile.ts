@@ -167,6 +167,8 @@ export type FeatureId =
   | 'client.tracking-sync-flush-push-first'
   | 'client.tracking-script-command-keys'
   | 'migrate.connect-timeout-error'
+  | 'lset.int-index'
+  | 'lrem.count-range-check'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

@@ -1,4 +1,5 @@
 import { asciiUpperCase } from './ascii-case'
+import { clampInt64, parseInt64 } from './int64'
 import {
   RedisCommandError,
   WrongNumberOfArgumentsError,
@@ -76,7 +77,6 @@ type InferShape<TShape extends SchemaShape> = {
   [K in keyof TShape]: InferSchema<TShape[K]>
 }
 
-const INTEGER_TOKEN_PATTERN = /^(0|-?[1-9]\d*)$/
 const FLOAT_TOKEN_PATTERN =
   /^[+-]?(?:(?:\d+(?:\.\d*)?)|(?:\.\d+))(?:[eE][+-]?\d+)?$/
 
@@ -136,34 +136,13 @@ function keywordMatches(actual: Buffer, expected: string): boolean {
   return asciiUpperCase(actual.toString()) === asciiUpperCase(expected)
 }
 
-export function isIntegerToken(raw: string): boolean {
-  return INTEGER_TOKEN_PATTERN.test(raw)
-}
-
-const LONG_MIN = -(2n ** 63n)
-const LONG_MAX = 2n ** 63n - 1n
-const SAFE_MAX = BigInt(Number.MAX_SAFE_INTEGER)
-const SAFE_MIN = BigInt(Number.MIN_SAFE_INTEGER)
-
 /**
- * Reads a token the way Redis' `string2ll` reads a C `long` (no `+`, no
- * leading zeros, no `-0`, no blanks, within LONG_MIN..LONG_MAX), or
- * `undefined`. Values beyond the safe integer range are clamped to it: use it
- * only where the number bounds a count, which no keyspace can reach.
+ * {@link parseInt64}, clamped to the safe integer range: use it only where the
+ * number bounds a count, which no keyspace can reach.
  */
 export function parseClampedLongToken(raw: string): number | undefined {
-  if (!isIntegerToken(raw)) {
-    return undefined
-  }
-
-  const value = BigInt(raw)
-  if (value < LONG_MIN || value > LONG_MAX) {
-    return undefined
-  }
-
-  if (value > SAFE_MAX) return Number.MAX_SAFE_INTEGER
-  if (value < SAFE_MIN) return Number.MIN_SAFE_INTEGER
-  return Number(value)
+  const value = parseInt64(raw)
+  return value === undefined ? undefined : clampInt64(value)
 }
 
 export function parseFiniteFloatToken(raw: string): number | undefined {
@@ -337,14 +316,16 @@ export const t = {
     }))
   },
 
+  /**
+   * An integer that must be exact as a JS number: anything past ±(2^53 - 1)
+   * is refused. Real Redis takes any int64, so a Redis argument is read with
+   * `clampedInteger` or `bigInteger` instead.
+   */
   integer(options?: { min?: number; max?: number }): CommandSchema<number> {
     return makeSchema((input, index) => {
-      const raw = readToken(input, index).toString()
-      if (!isIntegerToken(raw)) {
-        throw errors.expectedInteger()
-      }
-
-      const value = Number(raw)
+      const value = Number(
+        parseInt64(readToken(input, index).toString()) ?? NaN,
+      )
       if (!Number.isSafeInteger(value)) {
         throw errors.expectedInteger()
       }
@@ -354,6 +335,21 @@ export const t = {
       }
 
       if (options?.max !== undefined && value > options.max) {
+        throw errors.expectedInteger()
+      }
+
+      return { value, nextIndex: index + 1 }
+    })
+  },
+
+  /**
+   * An index or a count read with Redis' `getLongFromObjectOrReply`: any
+   * int64, clamped to the safe integer range, which no collection reaches.
+   */
+  clampedInteger(): CommandSchema<number> {
+    return makeSchema((input, index) => {
+      const value = parseClampedLongToken(readToken(input, index).toString())
+      if (value === undefined) {
         throw errors.expectedInteger()
       }
 
@@ -377,14 +373,13 @@ export const t = {
     })
   },
 
+  /** An exact int64 (`getLongLongFromObjectOrReply`), or a narrower range. */
   bigInteger(options?: { min?: bigint; max?: bigint }): CommandSchema<bigint> {
     return makeSchema((input, index) => {
-      const raw = readToken(input, index).toString()
-      if (!isIntegerToken(raw)) {
+      const value = parseInt64(readToken(input, index).toString())
+      if (value === undefined) {
         throw errors.expectedInteger()
       }
-
-      const value = BigInt(raw)
 
       if (options?.min !== undefined && value < options.min) {
         throw errors.expectedInteger()

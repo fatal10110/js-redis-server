@@ -1,12 +1,14 @@
 import { asciiUpperCase } from '../../core/ascii-case'
 import { defineCommand } from '../../core/command-definition'
 import { numkeysGetKeys } from '../../core/key-specs'
-import { isIntegerToken, t, type ParseContext } from '../../core/command-schema'
+import { t, type ParseContext } from '../../core/command-schema'
+import { INT64_MAX, clampInt64 } from '../../core/int64'
 import { WrongNumberOfArgumentsError, errors } from '../../core/redis-error'
 import type { RedisExecutionContext } from '../../core/redis-context'
 import { RedisResult } from '../../core/redis-result'
 import { RedisValue } from '../../core/redis-value'
 import type { RedisDatabase } from '../../state'
+import { parseInt64InRange } from '../helpers'
 import { listPopEvent, parseMoveDirection } from './helpers'
 import {
   blockOrTimeOut,
@@ -24,31 +26,16 @@ type BlockingListMultiPopArgs = ListMultiPopArgs & {
   timeout: number
 }
 
-function parsePositiveListPopInteger(
-  token: Buffer,
-  createError: () => Error,
-): number {
-  const raw = token.toString()
-  if (!isIntegerToken(raw)) {
-    throw createError()
-  }
-
-  const value = Number(raw)
-  if (!Number.isSafeInteger(value) || value <= 0) {
-    throw createError()
-  }
-
-  return value
-}
-
 function parseListPopNumKeys(token: Buffer): number {
-  return parsePositiveListPopInteger(token, () =>
-    errors.numKeysGreaterThanZero(),
+  return clampInt64(
+    parseInt64InRange(token, 1n, INT64_MAX, errors.numKeysGreaterThanZero),
   )
 }
 
 function parseListPopCount(token: Buffer): number {
-  return parsePositiveListPopInteger(token, errors.countGreaterThanZero)
+  return clampInt64(
+    parseInt64InRange(token, 1n, INT64_MAX, errors.countGreaterThanZero),
+  )
 }
 
 function parseListMultiPopArgs(

@@ -1,12 +1,13 @@
 import { asciiUpperCase, asciiUpperToken } from '../core/ascii-case'
 import { defineCommand } from '../core/command-definition'
-import { isIntegerToken, t, type ParseContext } from '../core/command-schema'
+import { t, type ParseContext } from '../core/command-schema'
 import { formatIncrByFloatResult } from '../core/double-format'
 import {
   addLongDoubles,
   parseLongDouble,
   type LongDouble,
 } from '../core/long-double-token'
+import { INT64_MAX, INT64_MIN } from '../core/int64'
 import type { RedisExecutionContext } from '../core/redis-context'
 import {
   RedisCommandError,
@@ -22,7 +23,11 @@ import {
   hashFieldTtlSeconds,
   integer,
   ok,
-  parseIntegerToken,
+  clampRandomCount,
+  parseInt64InRange,
+  parseInt64Token,
+  parseRandomCount,
+  repeatedPicks,
   ttlMilliseconds,
 } from './helpers'
 
@@ -78,8 +83,6 @@ type HsetexArgs = {
   pairs: FieldValuePair[]
 }
 
-const LONG_MAX = 9223372036854775807n
-const LONG_MIN = -9223372036854775808n
 const HASH_FIELD_EXPIRE_MAX_ABS_MS = 0x0000ffffffffffffn >> 2n
 
 function createFieldValuePairsSchema() {
@@ -125,7 +128,7 @@ function createHrandfieldSchema() {
         }
       }
 
-      const count = parseIntegerToken(input[cursor])
+      const count = parseRandomCount(input[cursor])
       cursor++
 
       let withValues = false
@@ -142,7 +145,10 @@ function createHrandfieldSchema() {
         throw errors.syntax()
       }
 
-      return { value: { key, count, withValues }, nextIndex: cursor }
+      return {
+        value: { key, count: clampRandomCount(count, withValues), withValues },
+        nextIndex: cursor,
+      }
     },
   )
 }
@@ -231,7 +237,7 @@ function parseHgetexExpiration(
     throw new WrongNumberOfArgumentsError(commandName)
   }
 
-  const time = parseHashExpireTime(timeToken)
+  const time = parseInt64Token(timeToken)
   return { expiration: { kind: 'set', mode, time }, nextIndex: index + 2 }
 }
 
@@ -297,7 +303,7 @@ function createHsetexSchema() {
           expiration = {
             kind: 'set',
             mode,
-            time: parseHashExpireTime(timeToken),
+            time: parseInt64Token(timeToken),
           }
           expirationSet = true
           cursor += 2
@@ -342,17 +348,7 @@ function createHsetexSchema() {
 }
 
 function parseHsetexFieldCount(token: Buffer): bigint {
-  const raw = token.toString()
-  if (!isIntegerToken(raw)) {
-    throw errors.invalidNumberOfFields()
-  }
-
-  const value = BigInt(raw)
-  if (value < 1n || value > LONG_MAX) {
-    throw errors.invalidNumberOfFields()
-  }
-
-  return value
+  return parseInt64InRange(token, 1n, INT64_MAX, errors.invalidNumberOfFields)
 }
 
 function resolveHsetexPlan(expiration: HsetexExpiration): HsetexPlan {
@@ -504,7 +500,7 @@ function parseHashExpireArgs(
   rawArgs: readonly Buffer[],
   commandName: string,
 ): ParsedHashExpireArgs {
-  const time = parseHashExpireTime(rawArgs[0])
+  const time = parseInt64Token(rawArgs[0])
   let cursor = 1
 
   let option: HashExpireOption | undefined
@@ -537,45 +533,16 @@ function parseHashExpireArgs(
 }
 
 function parsePositiveFieldCount(token: Buffer): bigint {
-  const raw = token.toString()
-  if (!isIntegerToken(raw)) {
-    throw errors.numFieldsNotPositive()
-  }
-
-  const value = BigInt(raw)
-  if (value < 1n || value > LONG_MAX) {
-    throw errors.numFieldsNotPositive()
-  }
-
-  return value
-}
-
-function parseHashExpireTime(token: Buffer): bigint {
-  const raw = token.toString()
-  if (!isIntegerToken(raw)) {
-    throw errors.expectedInteger()
-  }
-
-  const value = BigInt(raw)
-  if (value < LONG_MIN || value > LONG_MAX) {
-    throw errors.expectedInteger()
-  }
-
-  return value
+  return parseInt64InRange(token, 1n, INT64_MAX, errors.numFieldsNotPositive)
 }
 
 function parseHashExpireFieldCount(token: Buffer): bigint {
-  const raw = token.toString()
-  if (!isIntegerToken(raw)) {
-    throw errors.numFieldsParamNotPositive()
-  }
-
-  const value = BigInt(raw)
-  if (value < 1n || value > LONG_MAX) {
-    throw errors.numFieldsParamNotPositive()
-  }
-
-  return value
+  return parseInt64InRange(
+    token,
+    1n,
+    INT64_MAX,
+    errors.numFieldsParamNotPositive,
+  )
 }
 
 function isHashExpireOption(value: string): value is HashExpireOption {
@@ -786,8 +753,9 @@ function randomHashEntries<TValue>(entries: TValue[], count: number): TValue[] {
     return result
   }
 
+  const picks = repeatedPicks(count)
   const result: TValue[] = []
-  for (let i = 0; i < Math.abs(count); i++) {
+  for (let i = 0; i < picks; i++) {
     result.push(entries[Math.floor(Math.random() * entries.length)])
   }
 
@@ -1155,7 +1123,7 @@ export const hincrbyCommand = defineCommand({
   schema: t.object({
     key: t.key(),
     field: t.bulk(),
-    increment: t.bigInteger({ min: LONG_MIN, max: LONG_MAX }),
+    increment: t.bigInteger(),
   }),
   flags: ['write', 'fast'],
   keys: args => [args.key],
@@ -1164,19 +1132,12 @@ export const hincrbyCommand = defineCommand({
       const entry = hash.getField(args.field)
       let current = 0n
       if (entry) {
-        const raw = entry.value.toString()
         // Redis parses the stored value as a 64-bit signed integer; a value
         // outside that range is "hash value is not an integer", not overflow.
-        if (!isIntegerToken(raw)) {
-          throw errors.hashValueNotInteger()
-        }
-        current = BigInt(raw)
-        if (current < LONG_MIN || current > LONG_MAX) {
-          throw errors.hashValueNotInteger()
-        }
+        current = parseInt64Token(entry.value, errors.hashValueNotInteger)
       }
       const next = current + args.increment
-      if (next < LONG_MIN || next > LONG_MAX) {
+      if (next < INT64_MIN || next > INT64_MAX) {
         throw errors.incrDecrOverflow()
       }
       const valueBuf = Buffer.from(next.toString())

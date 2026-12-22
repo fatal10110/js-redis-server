@@ -21,18 +21,12 @@ import {
   helpReply,
   integer,
   ok,
+  parseInt64Token,
   subcommandSyntaxError,
   unknownSubcommandError,
 } from '../helpers'
 import { requireStreamGroup, streamGroup } from './groups'
-import {
-  bufferId,
-  cloneStreamId,
-  MAX_ID,
-  MIN_ID,
-  parseExactId,
-  parseLongLong,
-} from './ids'
+import { bufferId, cloneStreamId, MAX_ID, MIN_ID, parseExactId } from './ids'
 
 // CREATE / SETID: the id and the options after it stay raw. Real Redis reads
 // the options before the key but the id only after the key and group checks,
@@ -479,10 +473,7 @@ function parseXgroupOptions(
     }
 
     if (option === 'ENTRIESREAD' && i + 1 < options.length) {
-      const value = parseLongLong(
-        options[i + 1],
-        'value is not an integer or out of range',
-      )
+      const value = parseInt64Token(options[i + 1])
       // -1 is the "unknown" sentinel, the same as not giving the option.
       if (value < -1n) {
         throw new RedisCommandError(

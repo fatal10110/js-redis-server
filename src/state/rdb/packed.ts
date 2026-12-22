@@ -4,6 +4,7 @@
 // ziplist.c / intset.c for a structure built by appends, which is what DUMP
 // of a freshly written key shows.
 
+import { parseInt64 } from '../../core/int64'
 import { RdbFormatError } from './format-error'
 
 /**
@@ -15,21 +16,8 @@ export function stringToInt64(
   value: Uint8Array,
   maxLength = 20,
 ): bigint | null {
-  const length = value.length
-  if (length === 0 || length > maxLength) return null
-  let i = 0
-  if (value[0] === 0x2d) {
-    i = 1
-    if (length === 1) return null
-  }
-  if (length === 1 && value[0] === 0x30) return 0n
-  if (value[i] < 0x31 || value[i] > 0x39) return null
-  for (let j = i + 1; j < length; j++) {
-    if (value[j] < 0x30 || value[j] > 0x39) return null
-  }
-  const parsed = BigInt(Buffer.from(value).toString('latin1'))
-  if (parsed < -(2n ** 63n) || parsed > 2n ** 63n - 1n) return null
-  return parsed
+  if (value.length > maxLength) return null
+  return parseInt64(Buffer.from(value).toString('latin1')) ?? null
 }
 
 /** An element of a packed structure: bytes, or an integer it stores as one. */

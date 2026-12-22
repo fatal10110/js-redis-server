@@ -4,20 +4,14 @@ import { t } from '../../core/command-schema'
 import { WrongNumberOfArgumentsError, errors } from '../../core/redis-error'
 import { RedisValue } from '../../core/redis-value'
 import type { CompatibilityProfile } from '../../core/compatibility/profile'
-import { INT64_MIN, array, bulk, integer, parseInt64Token } from '../helpers'
-
-const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER)
-
-/**
- * An int64 option value (`getLongFromObjectOrReply`), clamped to the safe
- * integer range: no list is long enough to tell the difference.
- */
-function parseLposInt(token: Buffer): number {
-  const value = parseInt64Token(token)
-  if (value > MAX_SAFE) return Number.MAX_SAFE_INTEGER
-  if (value < -MAX_SAFE) return -Number.MAX_SAFE_INTEGER
-  return Number(value)
-}
+import {
+  INT64_MIN,
+  array,
+  bulk,
+  integer,
+  parseClampedInt64Token,
+  parseInt64Token,
+} from '../helpers'
 
 /**
  * RANK -9223372036854775808 is out of range from 7.2 (`lpos.rank-range-check`);
@@ -27,11 +21,11 @@ function parseLposInt(token: Buffer): number {
 function parseLposRank(token: Buffer, profile: CompatibilityProfile): number {
   if (parseInt64Token(token) === INT64_MIN) {
     if (profile.has('lpos.rank-range-check')) {
-      throw errors.lposRankOutOfRange()
+      throw errors.longMinOutOfRange()
     }
     return -1
   }
-  return parseLposInt(token)
+  return parseClampedInt64Token(token)
 }
 
 type LposArgs = {
@@ -67,10 +61,10 @@ export const lposCommand = defineCommand({
         rank = parseLposRank(valueToken, ctx.profile)
         if (rank === 0) throw errors.lposRankZero(ctx.profile)
       } else if (option === 'COUNT') {
-        count = parseLposInt(valueToken)
+        count = parseClampedInt64Token(valueToken)
         if (count < 0) throw errors.lposCountNegative()
       } else if (option === 'MAXLEN') {
-        maxlen = parseLposInt(valueToken)
+        maxlen = parseClampedInt64Token(valueToken)
         if (maxlen < 0) throw errors.lposMaxlenNegative()
       } else {
         throw errors.syntax()

@@ -1,3 +1,4 @@
+import { parseInt64 } from '../core/int64'
 import type { RedisSetData } from './data-types'
 
 // Real Redis stores a set of integers as an intset, which keeps its members
@@ -32,9 +33,6 @@ export const DEFAULT_SET_ENCODING_RULES: SetEncodingRules = {
   listpack: true,
 }
 
-const INT64_MIN = -(2n ** 63n)
-const INT64_MAX = 2n ** 63n - 1n
-
 /**
  * The value an intset would store `member` as, or null when it is not one:
  * `string2ll()` takes no sign but '-', no leading zeros, no "-0", and only
@@ -42,10 +40,7 @@ const INT64_MAX = 2n ** 63n - 1n
  */
 export function intsetValue(member: Buffer): bigint | null {
   if (member.length === 0 || member.length > 20) return null
-  const text = member.toString('latin1')
-  if (!/^(?:0|-?[1-9][0-9]*)$/.test(text)) return null
-  const value = BigInt(text)
-  return value < INT64_MIN || value > INT64_MAX ? null : value
+  return parseInt64(member.toString('latin1')) ?? null
 }
 
 /** `intsetMaxEntries()`: the configured limit, capped at 2^30. */

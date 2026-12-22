@@ -1,6 +1,7 @@
 import { asciiUpperCase } from '../core/ascii-case'
 import { defineCommand } from '../core/command-definition'
 import { t, type InferSchema } from '../core/command-schema'
+import { addInt64, exactInt64 } from '../core/int64'
 import type { RedisExecutionContext } from '../core/redis-context'
 import { errors } from '../core/redis-error'
 import {
@@ -125,7 +126,9 @@ const restoreSpec = {
     const expiresAt =
       ttl === 0n
         ? undefined
-        : Number(options.absttl ? ttl : BigInt.asIntN(64, ttl + BigInt(now)))
+        : options.absttl
+          ? exactInt64(ttl)
+          : addInt64(ttl, now)
     if (expiresAt !== undefined && expiresAt <= now) {
       // Already expired: nothing is created; REPLACE still deletes the old
       // key, announced as a plain `del`.

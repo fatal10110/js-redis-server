@@ -805,4 +805,16 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // 7.2.x socket.c:362). Probed on redis-server 6.2.14, 7.2.4, 7.4.4, 8.0.0 and
   // Valkey 8.0.0 / 9.0.0 (#205).
   'migrate.connect-timeout-error': { redis: '7.4.0', valkey: '8.0.0' },
+  // LSET passes its `long` index on as a C `int` from redis@7.2.0 t_list.c
+  // (`listTypeReplaceAtIndex(robj *o, int index, ...)`), so it is truncated
+  // to 32 bits: `LSET l 4294967296 x` sets element 0. redis@7.0.15 keeps the
+  // long (`quicklistReplaceAtIndex(ql, long index)`): index out of range.
+  // Probed on redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and
+  // valkey-server 8.0.0, 9.0.0 (#704).
+  'lset.int-index': { redis: '7.2.0', valkey: '7.2.0' },
+  // LREM reads its count with `getRangeLongFromObjectOrReply(-LONG_MAX,
+  // LONG_MAX)` from redis@7.4.0 t_list.c:1040 and valkey@8.0.0 t_list.c:1029:
+  // -9223372036854775808 is out of range. redis@7.2.4 and valkey@7.2.5
+  // t_list.c:1063 take it and remove every match (#704).
+  'lrem.count-range-check': { redis: '7.4.0', valkey: '8.0.0' },
 }

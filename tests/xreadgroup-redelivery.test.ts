@@ -35,7 +35,7 @@ function pel(server: ReturnType<typeof createSession>['server']) {
   return [...group(server).pending.values()]
     .map((p): [string, number, number] => [
       `${p.id.ms}-${p.id.seq}`,
-      p.deliveryCount,
+      Number(p.deliveryCount),
       p.deliveredAt,
     ])
     .sort((a, b) => a[0].localeCompare(b[0]))

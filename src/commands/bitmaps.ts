@@ -3,15 +3,15 @@ import { defineCommand } from '../core/command-definition'
 import { bitfieldGetKeys } from '../core/key-specs'
 import type { RedisExecutionContext } from '../core/redis-context'
 import {
-  isIntegerToken,
   t,
   type CommandSchema,
   type ParseContext,
 } from '../core/command-schema'
+import { parseInt64 } from '../core/int64'
 import { WrongNumberOfArgumentsError, errors } from '../core/redis-error'
 import { RedisResult } from '../core/redis-result'
 import { RedisValue } from '../core/redis-value'
-import { ensureStringOrMissing, INT64_MAX, INT64_MIN, integer } from './helpers'
+import { ensureStringOrMissing, integer, parseInt64Token } from './helpers'
 import { MAX_MATERIALISABLE_LENGTH } from './strings'
 
 const EMPTY = Buffer.alloc(0)
@@ -77,16 +77,9 @@ function parseBitOffset(
   if (!token) {
     throw errors.bitOffset()
   }
-  const raw = token.toString()
-  if (!isIntegerToken(raw)) {
-    throw errors.bitOffset()
-  }
-  const value = Number(raw)
-  if (!Number.isSafeInteger(value) || value < 0) {
-    throw errors.bitOffset()
-  }
-  assertBitOffsetWithinLimit(value, protoMaxBulkLen, access)
-  return value
+  const offset = parseInt64Token(token, errors.bitOffset)
+  assertBitOffsetWithinLimit(offset, protoMaxBulkLen, access)
+  return Number(offset)
 }
 
 /**
@@ -96,7 +89,7 @@ function parseBitOffset(
 type OffsetAccess = 'read' | 'write'
 
 /**
- * @see parseBitOffset — the shared `(offset >> 3) >= limit` ceiling.
+ * @see parseBitOffset — the shared `offset < 0 || (offset >> 3) >= limit` check.
  *
  * For a *write* the effective limit is the lower of `proto-max-bulk-len` and
  * {@link MAX_MATERIALISABLE_LENGTH}, exactly as `assertWithinProtoMaxBulkLen`
@@ -113,7 +106,7 @@ type OffsetAccess = 'read' | 'write'
  * 6.2.24, 7.2.16 and 8.0.6: `GETBIT k 4294967296` answers `0` on all three.
  */
 function assertBitOffsetWithinLimit(
-  offset: number,
+  offset: bigint,
   protoMaxBulkLen: bigint,
   access: OffsetAccess,
 ): void {
@@ -121,43 +114,32 @@ function assertBitOffsetWithinLimit(
     access === 'write' && MAX_MATERIALISABLE_LENGTH < protoMaxBulkLen
       ? MAX_MATERIALISABLE_LENGTH
       : protoMaxBulkLen
-  if (BigInt(byteIndexOf(offset)) >= limit) {
+  if (offset < 0n || offset >> 3n >= limit) {
     throw errors.bitOffset()
   }
-}
-
-function parseRangeIndex(token: Buffer): number {
-  const raw = token.toString()
-  if (!isIntegerToken(raw)) {
-    throw errors.expectedInteger()
-  }
-  const value = Number(raw)
-  if (!Number.isSafeInteger(value)) {
-    throw errors.expectedInteger()
-  }
-  return value
 }
 
 // Normalize a [start, end] range (Redis semantics, shared by BITCOUNT/BITPOS).
 // `size` is the number of addressable units (bytes for BYTE mode, bits for BIT
 // mode). Returns null when the range is empty.
 function resolveRange(
-  start: number,
-  end: number,
+  start: bigint,
+  end: bigint,
   size: number,
 ): [first: number, last: number] | null {
-  if (start < 0 && end < 0 && start > end) {
+  if (start < 0n && end < 0n && start > end) {
     return null
   }
-  if (start < 0) start = size + start
-  if (end < 0) end = size + end
-  if (start < 0) start = 0
-  if (end < 0) end = 0
-  if (end >= size) end = size - 1
+  const length = BigInt(size)
+  if (start < 0n) start += length
+  if (end < 0n) end += length
+  if (start < 0n) start = 0n
+  if (end < 0n) end = 0n
+  if (end >= length) end = length - 1n
   if (start > end) {
     return null
   }
-  return [start, end]
+  return [Number(start), Number(end)]
 }
 
 // Count set bits within the inclusive bit range [firstBit, lastBit].
@@ -274,7 +256,7 @@ export const getbitCommand = defineCommand({
 // --- BITCOUNT --------------------------------------------------------------
 
 // `end` is absent for Valkey 8's `BITCOUNT key start`: the last byte.
-type BitRange = { start: number; end?: number; bit: boolean }
+type BitRange = { start: bigint; end?: bigint; bit: boolean }
 type BitCountArgs = { key: Buffer; range?: BitRange }
 
 export const bitcountCommand = defineCommand({
@@ -292,7 +274,7 @@ export const bitcountCommand = defineCommand({
       }
       const valkeyOrder = ctx.profile.has('bitcount.start-only')
       if (extra === 1 && valkeyOrder) {
-        const start = parseRangeIndex(input[index + 1]!)
+        const start = parseInt64Token(input[index + 1]!)
         return {
           value: { key, range: { start, bit: false } },
           nextIndex: input.length,
@@ -306,12 +288,12 @@ export const bitcountCommand = defineCommand({
       if (extra === 3 && !ctx.profile.has('bit.byte-bit-range')) {
         throw errors.syntax()
       }
-      const start = parseRangeIndex(input[index + 1]!)
+      const start = parseInt64Token(input[index + 1]!)
       // Valkey 8 reads the unit before the end; Redis reads the end first.
       let bit = valkeyOrder
         ? parseRangeUnit(input[index + 3], extra === 3, ctx)
         : false
-      const end = parseRangeIndex(input[index + 2]!)
+      const end = parseInt64Token(input[index + 2]!)
       if (!valkeyOrder) {
         bit = parseRangeUnit(input[index + 3], extra === 3, ctx)
       }
@@ -334,7 +316,7 @@ export const bitcountCommand = defineCommand({
 
     const { start, bit } = args.range
     const size = bit ? existing.length * 8 : existing.length
-    const resolved = resolveRange(start, args.range.end ?? size - 1, size)
+    const resolved = resolveRange(start, args.range.end ?? -1n, size)
     if (!resolved) {
       return integer(0)
     }
@@ -350,8 +332,8 @@ export const bitcountCommand = defineCommand({
 type BitPosArgs = {
   key: Buffer
   bit: number
-  start?: number
-  end?: number
+  start?: bigint
+  end?: bigint
   endGiven: boolean
   bitMode: boolean
 }
@@ -381,10 +363,10 @@ export const bitposCommand = defineCommand({
         bitMode: false,
       }
       if (extra >= 1) {
-        args.start = parseRangeIndex(input[index + 2]!)
+        args.start = parseInt64Token(input[index + 2]!)
       }
       if (extra >= 2) {
-        args.end = parseRangeIndex(input[index + 3]!)
+        args.end = parseInt64Token(input[index + 3]!)
       }
       args.bitMode = parseRangeUnit(input[index + 4], extra === 3, ctx)
       return { value: args, nextIndex: input.length }
@@ -408,7 +390,7 @@ export const bitposCommand = defineCommand({
       lastBit = totalBits - 1
     } else {
       const size = args.bitMode ? totalBits : existing.length
-      const end = args.end ?? -1
+      const end = args.end ?? -1n
       const resolved = resolveRange(args.start, end, size)
       if (!resolved) {
         return integer(-1)
@@ -590,36 +572,22 @@ function parseFieldOffset(
   if (useWidth) {
     raw = raw.slice(1)
   }
-  if (!isIntegerToken(raw)) {
+  const index = parseInt64(raw)
+  if (index === undefined) {
     throw errors.bitOffset()
   }
-  const n = Number(raw)
-  if (!Number.isSafeInteger(n) || n < 0) {
-    throw errors.bitOffset()
-  }
-  // Redis multiplies a `#<index>` offset by the type width and only then
-  // applies the proto-max-bulk-len ceiling.
-  const offset = useWidth ? n * bits : n
-  if (!Number.isSafeInteger(offset)) {
-    throw errors.bitOffset()
-  }
+  // Redis multiplies a `#<index>` offset by the type width, wrapping past an
+  // int64, and only then checks the sign and the proto-max-bulk-len ceiling.
+  const offset = useWidth ? BigInt.asIntN(64, index * BigInt(bits)) : index
   assertBitOffsetWithinLimit(offset, protoMaxBulkLen, access)
-  return offset
+  return Number(offset)
 }
 
 function parseFieldValue(token: Buffer | undefined): bigint {
   if (!token) {
     throw errors.syntax()
   }
-  const raw = token.toString()
-  if (!isIntegerToken(raw)) {
-    throw errors.expectedInteger()
-  }
-  const value = BigInt(raw)
-  if (value < INT64_MIN || value > INT64_MAX) {
-    throw errors.expectedInteger()
-  }
-  return value
+  return parseInt64Token(token)
 }
 
 function parseBitFieldOps(

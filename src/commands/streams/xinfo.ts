@@ -19,6 +19,7 @@ import type {
 import {
   array,
   helpReply,
+  parseClampedInt64Token,
   subcommandSyntaxError,
   unknownSubcommandError,
 } from '../helpers'
@@ -31,7 +32,6 @@ import {
   streamLagRules,
 } from './groups'
 import type { CompatibilityProfile } from '../../core/compatibility'
-import { parseLongLong } from './ids'
 import {
   bulkString,
   entryToReply,
@@ -88,16 +88,8 @@ function parseStreamOptions(
   }
   if (options.length === 1) return { full: true, count: 10 }
 
-  const count = parseLongLong(
-    options[2],
-    'value is not an integer or out of range',
-  )
-  if (count < 0n) return { full: true, count: 10 }
-  // Anything past the stream's size is the same as no limit.
-  return {
-    full: true,
-    count: count > BigInt(Number.MAX_SAFE_INTEGER) ? 0 : Number(count),
-  }
+  const count = parseClampedInt64Token(options[2])
+  return { full: true, count: count < 0 ? 10 : count }
 }
 
 function createXinfoSchema() {

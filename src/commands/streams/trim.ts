@@ -6,6 +6,7 @@ import {
 } from '../../core/command-schema'
 import { WrongNumberOfArgumentsError, errors } from '../../core/redis-error'
 import type { RedisStreamData, StreamId } from '../../state/data-types'
+import { parseInt64Token } from '../helpers'
 import { compareStreamId, parseExactId, parseUint64 } from './ids'
 import { updateMaxDeletedId } from './groups'
 
@@ -24,14 +25,10 @@ export type TrimSpec =
       limit: bigint | null
     }
 
-function parseTrimLimit(raw: string): bigint {
-  if (/^-\d+$/.test(raw)) {
+function parseTrimLimit(token: Buffer): bigint {
+  const value = parseInt64Token(token)
+  if (value < 0n) {
     throw errors.streamLimitNegative()
-  }
-
-  const value = parseUint64(raw)
-  if (value === null) {
-    throw errors.expectedInteger()
   }
 
   return value
@@ -78,8 +75,8 @@ export function createTrimSpecSchema() {
           throw errors.streamLimitRequiresApprox()
         }
 
-        const rawLimit = input[cursor + 1]?.toString()
-        if (rawLimit === undefined) {
+        const rawLimit = input[cursor + 1]
+        if (!rawLimit) {
           throw errors.syntax()
         }
 
