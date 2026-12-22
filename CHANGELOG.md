@@ -226,6 +226,21 @@ so the PR body is not a durable home for a breaking-change note.
   duplicates, with ioredis 5 and 6 ([#697]). ioredis' cluster subscriber
   connection opened a real TCP socket to the node's address, so the call failed or
   reached whatever listened there.
+- `FUNCTION LOAD` runs the library in the Lua engine and takes the functions it
+  registers, instead of searching its text ([#693]). Local callbacks, the table
+  form with `callback=name`, `if` / `elseif` bodies, an aliased
+  `redis.register_function` and computed names all load now. A library sees only
+  `redis` (on Valkey also `server`) while it loads, and an error it raises is
+  answered as real servers do (`Error registering functions: ERR ...`), with the
+  wording of Valkey 8.0 and 8.1+ on their profiles.
+- `FCALL` and `FUNCTION` match real servers more closely ([#694]): function names
+  are found in any case and refused when another library has them (`Function f
+  already exists`, on `FUNCTION RESTORE` too), errors name the function and its
+  line (`script: f, on @user_function:2.`), `FUNCTION LIST` reports the
+  `description`, and functions have no `KEYS` / `ARGV` globals. A library's local
+  state still starts over on each call.
+- `FUNCTION RESTORE` of an existing library answers `Library x already exists`,
+  without quotes, as real servers do ([#694]).
 - `createInMemoryClient()`, `createInMemoryRedis()` and `createNodeRedisMock()`
   no longer share memory with the keyspace ([#709]). Reusing a `Buffer` after
   passing it to RPUSH, SADD, ZADD, HSET, XADD, LSET and others used to change the
@@ -262,6 +277,10 @@ so the PR body is not a durable home for a breaking-change note.
   exception instead of rethrowing it ([#717]). `ClientSession` takes a `logger`.
   A `RedisValue` status, big number or verbatim format may carry its raw bytes
   in `valueBytes` / `formatBytes`.
+- **BREAKING (`/core`)** `RedisFunctionRegistry.restore()` takes the libraries to
+  restore instead of a `FUNCTION DUMP` payload, `findFunction()` returns
+  `{ fn, source }`, and a library has a `source` where each of its functions had
+  a `script`. `load()` refuses a function name another library has ([#694]).
 
 ## [0.5.0] - 2026-11-01
 
@@ -2802,6 +2821,8 @@ requests they contain.
 [#717]: https://github.com/fatal10110/js-redis-server/issues/717
 [#695]: https://github.com/fatal10110/js-redis-server/issues/695
 [#697]: https://github.com/fatal10110/js-redis-server/issues/697
+[#693]: https://github.com/fatal10110/js-redis-server/issues/693
+[#694]: https://github.com/fatal10110/js-redis-server/issues/694
 [#709]: https://github.com/fatal10110/js-redis-server/issues/709
 [unreleased]: https://github.com/fatal10110/js-redis-server/compare/v0.5.0...HEAD
 [0.5.0]: https://github.com/fatal10110/js-redis-server/compare/v0.4.0...v0.5.0

@@ -46,7 +46,7 @@ export {
 export { RedisScriptCache } from './script-cache'
 export {
   RedisFunctionRegistry,
-  parseFunctionLibrary,
+  parseFunctionDump,
   parseFunctionLibraryMetadata,
   type RedisFunctionDefinition,
   type RedisFunctionLibrary,
