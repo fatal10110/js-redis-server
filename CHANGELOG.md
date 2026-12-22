@@ -311,6 +311,17 @@ so the PR body is not a durable home for a breaking-change note.
 - `PUBSUB NUMPAT` counts a pattern several clients subscribe to once ([#714]).
 - `COMMAND LIST FILTERBY ACLCAT` filters by ACL category on Redis 7.0+ and
   Valkey, where it was a syntax error ([#714]).
+- `createNodeRedisMock()` clients: `multi().execAsPipeline()` works, standalone and
+  cluster, and so do `exec(true)`, `EXEC`, `execTyped` and `execAsPipelineTyped`
+  ([#640]). The commands are sent without MULTI/EXEC, and the first error rejects
+  with that `SimpleError`. One `multi()` can run any number of times, as in
+  node-redis; the second `exec()` used to throw `this multi has already been
+  executed or discarded`. Only a discarded one still refuses.
+- `createNodeRedisMock()` clients read a RESP3 double digit by digit, as
+  node-redis 5 and 6 do ([#636]): a score of `0.30000000000000004` comes back as
+  `0.3000000000000001`, and `geoPos` / `geoSearchWith` coordinates have the last
+  digits the real client gives. RESP2 replies and `createInMemoryRedis()` are
+  unchanged.
 - `MONITOR` shows a blocking command (`BLPOP`, `BLMOVE`, `BZPOPMIN`, `XREAD
   BLOCK`, ...) when it blocks, before the command that wakes it, as real servers
   do ([#713]). It used to show it when it finished: after the `RPUSH` that served
@@ -2911,6 +2922,8 @@ requests they contain.
 [#711]: https://github.com/fatal10110/js-redis-server/issues/711
 [#712]: https://github.com/fatal10110/js-redis-server/issues/712
 [#714]: https://github.com/fatal10110/js-redis-server/issues/714
+[#636]: https://github.com/fatal10110/js-redis-server/issues/636
+[#640]: https://github.com/fatal10110/js-redis-server/issues/640
 [#713]: https://github.com/fatal10110/js-redis-server/issues/713
 [unreleased]: https://github.com/fatal10110/js-redis-server/compare/v0.5.0...HEAD
 [0.5.0]: https://github.com/fatal10110/js-redis-server/compare/v0.4.0...v0.5.0
