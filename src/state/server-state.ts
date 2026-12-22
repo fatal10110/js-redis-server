@@ -279,7 +279,10 @@ export class RedisServerState {
 
   registerClientSession(session: RedisClientSession): Unsubscribe {
     this.clientSessions.add(session)
-    return () => this.clientSessions.delete(session)
+    return () => {
+      this.clientSessions.delete(session)
+      this.clientTracking.forget(session)
+    }
   }
 
   getConnectedClients(): readonly RedisClientSession[] {

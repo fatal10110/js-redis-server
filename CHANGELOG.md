@@ -420,6 +420,10 @@ so the PR body is not a durable home for a breaking-change note.
   methods that return the stored value behind a read-only type, next to the
   copying `get*()`; a `Buffer` in a command's `RedisResult` may be the stored
   one, so do not write to it.
+- A closed connection no longer stays in memory through the keys it read with
+  `CLIENT TRACKING` on ([#715]): the tracking table kept the session until each
+  key was written or the data flushed. `CLIENT TRACKING OFF` and `RESET` still
+  leave the keys, as real Redis does.
 
 ### Added
 
@@ -3028,6 +3032,7 @@ requests they contain.
 [#713]: https://github.com/fatal10110/js-redis-server/issues/713
 [#665]: https://github.com/fatal10110/js-redis-server/issues/665
 [#651]: https://github.com/fatal10110/js-redis-server/issues/651
+[#715]: https://github.com/fatal10110/js-redis-server/issues/715
 [unreleased]: https://github.com/fatal10110/js-redis-server/compare/v0.5.0...HEAD
 [0.5.0]: https://github.com/fatal10110/js-redis-server/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/fatal10110/js-redis-server/compare/v0.3.0...v0.4.0
