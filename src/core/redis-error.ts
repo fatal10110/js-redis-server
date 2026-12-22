@@ -513,6 +513,9 @@ export const errors = Object.freeze({
       'Key is not a valid HyperLogLog string value.',
       'WRONGTYPE',
     ),
+  /** A HyperLogLog whose sparse opcodes do not cover its registers. */
+  corruptedHll: () =>
+    new RedisCommandError('Corrupted HLL object detected', 'INVALIDOBJ'),
 
   // Scripting
   scriptFlushOption: () =>

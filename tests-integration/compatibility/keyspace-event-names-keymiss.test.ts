@@ -134,6 +134,18 @@ describe(`keyspace event names and keymiss on errors (${testRunner.getBackendNam
     ])
   })
 
+  test('a corrupted HyperLogLog stops the lookups of PFCOUNT and PFMERGE', async () => {
+    const corrupted = 'HYLL\x01' + '\0'.repeat(11) + '\x7f'
+    const error = '-INVALIDOBJ Corrupted HLL object detected\r\n'
+    const events = await capture('Km', async key => {
+      const keys = [key('before'), key('hll'), key('after')]
+      await send('SET', key('hll'), corrupted)
+      assert.strictEqual(await send('PFCOUNT', ...keys), error)
+      assert.strictEqual(await send('PFMERGE', ...keys), error)
+    })
+    assert.deepStrictEqual(events, ['before:keymiss', 'before:keymiss'])
+  })
+
   test('ZADD INCR publishes zincr, a plain ZADD zadd', async () => {
     const events = await capture('KA', async key => {
       const zadd = (...args: string[]) => send('ZADD', key('z'), ...args)
