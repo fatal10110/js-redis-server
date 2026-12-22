@@ -515,6 +515,7 @@ export class ClientSession implements RedisClientSession {
     const trailingFrames: RedisValue[] = []
     const heldPushes: RedisResult[] = []
     const afterReplies: (() => void)[] = []
+    let disconnect = false
     const pushesAfterReply = this.server.profile.has(
       'pubsub.resp3-publish-reply-first',
     )
@@ -571,6 +572,7 @@ export class ClientSession implements RedisClientSession {
       if (result.options?.afterReply) {
         afterReplies.push(result.options.afterReply)
       }
+      disconnect ||= closesConnection(result)
     }
 
     const value = RedisValue.array(values)
@@ -578,6 +580,7 @@ export class ClientSession implements RedisClientSession {
       trailingFrames,
       heldPushes,
       afterReplies,
+      disconnect,
     )
     if (!preEncode) {
       return RedisResult.create(value, options)
@@ -594,17 +597,21 @@ export class ClientSession implements RedisClientSession {
     trailingFrames: readonly RedisValue[],
     heldPushes: readonly RedisResult[],
     afterReplies: readonly (() => void)[],
+    disconnect: boolean,
   ): RedisResultOptions | undefined {
     if (
       trailingFrames.length === 0 &&
       heldPushes.length === 0 &&
-      afterReplies.length === 0
+      afterReplies.length === 0 &&
+      !disconnect
     ) {
       return undefined
     }
 
     return {
       ...(trailingFrames.length > 0 ? { trailingFrames } : {}),
+      // A queued command closes the connection only once EXEC is answered.
+      ...(disconnect ? { disconnect } : {}),
       afterReply: () => {
         for (const push of heldPushes) {
           this.enqueuePush(push)

@@ -229,6 +229,18 @@ describe('InMemoryRedisClient lifecycle and errors (#710)', () => {
       assert.strictEqual(await other.command('EXISTS', 'k'), 0)
     })
 
+    test('a CLIENT KILL of itself inside EXEC closes after the EXEC reply', async () => {
+      const id = String(await client.command('CLIENT', 'ID'))
+      await client.command('MULTI')
+      await client.command('CLIENT', 'KILL', 'ID', id, 'SKIPME', 'no')
+      const exec = client.command('EXEC')
+      const next = client.command('SET', 'k', 'v')
+      assert.deepStrictEqual(await exec, [1])
+      await assert.rejects(next, CLOSED)
+      await assert.rejects(client.command('PING'), CLOSED)
+      assert.strictEqual(await other.command('EXISTS', 'k'), 0)
+    })
+
     test('QUIT is answered, then closes; what follows it does not run', async () => {
       const quit = client.command('QUIT')
       const next = client.command('SET', 'k', 'v')
