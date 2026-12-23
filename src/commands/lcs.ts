@@ -1,10 +1,5 @@
 import { asciiUpperCase } from '../core/ascii-case'
-import {
-  defineCommand,
-  type CommandDocumentation,
-  type CommandDocumentationArgument,
-  type KeyWithFlags,
-} from '../core/command-definition'
+import { defineCommand, type KeyWithFlags } from '../core/command-definition'
 import { t } from '../core/command-schema'
 import { errors } from '../core/redis-error'
 import type { RedisExecutionContext } from '../core/redis-context'
@@ -12,7 +7,6 @@ import { RedisResult } from '../core/redis-result'
 import { RedisValue } from '../core/redis-value'
 import type { RedisDatabase } from '../state'
 import { parseInt64Token } from './helpers'
-import { commandKeyArgument } from './introspection'
 import { MAX_MATERIALISABLE_LENGTH } from './strings'
 
 /**
@@ -235,48 +229,6 @@ type LcsArgs = {
   options: readonly Buffer[]
 }
 
-const LCS_COMPLEXITY =
-  'O(N*M) where N and M are the lengths of s1 and s2, respectively'
-
-/**
- * COMMAND DOCS lcs: Redis 7.2 rewrote the summary, renamed the MINMATCHLEN
- * argument from `len` to `min-match-len` and added `display_text` to every
- * argument (Valkey has the 7.2 form).
- */
-function lcsDocs(from72: boolean): CommandDocumentation {
-  const optional = ['optional']
-  const minMatchLenName = from72 ? 'min-match-len' : 'len'
-  const args: CommandDocumentationArgument[] = [
-    commandKeyArgument('key1', 0),
-    commandKeyArgument('key2', 0),
-    { name: 'len', type: 'pure-token', token: 'LEN', flags: optional },
-    { name: 'idx', type: 'pure-token', token: 'IDX', flags: optional },
-    {
-      name: minMatchLenName,
-      type: 'integer',
-      token: 'MINMATCHLEN',
-      flags: optional,
-    },
-    {
-      name: 'withmatchlen',
-      type: 'pure-token',
-      token: 'WITHMATCHLEN',
-      flags: optional,
-    },
-  ]
-  return {
-    summary: from72
-      ? 'Finds the longest common substring.'
-      : 'Find longest common substring',
-    since: '7.0.0',
-    group: 'string',
-    complexity: LCS_COMPLEXITY,
-    arguments: from72
-      ? args.map(arg => ({ ...arg, displayText: arg.name }))
-      : args,
-  }
-}
-
 export const lcsCommand = defineCommand({
   name: 'lcs',
   since: { redis: '7.0.0', valkey: '7.2.0' },
@@ -291,13 +243,6 @@ export const lcsCommand = defineCommand({
     nextIndex: input.length,
   })),
   flags: ['readonly'],
-  introspection: {
-    docs: lcsDocs(true),
-    forProfile: profile =>
-      profile.has('docs.summary-7.2-wording')
-        ? undefined
-        : { docs: lcsDocs(false) },
-  },
   keys: args => [args.key1, args.key2],
   execute: (args, ctx) => {
     const [a, b] = lookupLcsStrings(ctx.db, args.key1, args.key2)

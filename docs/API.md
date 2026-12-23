@@ -181,7 +181,8 @@ Current profile gates:
 | `XREAD ... +` latest-entry stream ID | `redis-7.4+` | unsupported |
 | `XREAD` / `XREADGROUP` `Unbalanced '<cmd>' list of streams` wording per command (6.2 / 7.0: `Unbalanced XREAD list of streams` for both) | `redis-7.2+` | `valkey-8.0+` |
 | `'+'` in XREAD's `Unbalanced` error (`an ID, '+', or '$' must be specified`; 7.4 accepts `+` but does not list it) | `redis-8.0+` | never |
-| `COMMAND DOCS` summaries in the 7.2 wording (`A container for stream introspection commands.`, with the period) | `redis-7.2+` | `valkey-8.0+` |
+| `COMMAND DOCS` content (summaries, history, arguments, deprecations): the profile's own version, generated from the sources of redis 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey 8.0.0 / 9.0.0 | `redis-7.0+` | `valkey-8.0+` |
+| `display_text` of the arguments in `COMMAND DOCS` | `redis-7.2+` | `valkey-8.0+` |
 | `COMMAND INFO` flags, ACL categories, tips and key specs: the real command table of the profile's version (captured from redis-server 6.2.24, 7.0.15, 7.2.4, 7.4.4, 8.0.6 and valkey 8.0.11 / 9.0.6; Valkey 7.2 reads Redis 7.2's), for example `variable_flags` on the `GEORADIUS` `STORE` / `STOREDIST` key specs. A preset versioned below its captured patch answers as that patch: `redis-6.2` (6.2.14) reports 6.2.24's `denyoom` on `SUBSCRIBE` / `PSUBSCRIBE`, which 6.2.14 lacks | per version | per version |
 | `incomplete` key specs, with `notes`, on `XREAD` / `XREADGROUP` (STREAMS) and `GEORADIUS` / `GEORADIUSBYMEMBER` (`STORE`, `STOREDIST`) in `COMMAND INFO`; `COMMAND GETKEYS` / `GETKEYSANDFLAGS` then use the getkeys procedure, so `XREAD STREAMS a b 0` answers `Invalid arguments specified for command` and the last of repeated `STORE` / `STOREDIST` options names the destination | patch: 7.2.16+, 7.4.11+, 8.2.9+, 8.4.6+, 8.6.6+, 8.8.2+, 8.10+ (never 7.0 or 8.0) | never |
 | `CLIENT KILL MAXAGE` | `redis-7.4+` | `valkey-8.0+` |

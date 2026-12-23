@@ -3,7 +3,12 @@ import assert from 'node:assert'
 import { RedisClusterType } from 'redis'
 import { TestRunner } from '../test-config'
 import { errorWithMessage } from '../utils'
-import { legacy, subcommandArity, unknownSubcommand } from '../profile-wording'
+import {
+  DOCS,
+  legacy,
+  subcommandArity,
+  unknownSubcommand,
+} from '../profile-wording'
 
 const testRunner = new TestRunner()
 // COMMAND DOCS, COMMAND LIST and COMMAND GETKEYSANDFLAGS arrive in Redis 7.0,
@@ -108,18 +113,24 @@ describe(`COMMAND integration (node-redis, ${testRunner.getBackendName()})`, () 
 
       const { arguments: args, ...fields } = docs.echo
       assert.deepStrictEqual(fields, {
-        summary: 'Returns the given string.',
+        summary: DOCS.echo,
         since: '1.0.0',
         group: 'connection',
         complexity: 'O(1)',
       })
 
+      // node-redis's own map, which has no prototype.
       const echoArgs = args as Array<Record<string, unknown>>
-      assert.strictEqual(echoArgs.length, 1)
-      // `display_text` is not asserted: real 7.2+ sends it, but no command in
-      // this repo emits it yet (tracked as a follow-up).
-      assert.strictEqual(echoArgs[0].name, 'message')
-      assert.strictEqual(echoArgs[0].type, 'string')
+      assert.deepStrictEqual(
+        echoArgs.map(arg => ({ ...arg })),
+        [
+          {
+            name: 'message',
+            type: 'string',
+            ...(DOCS.displayText ? { display_text: 'message' } : {}),
+          },
+        ],
+      )
     },
   )
 
@@ -182,7 +193,7 @@ describe(`COMMAND integration (node-redis, ${testRunner.getBackendName()})`, () 
         string,
         Record<string, unknown>
       >
-      assert.strictEqual(docs.get.summary, 'Returns the string value of a key.')
+      assert.strictEqual(docs.get.summary, DOCS.get)
       assert.strictEqual(docs.get.group, 'string')
 
       const args = docs.get.arguments as Array<Record<string, unknown>>

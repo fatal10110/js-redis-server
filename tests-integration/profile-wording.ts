@@ -12,6 +12,23 @@ import { errorWithMessage, activeProfile } from './utils'
 export const legacy = activeProfile === 'redis-6.2'
 export const isValkey = activeProfile.startsWith('valkey-')
 
+/**
+ * What COMMAND DOCS says of ECHO and GET, and its `display_text` of an
+ * argument, which Redis 7.0 does not have.
+ */
+export const DOCS =
+  activeProfile === 'redis-7.0'
+    ? {
+        echo: 'Echo the given string',
+        get: 'Get the value of a key',
+        displayText: false,
+      }
+    : {
+        echo: 'Returns the given string.',
+        get: 'Returns the string value of a key.',
+        displayText: true,
+      }
+
 export function scriptSha(script: string): string {
   return createHash('sha1').update(script).digest('hex')
 }

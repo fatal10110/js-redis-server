@@ -169,4 +169,6 @@ For repository development, use **Node.js 24**, as CI does. Run `npm ci`,
 `npm run build`, `npm test` and `npm run lint`. Runtime consumers require Node.js
 22.6 or newer.
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE). The command documentation `COMMAND DOCS` answers is
+copied from Redis and Valkey, under their licenses: see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -1,8 +1,5 @@
 import { asciiLowerCase, asciiUpperCase } from '../core/ascii-case'
-import {
-  defineCommand,
-  type CommandDocumentation,
-} from '../core/command-definition'
+import { defineCommand } from '../core/command-definition'
 import { t } from '../core/command-schema'
 import type { CompatibilityProfile } from '../core/compatibility/profile'
 import { formatTwoDecimals } from '../core/double-format'
@@ -25,13 +22,6 @@ import { ok } from './helpers'
 import { encodingName, referenceCount } from './object'
 import { currentRdbFile } from './persistence'
 
-const docs = (summary: string): CommandDocumentation => ({
-  summary,
-  since: '1.0.0',
-  group: 'server',
-  complexity: 'Depends on subcommand.',
-})
-
 /**
  * DEBUG SLEEP | RELOAD | OBJECT (#119, debug.c debugCommand()). Any other
  * subcommand, and a wrong argument count, is one and the same error. From
@@ -45,13 +35,6 @@ export const debugCommand = defineCommand({
     args: t.variadic(t.bulk()),
   }),
   flags: ['admin', 'noscript'],
-  introspection: {
-    docs: docs('A container for debugging commands.'),
-    forProfile: profile =>
-      profile.has('docs.summary-7.2-wording')
-        ? undefined
-        : { docs: docs('A container for debugging commands') },
-  },
   keys: () => [],
   execute: ({ subcommand, args }, ctx) => {
     const { profile } = ctx.server

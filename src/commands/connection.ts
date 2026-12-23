@@ -28,7 +28,7 @@ import {
   subcommandSyntaxError,
   verbatimText,
 } from './helpers'
-import { commandDocs, commandSubcommandInfo } from './introspection'
+import { commandSubcommandInfo } from './introspection'
 import {
   aclHelpLines,
   clientHelpLines,
@@ -1208,11 +1208,6 @@ export const echoCommand = defineCommand({
     message: t.bulk(),
   }),
   flags: ['readonly', 'fast'],
-  introspection: {
-    docs: commandDocs('Returns the given string.', 'connection', [
-      { name: 'message', type: 'string' },
-    ]),
-  },
   keys: () => [],
   execute: args => bulk(args.message),
 })

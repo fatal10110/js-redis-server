@@ -952,6 +952,11 @@ so each `FCALL` runs the library again and its state is lost (#694).
    [`src/core/compatibility/command-table.ts`](../src/core/compatibility/command-table.ts)):
    regenerate it with `scripts/capture-command-table.ts` against one real
    server per preset profile, or `tests/core/command-table.test.ts` fails.
+   `COMMAND DOCS` needs nothing: the documentation of every real command is
+   already in
+   [`src/core/compatibility/command-docs.ts`](../src/core/compatibility/command-docs.ts)
+   (`commandDocsEntry`), generated from the servers' `src/commands/*.json` by
+   `scripts/generate-command-docs.ts`.
    Those key specs drive `COMMAND GETKEYS` and the legacy key range, so a
    spec the command cannot answer from (`variable_flags`, `unknown`) needs a
    getkeys procedure (`rawKeys`), as in Redis.
