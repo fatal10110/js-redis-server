@@ -9,17 +9,25 @@ export type RedisStringData = {
 }
 
 /** How a real server would hold a hash (`hash-encoding.ts`, #657). */
-export type HashEncoding = 'listpack' | 'hashtable'
+export type HashEncoding = 'listpack' | 'listpackex' | 'hashtable'
 
 export type RedisHashData = {
   type: 'hash'
   fields: Map<string, RedisHashField>
   /**
    * Whether a real server would hold this hash as a listpack (a ziplist on
-   * 6.2) or a hashtable; absent means listpack. Kept by the helpers in
-   * `hash-encoding.ts`.
+   * 6.2), a listpackex (Redis 7.4+, once a field TTL command ran on it) or a
+   * hashtable; absent means listpack. Kept by the helpers in
+   * `hash-encoding.ts`. A listpackex keeps `fields` in its own order: soonest
+   * expiry first, fields without a TTL last (#734).
    */
   encoding?: HashEncoding
+  /**
+   * The earliest field deadline a real server has registered for a listpackex,
+   * which DUMP writes. It can lag behind the fields: read it through
+   * `hashMinExpire()`.
+   */
+  minExpire?: Int64
 }
 
 export type RedisHashField = {
@@ -178,6 +186,7 @@ export function cloneRedisDataValue(
           ]),
         ),
         encoding: value.encoding,
+        minExpire: value.minExpire,
       }
     case 'list':
       return {

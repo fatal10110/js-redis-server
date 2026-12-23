@@ -5,13 +5,12 @@
 // The body is what each profile's rdb.c writes for the encoding a real
 // server would hold the value in. Hashes, sets and sorted sets record that
 // encoding, so one that shrank after a conversion is still written as a
-// hashtable or skiplist (#732); only a listpackex left without field TTLs is
-// not recorded, and is written as a plain listpack (#734). For lists and
-// streams it is derived from the current content and the encoding limits in
-// CONFIG, as a key written by plain appends would be held: a list trimmed
-// back below a node or a stream with XDEL tombstones may DUMP to other bytes
-// on a real server. RESTORE reads every encoding either way. Reusable by
-// MIGRATE.
+// hashtable or skiplist (#732), and a listpackex left without field TTLs as a
+// listpackex (#734). For lists and streams it is derived from the current
+// content and the encoding limits in CONFIG, as a key written by plain appends
+// would be held: a list trimmed back below a node or a stream with XDEL
+// tombstones may DUMP to other bytes on a real server. RESTORE reads every
+// encoding either way. Reusable by MIGRATE.
 
 import type { CompatibilityProfile } from '../../core/compatibility'
 import {
@@ -37,7 +36,12 @@ import type {
   StreamId,
 } from '../data-types'
 import { createSetData } from '../data-types'
-import { hashEncoding } from '../hash-encoding'
+import {
+  firstHashFieldExpiry,
+  hashEncoding,
+  hashMinExpire,
+  placeHashField,
+} from '../hash-encoding'
 import { addSetMember, intsetValue, setEncoding } from '../set-encoding'
 import {
   streamEstimateEntriesRead,
@@ -476,27 +480,26 @@ function writeHash(
   format: RdbFormat,
 ): void {
   const fields = Array.from(hash.fields.values())
-  const listpack = hashEncoding(hash) === 'listpack'
-  const withTtl = fields.some(f => f.expiresAt !== undefined)
+  const encoding = hashEncoding(hash)
+
+  if (encoding === 'listpackex') {
+    const elements = fields.flatMap((f): PackedElement[] => [
+      f.field,
+      f.value,
+      BigInt(f.expiresAt ?? 0),
+    ])
+    w.byte(RDB_TYPE.HASH_LISTPACK_EX).millis(hashMinExpire(hash) ?? 0)
+    w.string(encodeListpack(elements))
+    return
+  }
+
+  const deadlines = fields.flatMap(f =>
+    f.expiresAt === undefined ? [] : [BigInt(f.expiresAt)],
+  )
+  const withTtl = deadlines.length > 0
 
   if (withTtl && format.hashFieldExpiry === 'redis') {
-    const timed = fields
-      .flatMap(f =>
-        f.expiresAt === undefined ? [] : [{ ...f, at: BigInt(f.expiresAt) }],
-      )
-      .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
-    const minExpire = timed[0].at
-    if (listpack) {
-      // A listpackEx keeps fields ordered by expiry, those without one last.
-      const untimed = fields.filter(f => f.expiresAt === undefined)
-      const elements: PackedElement[] = []
-      for (const f of [...timed, ...untimed]) {
-        elements.push(f.field, f.value, BigInt(f.expiresAt ?? 0))
-      }
-      w.byte(RDB_TYPE.HASH_LISTPACK_EX).millis(minExpire)
-      w.string(encodeListpack(elements))
-      return
-    }
+    const minExpire = deadlines.reduce((a, b) => (b < a ? b : a))
     w.byte(RDB_TYPE.HASH_METADATA).millis(minExpire).len(fields.length)
     for (const f of fields) {
       w.len(
@@ -517,7 +520,7 @@ function writeHash(
     return
   }
 
-  if (listpack) {
+  if (encoding === 'listpack') {
     const elements = fields.flatMap(f => [f.field, f.value])
     if (format.listpacks) {
       w.byte(RDB_TYPE.HASH_LISTPACK).string(encodeListpack(elements))
@@ -796,7 +799,7 @@ function loadObject(
         true,
       )
     case RDB_TYPE.HASH_LISTPACK_EX: {
-      r.millis() // the minimum expiry, recomputed from the fields
+      r.millis() // the registered deadline: real servers read the first field's
       const elements = decodeListpack(r.string())
       if (elements.length % 3 !== 0) throw new RdbFormatError()
       const fields: RedisHashField[] = []
@@ -809,7 +812,7 @@ function loadObject(
           expiresAt: ttl === 0n ? undefined : exactInt64(ttl),
         })
       }
-      return buildHash(fields, limits, true)
+      return asListpackex(buildHash(fields, limits, true))
     }
     case RDB_TYPE.HASH_METADATA: {
       const minExpire = r.millis()
@@ -825,7 +828,15 @@ function loadObject(
           expiresAt: ttl === 0n ? undefined : exactInt64(minExpire + ttl - 1n),
         })
       }
-      return buildHash(fields, limits)
+      const hash = buildHash(fields, limits)
+      if (hash.encoding === 'hashtable') return hash
+      const ordered: RedisHashData = {
+        type: 'hash',
+        fields: new Map(),
+        encoding: 'listpackex',
+      }
+      for (const field of fields) placeHashField(ordered, field)
+      return asListpackex(ordered)
     }
     case RDB_TYPE.VALKEY_HASH_2: {
       const n = r.len()
@@ -946,6 +957,19 @@ function buildHash(
     type: 'hash',
     fields: map,
     encoding: converts ? 'hashtable' : 'listpack',
+  }
+}
+
+/**
+ * A small hash loaded from a type with field TTLs is a listpackex, with or
+ * without any, and RESTORE registers the deadline of its first field.
+ */
+function asListpackex(hash: RedisHashData): RedisHashData {
+  if (hash.encoding === 'hashtable') return hash
+  return {
+    ...hash,
+    encoding: 'listpackex',
+    minExpire: firstHashFieldExpiry(hash),
   }
 }
 

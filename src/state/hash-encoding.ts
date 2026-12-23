@@ -1,3 +1,4 @@
+import type { Int64 } from '../core/int64'
 import type {
   HashEncoding,
   RedisHashData,
@@ -16,6 +17,11 @@ export type { HashEncoding }
 // below mirror the conversions in t_hash.c: a listpack becomes a hashtable
 // when it grows past `hash-max-listpack-entries` or receives a field or value
 // longer than `hash-max-listpack-value`, and never converts back.
+//
+// On Redis 7.4+ the commands that set field TTLs first turn a listpack into a
+// `listpackex`, whether or not they go on to set one. It never turns back into
+// a listpack, and it orders its fields by expiry, which every whole-hash read
+// shows (#734).
 
 /** The part of the server configuration that decides a hash's encoding. */
 export type HashEncodingRules = {
@@ -82,6 +88,103 @@ export function writeHashField(
   ) {
     hash.encoding = 'hashtable'
   }
+}
+
+/**
+ * `hashTypeSetExInit()`: what HEXPIRE and its variants, HGETEX with an
+ * expiration option and HSETEX with an expire time do to an existing hash
+ * before they look at any field or condition. Valkey has no listpackex.
+ */
+export function prepareHashForFieldTtl(
+  hash: RedisHashData,
+  rules: HashEncodingRules,
+): void {
+  if (!rules.fieldTtlHashtable && hashEncoding(hash) === 'listpack') {
+    hash.encoding = 'listpackex'
+  }
+}
+
+/**
+ * `listpackExAddInternal()`: moves `entry` to its place in a listpackex. A
+ * field with a TTL goes before the first one that expires no sooner (so before
+ * its equals) or never; one without goes last. Other encodings keep a field
+ * where it is.
+ */
+export function placeHashField(
+  hash: RedisHashData,
+  entry: RedisHashField,
+): void {
+  if (hashEncoding(hash) !== 'listpackex') return
+
+  const { fields } = hash
+  const { expiresAt } = entry
+  const id = entry.field.toString('hex')
+  fields.delete(id)
+  const others = Array.from(fields)
+  const next =
+    expiresAt === undefined
+      ? -1
+      : others.findIndex(
+          ([, other]) =>
+            other.expiresAt === undefined || other.expiresAt >= expiresAt,
+        )
+  fields.set(id, entry)
+  if (next === -1) return
+  // A Map only appends: move what follows the field behind it.
+  for (const [otherId, other] of others.slice(next)) {
+    fields.delete(otherId)
+    fields.set(otherId, other)
+  }
+}
+
+/** `listpackExGetMinExpire()`: a listpackex starts with its earliest TTL. */
+export function firstHashFieldExpiry(
+  hash: StoredView<RedisHashData>,
+): Int64 | undefined {
+  const [first] = hash.fields.values()
+  return first?.expiresAt
+}
+
+/**
+ * `hashTypeGetMinExpire(o, 0)`: the deadline registered for a listpackex. Once
+ * it passes, active expiry registers the earliest one left in its place.
+ */
+export function hashMinExpire(
+  hash: StoredView<RedisHashData>,
+  now = Date.now(),
+): Int64 | undefined {
+  const { minExpire } = hash
+  return minExpire !== undefined && minExpire <= now
+    ? firstHashFieldExpiry(hash)
+    : minExpire
+}
+
+/** `HASH_NEW_EXPIRE_DIFF_THRESHOLD`, in milliseconds. */
+const MIN_EXPIRE_THRESHOLD = 4000n
+
+/**
+ * `hashTypeSetExDone()`: registers the earliest deadline of a listpackex after
+ * a command that sets field TTLs, unless the command cannot have changed it or
+ * changed it by less than 4 seconds.
+ *
+ * @param touched the earliest deadline the command replaced, removed or set.
+ */
+export function settleHashMinExpire(
+  hash: RedisHashData,
+  touched: Int64 | undefined,
+): void {
+  if (hashEncoding(hash) !== 'listpackex') return
+
+  const previous = hashMinExpire(hash)
+  if (previous !== undefined && (touched === undefined || previous < touched)) {
+    return
+  }
+  const next = firstHashFieldExpiry(hash)
+  if (previous !== undefined && next !== undefined) {
+    const change = BigInt(next) - BigInt(previous)
+    if (change > -MIN_EXPIRE_THRESHOLD && change < MIN_EXPIRE_THRESHOLD) return
+  }
+  hash.minExpire = next
 }
 
 function tooLong(

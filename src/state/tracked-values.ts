@@ -15,7 +15,11 @@ import type {
 import type { KeyspaceMutationTracker } from './keyspace'
 import {
   DEFAULT_HASH_ENCODING_RULES,
+  firstHashFieldExpiry,
+  placeHashField,
   prepareHashForAdd,
+  prepareHashForFieldTtl,
+  settleHashMinExpire,
   writeHashField,
   type HashEncodingRules,
 } from './hash-encoding'
@@ -65,6 +69,9 @@ import { deleteZsetMember } from './zset-order'
 // real Redis still propagates them to its replicas.
 
 export class TrackedHashData {
+  /** Set while {@link updateFieldTtls} runs. */
+  private ttlUpdate?: { touched?: Int64 }
+
   /**
    * @param onFieldExpiry told every field deadline this write sets, so the
    *   database can schedule active field expiry without rescanning the hash.
@@ -130,7 +137,9 @@ export class TrackedHashData {
     const expiresAt = options.keepTtl ? existing?.expiresAt : undefined
     const ttlChanged = existing?.expiresAt !== expiresAt
 
-    writeHashField(this.hash, { field, value, expiresAt }, rules)
+    const entry = { field, value, expiresAt }
+    writeHashField(this.hash, entry, rules)
+    if (ttlChanged) placeHashField(this.hash, entry)
     if (expiresAt !== undefined) this.onFieldExpiry(expiresAt)
     if (options.forceDirty || valueChanged || ttlChanged) {
       this.tracker.markChanged()
@@ -159,27 +168,72 @@ export class TrackedHashData {
 
     const deleted = this.hash.fields.delete(field.toString('hex'))
     if (deleted) {
+      if (existing.expiresAt !== undefined) {
+        if (this.ttlUpdate) {
+          this.touchDeadline(existing.expiresAt)
+        } else if (firstHashFieldExpiry(this.hash) === undefined) {
+          // HDEL and HGETDEL unregister a listpackex with its last field TTL.
+          delete this.hash.minExpire
+        }
+      }
       this.tracker.markChanged()
     }
     return deleted
   }
 
+  /**
+   * Runs `update`, the part of a command that sets, clears or expires field
+   * TTLs, between what `hashTypeSetExInit()` and `hashTypeSetExDone()` do to a
+   * Redis 7.4+ hash. The first makes a listpack a listpackex even when `update`
+   * then changes nothing, which is neither announced nor seen by WATCH (#734).
+   */
+  updateFieldTtls<TResult>(
+    rules: HashEncodingRules,
+    update: () => TResult,
+  ): TResult {
+    prepareHashForFieldTtl(this.hash, rules)
+    const ttlUpdate: { touched?: Int64 } = {}
+    this.ttlUpdate = ttlUpdate
+    try {
+      return update()
+    } finally {
+      this.ttlUpdate = undefined
+      settleHashMinExpire(this.hash, ttlUpdate.touched)
+    }
+  }
+
+  private touchDeadline(expiresAt: Int64): void {
+    const { ttlUpdate } = this
+    if (!ttlUpdate) return
+    if (ttlUpdate.touched === undefined || expiresAt < ttlUpdate.touched) {
+      ttlUpdate.touched = expiresAt
+    }
+  }
+
+  /** A deadline equal to the one the field has is a write as well. */
   setFieldExpiration(
     field: Buffer,
     expiresAt: Int64,
     rules: HashEncodingRules = DEFAULT_HASH_ENCODING_RULES,
   ): boolean {
+    if (!this.ttlUpdate) {
+      return this.updateFieldTtls(rules, () =>
+        this.setFieldExpiration(field, expiresAt, rules),
+      )
+    }
+
     const entry = this.getField(field)
     if (!entry) {
       return false
     }
 
     if (rules.fieldTtlHashtable) this.hash.encoding = 'hashtable'
-    if (entry.expiresAt !== expiresAt) {
-      entry.expiresAt = expiresAt
-      this.onFieldExpiry(expiresAt)
-      this.tracker.markChanged()
-    }
+    if (entry.expiresAt !== undefined) this.touchDeadline(entry.expiresAt)
+    this.touchDeadline(expiresAt)
+    entry.expiresAt = expiresAt
+    placeHashField(this.hash, entry)
+    this.onFieldExpiry(expiresAt)
+    this.tracker.markChanged()
     return true
   }
 
@@ -190,6 +244,7 @@ export class TrackedHashData {
     }
 
     delete entry.expiresAt
+    placeHashField(this.hash, entry)
     this.tracker.markChanged()
     return true
   }
