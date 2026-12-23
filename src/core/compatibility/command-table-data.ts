@@ -2802,6 +2802,7 @@ export const VALKEY_80: CommandTableDelta = {
   multi: {
     flags: ['noscript', 'loading', 'stale', 'fast', 'no_multi', 'allow_busy'],
   },
+  'script|show': { flags: ['noscript'], categories: ['@slow', '@scripting'] },
   sinterstore: {
     keySpecs: [
       { flags: ['OW', 'update'], beginSearchIndex: 1, lastKey: 0, keyStep: 1 },
@@ -2917,4 +2918,5 @@ export const VALKEY_90: CommandTableDelta = {
   'memory|purge': { flags: ['loading'] },
   'script|exists': { flags: ['noscript', 'stale'] },
   'script|flush': { flags: ['noscript', 'stale'] },
+  'script|show': { flags: ['noscript', 'stale'] },
 }

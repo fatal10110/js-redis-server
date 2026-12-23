@@ -1122,4 +1122,6 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // 8.4.0 (#338).
   'lolwut.redis8': { redis: '8.0.2' },
   'lolwut.redis8-signature': { redis: '8.4.0' },
+  // SCRIPT SHOW (valkey@8.0.0 eval.c:741); no Redis has it (#644).
+  'script.show': { valkey: '8.0.0' },
 }

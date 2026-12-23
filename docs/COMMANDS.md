@@ -691,6 +691,7 @@ flip its session into transaction mode or register a `WATCH`.
 - [x] `EVALSHA_RO sha1 numkeys [key ...] [arg ...]` - Read-only `EVALSHA` variant
 - [x] `SCRIPT LOAD script` - Load a script into the script cache
 - [x] `SCRIPT EXISTS sha1 [sha1 ...]` - Check existence of scripts in the cache
+- [x] `SCRIPT SHOW sha1` - Return a cached script (Valkey 8.0+ profiles)
 - [x] `SCRIPT FLUSH [ASYNC|SYNC]` - Remove all scripts from the cache
 - [x] `SCRIPT KILL` - Report no script running (no script can run long enough to need killing)
 - [x] `SCRIPT DEBUG YES|SYNC|NO` - Validates the mode and returns `OK` (debug mode itself is a no-op)

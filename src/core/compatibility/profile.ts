@@ -233,6 +233,7 @@ export type FeatureId =
   | 'lolwut.valkey9'
   | 'lolwut.redis8'
   | 'lolwut.redis8-signature'
+  | 'script.show'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

@@ -15,6 +15,7 @@ const ACL_DRYRUN = FEATURE_GATES['acl.dryrun']
 const CLIENT_NO_EVICT = FEATURE_GATES['client.no-evict']
 const CLIENT_NO_TOUCH = FEATURE_GATES['client.no-touch']
 const CLIENT_SETINFO = FEATURE_GATES['client.setinfo']
+const SCRIPT_SHOW = FEATURE_GATES['script.show']
 const VALKEY_80: VersionGate = { valkey: '8.0.0' }
 const VALKEY_90: VersionGate = { valkey: '9.0.0' }
 // Newer than every preset, so these only matter for a custom
@@ -179,7 +180,7 @@ const CONTAINER_SUBCOMMANDS: Record<
     help: [ALWAYS, 2],
     kill: [ALWAYS, 2],
     load: [ALWAYS, 3],
-    show: [VALKEY_80, 3],
+    show: [SCRIPT_SHOW, 3],
   },
   function: {
     delete: [ALWAYS, 3],
