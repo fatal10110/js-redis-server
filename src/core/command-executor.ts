@@ -5,7 +5,7 @@ import { failsTableArity, lookupTableArity } from './command-arity'
 import { parseCommandArgs } from './command-schema'
 import { rawCommandKeys } from './key-specs'
 import { announceKeyMisses } from './keyspace-read-lookups'
-import type { ExecutionPolicy } from './execution-policies'
+import type { CommandDispatch, ExecutionPolicy } from './execution-policies'
 import {
   ExecCommandAbortError,
   RedisCommandError,
@@ -395,7 +395,7 @@ export class CommandExecutor {
   ): Promise<RedisResult> {
     try {
       for (const policy of this.policies) {
-        const policyResult = await policy.beforeExecute?.(plan, ctx)
+        const policyResult = await policy.beforeExecute?.(plan, ctx, monitor)
         if (policyResult) {
           monitor.rejected = refusedUnseen(policy, plan)
           return applyPolicyShortCircuit(plan, ctx, policyResult)
@@ -452,7 +452,7 @@ export class CommandExecutor {
   ): RedisResult {
     try {
       for (const policy of this.policies) {
-        const policyResult = policy.beforeExecute?.(plan, ctx)
+        const policyResult = policy.beforeExecute?.(plan, ctx, monitor)
         if (isThenable(policyResult)) {
           throw new RedisCommandError(
             `Execution policy '${policy.name}' beforeExecute hook cannot run asynchronously from scripts`,
@@ -550,10 +550,11 @@ export class CommandExecutor {
 /**
  * What one command's run tells MONITOR beyond its result: whether a policy
  * refused it the way `processCommand` does (never fed), the line already
- * stamped at dispatch for a command Redis feeds from inside its proc, and
- * whether the command was already offered to the feed (when it blocked).
+ * stamped at dispatch for a command Redis feeds from inside its proc, whether
+ * the command was already offered to the feed (when it blocked), and whether
+ * CLIENT PAUSE postponed it (see {@link hiddenAsPostponed}).
  */
-type MonitorDispatch = {
+type MonitorDispatch = CommandDispatch & {
   rejected?: boolean
   event?: RedisMonitorCommandEvent
   fed?: boolean
@@ -636,7 +637,10 @@ function feedMonitor(
   }
 
   monitor.fed = true
-  if (!monitorFeedActive(plan, ctx)) {
+  if (
+    !monitorFeedActive(plan, ctx) ||
+    hiddenAsPostponed(monitor, ctx.server.profile)
+  ) {
     return
   }
 
@@ -648,6 +652,24 @@ function feedMonitor(
   }
 
   ctx.server.monitorFeed.publish(event)
+}
+
+/**
+ * On some versions `call()` takes a command CLIENT PAUSE postponed for one it
+ * already fed when it blocked, and leaves it out of MONITOR for good
+ * (`CMD_CALL_REPROCESSING`, redis@7.2.4:src/server.c:3837, 4159, 3580; #776).
+ * A script command still shows: it feeds itself, so its line is stamped.
+ */
+function hiddenAsPostponed(
+  monitor: MonitorDispatch,
+  profile: CompatibilityProfile,
+): boolean {
+  return (
+    monitor.postponed === true &&
+    monitor.event === undefined &&
+    profile.has('monitor.skips-postponed') &&
+    !profile.has('monitor.skips-postponed-fixed')
+  )
 }
 
 function createMonitorDeferredContext(

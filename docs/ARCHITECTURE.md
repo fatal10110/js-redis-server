@@ -175,7 +175,7 @@ sequenceDiagram
     CS->>CS: turnQueue.waitTurn()
     CS->>CE: executeRaw(command, args, ctx)
     CE->>CE: plan(): registry lookup, schema parse, keys()
-    CE->>EP: beforeExecute(plan, ctx)
+    CE->>EP: beforeExecute(plan, ctx, dispatch)
     alt policy short-circuits (QUEUED / MOVED / CROSSSLOT / ...)
         EP-->>CE: RedisResult
         CE-->>CS: short-circuited result
@@ -219,13 +219,17 @@ An [`ExecutionPolicy`](../src/core/execution-policies/index.ts) guards every
 command with two optional hooks:
 
 ```ts
-beforeExecute(plan, ctx) // can short-circuit with a RedisResult (queue, redirect, reject)
+beforeExecute(plan, ctx, dispatch) // can short-circuit with a RedisResult (queue, redirect, reject)
 onLookupError(definition, ctx) // can answer its own refusal instead of the lookup error
 ```
 
 `onLookupError` runs when the lookup refuses a client's command (unknown command
 or subcommand, wrong arity), so there is no plan for `beforeExecute`;
 `definition` is `undefined` for an unknown command.
+
+`dispatch` is the executor's record of this one command, where a policy that
+lets it run notes what the executor must know: the `CLIENT PAUSE` policy sets
+`dispatch.postponed`, and some versions then leave the command out of `MONITOR`.
 
 [`createRedisCommandExecutor`](../src/commands/index.ts) always prepends
 [`AuthPolicy`](../src/core/execution-policies/auth-policy.ts) first and appends

@@ -203,6 +203,8 @@ export type FeatureId =
   | 'reset.no-auth'
   | 'hash.field-args-first'
   | 'hsetex.reply-counts-deletions'
+  | 'monitor.skips-postponed'
+  | 'monitor.skips-postponed-fixed'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor
