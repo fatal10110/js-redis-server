@@ -137,6 +137,9 @@ Supported presets are `redis-6.2`, `redis-7.0`, `redis-7.2`, `redis-7.4`,
 
 Profiles gate implemented commands, subcommands, options, and known behavioral
 differences. Unsupported commands are still unsupported regardless of profile.
+Which preset has which gated command, subcommand and behavior gate, and the
+issue that implemented it, is in the
+[compatibility matrix](COMPATIBILITY-MATRIX.md).
 
 **Valkey preset targets.** `valkey-8.0` targets Valkey 8.0.0 and `valkey-9.0` targets Valkey 9.0.0, not
 the latest 8.x or 9.x release, and there is no `valkey-8.1` or `valkey-9.1`

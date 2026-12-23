@@ -216,6 +216,25 @@ const CONTAINER_SUBCOMMANDS: Record<
 }
 
 /**
+ * The `[container, subcommand, gate]` entries that not every profile with
+ * per-subcommand entries has: the rows of `docs/COMPATIBILITY-MATRIX.md`.
+ */
+export function versionedContainerSubcommands(): Array<
+  [string, string, VersionGate]
+> {
+  return Object.entries(CONTAINER_SUBCOMMANDS).flatMap(
+    ([container, subcommands]) =>
+      Object.entries(subcommands)
+        .filter(([, [since]]) => since !== ALWAYS)
+        .map(([name, [since]]): [string, string, VersionGate] => [
+          container,
+          name,
+          since,
+        ]),
+  )
+}
+
+/**
  * Whether real Redis/Valkey at `profile` has a `container|subcommand` table
  * entry. `subcommand` is matched ASCII-case-insensitively, as real lookup
  * does. `undefined` when `container` is not a container this table models.

@@ -157,6 +157,11 @@ available under newer Redis profiles. Unsupported commands remain unsupported
 regardless of profile. See the current gate matrix in
 [Compatibility Profiles](API.md#compatibility-profiles).
 
+A new preset or gate also goes into the
+[compatibility matrix](COMPATIBILITY-MATRIX.md): `tests/compatibility/matrix.test.ts`
+checks its tables against the code, and `tests/compatibility/preset-lists.test.ts`
+checks every list of presets (CI, npm scripts, tools, docs).
+
 Supported presets: `redis-6.2`, `redis-7.0`, `redis-7.2`, `redis-7.4`,
 `redis-8.0`, `valkey-8.0`, and `valkey-9.0`. The Valkey presets target one
 release each, not a release line: see
