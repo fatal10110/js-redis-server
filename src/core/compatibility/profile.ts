@@ -201,6 +201,8 @@ export type FeatureId =
   | 'glob.nesting-limit'
   | 'client.pending-close-ignores-pushes'
   | 'reset.no-auth'
+  | 'hash.field-args-first'
+  | 'hsetex.reply-counts-deletions'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

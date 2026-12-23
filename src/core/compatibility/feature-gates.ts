@@ -1002,4 +1002,13 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // it is NOAUTH). Probed on redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0
   // and valkey-server 8.0.0, 9.0.0 (#778).
   'reset.no-auth': { redis: '7.0.0', valkey: '7.2.0' },
+  // HPERSIST, the HEXPIRE family and HGETEX check their arguments before the
+  // key's type, with wording and options of their own (valkey@9.0.0
+  // t_hash.c:1376, 1633, 1764); Redis checks the type first (redis@8.0.0
+  // t_hash.c:2788, 3883). Probed on redis-server 7.4.4, 8.0.0 and valkey-server
+  // 9.0.0, like the next one (#780).
+  'hash.field-args-first': { valkey: '9.0.0' },
+  // HSETEX with a time already past replies 1 only when it deleted as many
+  // fields as it was given (valkey@9.0.0 t_hash.c:1320); Redis replies 1.
+  'hsetex.reply-counts-deletions': { valkey: '9.0.0' },
 }

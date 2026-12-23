@@ -24,7 +24,13 @@ export type RedisValue =
    */
   | { kind: 'big-number'; value: bigint; valueBytes?: Buffer }
   | { kind: 'verbatim'; format: string; formatBytes?: Buffer; value: Buffer }
-  | { kind: 'array'; items: RedisValue[]; picks?: RandomPicks<RedisValue> }
+  /** `length`, when set, is the count the header announces: see `shortArray`. */
+  | {
+      kind: 'array'
+      items: RedisValue[]
+      picks?: RandomPicks<RedisValue>
+      length?: number
+    }
   | { kind: 'set'; items: RedisValue[] }
   | { kind: 'map'; entries: [RedisValue, RedisValue][] }
   | { kind: 'map-pairs'; entries: [RedisValue, RedisValue][] }
@@ -88,6 +94,15 @@ export const RedisValue = {
       : { kind: 'verbatim', format: text.toString(), formatBytes: text, value }
   },
   array: (items: RedisValue[]): RedisValue => ({ kind: 'array', items }),
+  /**
+   * An array whose header announces `length` elements while fewer follow: a
+   * command that fails after it started its reply (HPERSIST on Valkey).
+   */
+  shortArray: (items: RedisValue[], length: number): RedisValue => ({
+    kind: 'array',
+    items,
+    length,
+  }),
   set: (items: RedisValue[]): RedisValue => ({ kind: 'set', items }),
   map: (entries: [RedisValue, RedisValue][]): RedisValue => ({
     kind: 'map',
