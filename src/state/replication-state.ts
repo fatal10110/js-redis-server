@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto'
 import type { Unsubscribe } from './mutation-events'
 
 /**
@@ -8,7 +7,11 @@ import type { Unsubscribe } from './mutation-events'
  * replicas; a replica's is the master's offset of the last change it applied.
  */
 export class ReplicationState {
-  readonly id = randomBytes(20).toString('hex')
+  // The global, not `node:crypto`: the browser demo's stand-in for that module
+  // has nothing random.
+  readonly id = Buffer.from(
+    globalThis.crypto.getRandomValues(new Uint8Array(20)),
+  ).toString('hex')
   private currentOffset = 0
   private readonly listeners = new Set<() => void>()
 
