@@ -1124,4 +1124,8 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   'lolwut.redis8-signature': { redis: '8.4.0' },
   // SCRIPT SHOW (valkey@8.0.0 eval.c:741); no Redis has it (#644).
   'script.show': { valkey: '8.0.0' },
+  // GEOSEARCH / GEOSEARCHSTORE BYPOLYGON, and its name in the error for a
+  // missing BY clause (valkey@9.0.0 geo.c:645-693; valkey@8.0.0 and every
+  // Redis answer `syntax error`) (#646).
+  'geosearch.bypolygon': { valkey: '9.0.0' },
 }

@@ -41,8 +41,13 @@ function noFrom(command: string): string {
   return `-ERR exactly one of FROMMEMBER or FROMLONLAT can be specified for ${command}\r\n`
 }
 
+// Valkey 9.0 has BYPOLYGON too (geo-search-polygon.test.ts).
+const BY_CLAUSES = isValkey90
+  ? 'BYRADIUS, BYBOX and BYPOLYGON'
+  : 'BYRADIUS and BYBOX'
+
 function noBy(command: string): string {
-  return `-ERR exactly one of BYRADIUS and BYBOX can be specified for ${command}\r\n`
+  return `-ERR exactly one of ${BY_CLAUSES} can be specified for ${command}\r\n`
 }
 
 describe(`Raw TCP GEOSEARCH argument order (${testRunner.getBackendName()})`, () => {
@@ -507,14 +512,11 @@ describe(`Raw TCP GEOSEARCH argument order (${testRunner.getBackendName()})`, ()
       ['geosearch', key, 'BYRADIUS', '1', 'km', 'ASC', 'WITHDIST'],
       noFrom('geosearch'),
     )
-    // Valkey 9.0 names BYPOLYGON in this error (the BYPOLYGON work).
-    if (!isValkey90) {
-      await expectReply(
-        conn,
-        ['GEOSEARCH', key, 'FROMLONLAT', '0', '0', 'ASC', 'WITHDIST'],
-        noBy('GEOSEARCH'),
-      )
-    }
+    await expectReply(
+      conn,
+      ['GEOSEARCH', key, 'FROMLONLAT', '0', '0', 'ASC', 'WITHDIST'],
+      noBy('GEOSEARCH'),
+    )
 
     await expectReply(conn, ['MULTI'], '+OK\r\n')
     await expectReply(
@@ -593,22 +595,20 @@ describe(`Raw TCP GEOSEARCH argument order (${testRunner.getBackendName()})`, ()
       ],
       noFrom('GEOSEARCHSTORE'),
     )
-    if (!isValkey90) {
-      await expectReply(
-        conn,
-        [
-          'GEOSEARCHSTORE',
-          d,
-          key,
-          'FROMMEMBER',
-          'Palermo',
-          'ASC',
-          'DESC',
-          'STOREDIST',
-        ],
-        noBy('GEOSEARCHSTORE'),
-      )
-    }
+    await expectReply(
+      conn,
+      [
+        'GEOSEARCHSTORE',
+        d,
+        key,
+        'FROMMEMBER',
+        'Palermo',
+        'ASC',
+        'DESC',
+        'STOREDIST',
+      ],
+      noBy('GEOSEARCHSTORE'),
+    )
     await expectReply(conn, ['GET', d], '$1\r\n1\r\n')
   })
 

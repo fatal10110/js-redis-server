@@ -956,8 +956,8 @@ Geo commands are stored in the Sorted Set type (members scored by geohash).
 - [x] `GEOPOS key [member [member ...]]` - Return longitude/latitude of members
 - [x] `GEODIST key member1 member2 [m | km | ft | mi]` - Distance between two members
 - [x] `GEOHASH key [member [member ...]]` - Return Geohash strings for members
-- [x] `GEOSEARCH key <FROMMEMBER member | FROMLONLAT longitude latitude> <BYRADIUS radius unit | BYBOX width height unit> [ASC | DESC] [COUNT count [ANY]] [WITHCOORD] [WITHDIST] [WITHHASH]` - Search within a radius or box
-- [x] `GEOSEARCHSTORE destination source <FROMMEMBER ... | FROMLONLAT ...> <BYRADIUS ... | BYBOX ...> [STOREDIST]` - Store a `GEOSEARCH` result
+- [x] `GEOSEARCH key <<FROMMEMBER member | FROMLONLAT longitude latitude> <BYRADIUS radius unit | BYBOX width height unit> | BYPOLYGON num-vertices longitude latitude [longitude latitude ...]> [ASC | DESC] [COUNT count [ANY]] [WITHCOORD] [WITHDIST] [WITHHASH]` - Search within a radius, a box or a polygon
+- [x] `GEOSEARCHSTORE destination source <<FROMMEMBER ... | FROMLONLAT ...> <BYRADIUS ... | BYBOX ...> | BYPOLYGON ...> [STOREDIST]` - Store a `GEOSEARCH` result
 - [x] `GEORADIUS` / `GEORADIUSBYMEMBER` (and `_RO` variants) - Deprecated radius queries
 
 GEO units fold case from Redis 7.0 (and in every Valkey); the `redis-6.2`
@@ -966,6 +966,9 @@ the unsupported-unit error (`geo.unit-case-folding`).
 
 `GEOSEARCH` and `GEOSEARCHSTORE` take the FROM, BY and option clauses in any
 order, as Redis does; a repeated clause is allowed and the last one wins.
+`BYPOLYGON` is Valkey 9.0+ (`geosearch.bypolygon`), a syntax error elsewhere:
+it replaces both FROM and BY, and distances are in meters from the centroid of
+the vertices.
 
 ## 20. Vector Set Commands (Redis 8.0+)
 
