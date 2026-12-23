@@ -19,6 +19,7 @@ import {
   type RedisClusterNode,
   type RedisClusterTopology,
   type RedisDatabase,
+  type RedisServerState,
 } from '../state'
 import { parseInt64Token, unknownSubcommandError } from './helpers'
 import { subcommandSyntaxError } from '../core/subcommand-errors'
@@ -69,7 +70,7 @@ export function createClusterCommand(localNodeId: string): CommandDefinition {
           return clusterSlots(topology, ctx.server.profile)
         case 'shards':
           expectClusterRestLength(args.rest, 'cluster|shards')
-          return clusterShards(topology)
+          return clusterShards(ctx.server)
         case 'nodes':
           expectClusterRestLength(args.rest, 'cluster|nodes')
           return clusterNodes(topology, localNodeId)
@@ -469,7 +470,8 @@ function clusterSlots(
   return RedisResult.create(RedisValue.array(slots.map(slot => slot.entry)))
 }
 
-function clusterShards(topology: RedisClusterTopology): RedisResult {
+function clusterShards(server: RedisServerState): RedisResult {
+  const topology = server.clusterTopology
   const shards: RedisValue[] = []
   for (const master of masters(topology)) {
     const slotRanges: RedisValue[] = []
@@ -501,7 +503,9 @@ function clusterShards(topology: RedisClusterTopology): RedisResult {
         ],
         [
           RedisValue.bulkString(Buffer.from('replication-offset')),
-          RedisValue.integer(0),
+          RedisValue.integer(
+            server.clusterNodeState(node.id)?.replication.offset ?? 0,
+          ),
         ],
         [
           RedisValue.bulkString(Buffer.from('health')),

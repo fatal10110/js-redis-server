@@ -11,10 +11,11 @@ import {
   longDoubleTimesThousand,
   parseLongDoubleMagnitude,
 } from '../core/long-double-token'
-import { RedisCommandError, errors } from '../core/redis-error'
+import { type RedisCommandError, errors } from '../core/redis-error'
 import type { RedisDataValue } from '../state/data-types'
 import type { RedisMutationEvent } from '../state/mutation-events'
 import type { RedisServerState } from '../state/server-state'
+import { parseInt64Token } from './helpers'
 
 /** `setTimeout` takes at most a signed 32-bit delay. */
 const MAX_TIMER_DELAY_MS = 2 ** 31 - 1
@@ -192,12 +193,7 @@ export async function blockOnKeys<TResult>(
       outcomes.push(
         reason === 'timeout'
           ? { result: null }
-          : {
-              error: new RedisCommandError(
-                'client unblocked via CLIENT UNBLOCK',
-                'UNBLOCKED',
-              ),
-            },
+          : { error: errors.clientUnblocked() },
       )
       wake?.()
     },
@@ -320,9 +316,79 @@ export function blockOrTimeOut<TResult>(
   return blockOnKeys(ctx, options).then(result => result ?? timedOut())
 }
 
+/**
+ * Park a command that waits for something else than a key (WAIT, WAITAOF)
+ * until the `wake` given to `arm` is called or `timeoutMs` (`0` = forever) is
+ * over. CLIENT UNBLOCK ends the wait too, with ERROR as an error. `arm`
+ * returns its teardown.
+ */
+export async function parkUntil(
+  ctx: RedisExecutionContext,
+  timeoutMs: number,
+  arm: (wake: () => void) => () => void,
+): Promise<void> {
+  const { blockedCommands } = ctx.session.attributes
+  const deadline = timeoutMs === 0 ? Infinity : Date.now() + timeoutMs
+  let wake!: () => void
+  const waitFor = new Promise<true>(resolve => {
+    wake = () => resolve(true)
+  })
+  let error: RedisCommandError | undefined
+  const command: UnblockableCommand = {
+    unblock(reason) {
+      blockedCommands.delete(command)
+      if (reason !== 'timeout') error = errors.clientUnblocked()
+      wake()
+    },
+  }
+
+  const disarm = arm(wake)
+  blockedCommands.add(command)
+  try {
+    let woken: true | null = null
+    while (woken === null && Date.now() < deadline) {
+      woken = await ctx.park({
+        waitFor,
+        timeoutMs:
+          deadline === Infinity
+            ? undefined
+            : Math.min(deadline - Date.now(), MAX_TIMER_DELAY_MS),
+        signal: ctx.signal,
+      })
+    }
+  } finally {
+    blockedCommands.delete(command)
+    disarm()
+  }
+  if (error) throw error
+}
+
 /** A parsed blocking timeout (`0` = forever) as park milliseconds. */
 export function blockingTimeoutMs(timeoutMs: number): number | undefined {
   return timeoutMs === 0 ? undefined : timeoutMs
+}
+
+/**
+ * `getTimeoutFromObjectOrReply` in milliseconds (XREAD BLOCK, WAIT): any
+ * int64, `0` for no timeout. From 7.2 an end time past LLONG_MAX is out of
+ * range; 6.2 / 7.0 let `tval + now` wrap to an end time that never comes, so
+ * it blocks forever like 0 (see {@link parseBlockingTimeout}).
+ */
+export function parseTimeoutMs(
+  token: Buffer,
+  profile: CompatibilityProfile,
+): number {
+  const ms = parseInt64Token(token, errors.timeoutNotInteger)
+  if (ms < 0n) {
+    throw errors.timeoutNegative()
+  }
+  if (ms > INT64_MAX - BigInt(Date.now())) {
+    if (profile.has('timeout.ms-overflow-check')) {
+      throw errors.timeoutOutOfRange()
+    }
+    return 0
+  }
+  return Number(ms)
 }
 
 /** `value > LLONG_MAX` for a binary float. */

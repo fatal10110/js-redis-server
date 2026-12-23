@@ -1071,4 +1071,21 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // 9.0.0 (#653).
   'config.availability-zone': { valkey: '8.0.0' },
   'hello.availability-zone': { valkey: '8.1.0' },
+  // REPLICAOF takes a port of 0..65535, else `Invalid master port`
+  // (redis@7.0.0 replication.c:3077); any integer before (redis@6.2.14:2786).
+  // This and the next three were probed on redis-server 6.2.14, 7.0.15, 7.2.4,
+  // 7.4.4, 8.0.0 and valkey-server 8.0.0, 9.0.0 (#120, #340).
+  'replicaof.port-range': { redis: '7.0.0', valkey: '7.2.0' },
+  // The offset WAIT waits for moves only with a command that replicated
+  // something (redis@7.2.0 server.c:3683); with every command before
+  // (redis@7.0.15 server.c:4021).
+  'replication.client-offset-of-writes': { redis: '7.2.0', valkey: '7.2.0' },
+  // INFO replication's replicas_waiting_psync, replicas_repl_buffer_* and
+  // `type=replica` (valkey@8.0.0 server.c:5803, 5864, 5875), a 10mb backlog
+  // (config.c:3230), and WAIT's refusal on a replica without `since Redis 4.0`
+  // (replication.c:4321); none of them in valkey@7.2.4.
+  'replication.valkey8': { valkey: '8.0.0' },
+  // INFO replication's replica_full_sync_buffer_* (redis@8.0.0 server.c:6176,
+  // absent in 7.4.4).
+  'info.replica-full-sync-buffer': { redis: '8.0.0' },
 }

@@ -376,6 +376,8 @@ export const errors = Object.freeze({
   lposMaxlenNegative: () => new RedisCommandError("MAXLEN can't be negative"),
   timeoutNotFloat: () =>
     new RedisCommandError('timeout is not a float or out of range'),
+  timeoutNotInteger: () =>
+    new RedisCommandError('timeout is not an integer or out of range'),
   timeoutNegative: () => new RedisCommandError('timeout is negative'),
   timeoutOutOfRange: () => new RedisCommandError('timeout is out of range'),
   /** `getRangeLongFromObjectOrReply(-LONG_MAX, LONG_MAX)` on LONG_MIN. */
@@ -839,6 +841,9 @@ export const errors = Object.freeze({
     new RedisCommandError(
       'Please specify two strings: STRINGS or KEYS options are mandatory',
     ),
+  /** The reply of a blocked command that CLIENT UNBLOCK ... ERROR ended. */
+  clientUnblocked: () =>
+    new RedisCommandError('client unblocked via CLIENT UNBLOCK', 'UNBLOCKED'),
   /** A write sent to a replica (`shared.roslaveerr`). */
   readOnlyReplica: () =>
     new RedisCommandError(

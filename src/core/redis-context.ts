@@ -77,6 +77,11 @@ export type ClientAttributes = {
   noTouch: boolean
   /** The client's commands that are blocked on keys. */
   readonly blockedCommands: Set<UnblockableCommand>
+  /**
+   * Redis's `client.woff`: the server's replication offset after the client's
+   * last command (from 7.2, its last write), which WAIT waits for.
+   */
+  replicationOffset: number
   readonly reply: ClientReplyState
 }
 

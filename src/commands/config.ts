@@ -737,6 +737,11 @@ export function configuredHllSparseMaxBytes(server: object): number {
   return Number(configStoreFor(server).get('hll-sparse-max-bytes'))
 }
 
+/** The live `appendonly`, which WAITAOF goes by. */
+export function appendOnlyEnabled(server: object): boolean {
+  return configStoreFor(server).get('appendonly') === 'yes'
+}
+
 /** The live `maxmemory` (bytes) and `maxmemory-policy`, which INFO reports. */
 export function configuredMaxMemory(server: object): {
   maxMemory: bigint
