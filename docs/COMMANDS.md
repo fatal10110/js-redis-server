@@ -718,6 +718,15 @@ flags are enforced inside `redis.call`/`redis.pcall`. Whether a command is
 the blocking pops run there without blocking from 7.2 (see
 [List Commands](#6-list-commands)).
 
+Redis 6.2 cannot convert a verbatim reply (`INFO`, `LOLWUT`, `MEMORY DOCTOR`,
+`CLUSTER INFO`, ...) for a script that called `redis.setresp(3)`: the call
+returns the function that was called, `redis.call` or `redis.pcall` itself. On
+the `redis-6.2` profile a script that returns that result, alone or inside an
+array, gets the null real 6.2 sends, but the script itself sees a table
+(`type()` is `table`, not `function`), because the Lua engine cannot hand a
+script a function. From 7.0 (and on Valkey) it is a `{verbatim_string=...}`
+table.
+
 From 7.0 (and on Valkey) a script may open with a `#!lua [flags=...]`
 shebang. `EVAL`, `EVALSHA`, `EVAL_RO`, `EVALSHA_RO` and `SCRIPT LOAD` check
 it with Redis's errors, and line numbers and the SHA in errors are those of
