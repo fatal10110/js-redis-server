@@ -1,6 +1,10 @@
 import { test, describe } from 'node:test'
 import assert from 'node:assert'
-import { ClientClosedError, SocketClosedUnexpectedlyError } from 'redis'
+import {
+  ClientClosedError,
+  DisconnectsClientError,
+  SocketClosedUnexpectedlyError,
+} from 'redis'
 import {
   createNodeRedisMock,
   type NodeRedisMockCluster,
@@ -11,7 +15,12 @@ import {
 
 function recordEvents(cluster: NodeRedisMockCluster): string[] {
   const events: string[] = []
-  for (const name of ['error', 'node-error', 'node-reconnecting']) {
+  for (const name of [
+    'error',
+    'node-error',
+    'node-reconnecting',
+    'disconnect',
+  ]) {
     cluster.on(name, (...args: unknown[]) => {
       const error = args.find(arg => arg instanceof Error)
       events.push(error ? `${name} ${error.constructor.name}` : name)
@@ -76,5 +85,77 @@ describe('node-redis cluster mock: a node closes the connection', () => {
     } finally {
       await cluster.quit()
     }
+  })
+
+  test("reconnectStrategy: false: commands issued from the first 'node-error' listener", async () => {
+    const cluster = await createNodeRedisMock({
+      cluster: { masters: 3 },
+      socket: { reconnectStrategy: false },
+    })
+    try {
+      const events = recordEvents(cluster)
+      const issued = new Promise<void>((resolve, reject) => {
+        cluster.once('node-error', () => {
+          Promise.all([
+            assert.rejects(cluster.get('a'), ClientClosedError),
+            assert.rejects(
+              cluster.multi().set('a', '2').exec(),
+              ClientClosedError,
+            ),
+          ]).then(() => resolve(), reject)
+        })
+      })
+      assert.strictEqual(await cluster.sendCommand('a', false, ['QUIT']), 'OK')
+      await issued
+      await assert.rejects(cluster.get('a'), ClientClosedError)
+      assert.deepStrictEqual(events, [LOST, LOST])
+    } finally {
+      await cluster.quit()
+    }
+  })
+
+  for (const [strategy, socket] of [
+    ['default', {}],
+    ['false', { reconnectStrategy: false }],
+  ] as const) {
+    for (const [close, error] of [
+      ['destroy', DisconnectsClientError],
+      ['disconnect', DisconnectsClientError],
+      ['quit', SocketClosedUnexpectedlyError],
+    ] as const) {
+      test(`${close}() from a 'node-error' listener ends it (reconnectStrategy: ${strategy})`, async () => {
+        const cluster = await createNodeRedisMock({
+          cluster: { masters: 3 },
+          socket,
+        })
+        const events = recordEvents(cluster)
+        cluster.once('node-error', () => void cluster[close]())
+        await assert.rejects(
+          cluster.sendCommand('a', false, ['POST', 'x']),
+          error,
+        )
+        await new Promise(resolve => setTimeout(resolve, 20))
+        assert.deepStrictEqual(events, [LOST, 'disconnect'])
+      })
+    }
+  }
+
+  // The strategy has decided by then: real node-redis goes on, too.
+  test('destroy() from the reconnectStrategy', async () => {
+    const cluster: NodeRedisMockCluster = await createNodeRedisMock({
+      cluster: { masters: 3 },
+      socket: {
+        reconnectStrategy: () => {
+          cluster.destroy()
+          return 10
+        },
+      },
+    })
+    const events = recordEvents(cluster)
+    await assert.rejects(
+      cluster.sendCommand('a', false, ['POST', 'x']),
+      SocketClosedUnexpectedlyError,
+    )
+    assert.deepStrictEqual(events, [LOST, 'disconnect', 'node-reconnecting'])
   })
 })

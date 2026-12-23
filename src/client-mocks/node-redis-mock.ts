@@ -1476,10 +1476,10 @@ export class NodeRedisMockClient extends CommandRunner {
       return
     }
     try {
-      await this.connection.run(() => {
+      await this.issuePubSub(() => {
         const pubsub = this.ensurePubSub()
         this.syncPubSubProtocol(pubsub)
-        return runOnSession(pubsub.session, [command, ...fresh], this.closed)
+        return runOnSession(pubsub.session, [command, ...fresh], false)
       })
     } catch (err) {
       for (const name of added) {
@@ -1536,17 +1536,28 @@ export class NodeRedisMockClient extends CommandRunner {
         bufferMode,
       )
     }
-    const { pubsub } = this
-    if (!pubsub) {
-      // Never subscribed on this connection: nothing to tell the server.
-      release()
-      return
-    }
-    this.syncPubSubProtocol(pubsub)
-    await this.connection.run(() =>
-      runOnSession(pubsub.session, args, this.closed),
-    )
+    await this.issuePubSub(async () => {
+      const { pubsub } = this
+      if (!pubsub) {
+        // Never subscribed on this connection: nothing to tell the server.
+        return
+      }
+      this.syncPubSubProtocol(pubsub)
+      await runOnSession(pubsub.session, args, false)
+    })
     release()
+  }
+
+  /**
+   * Issue a pub/sub command on the current connection. It has a session of its
+   * own, so it does not queue behind the client's other commands, except while
+   * the client (re)connects: then it runs after the re-subscribe, or rejects
+   * like them when the client gives up.
+   */
+  private issuePubSub<T>(work: () => Promise<T>): Promise<T> {
+    const { connection } = this
+    const issue = () => this.flushable(() => connection.run(work))
+    return this.reopening ? this.runExclusive(issue) : issue()
   }
 
   // --- transactions --------------------------------------------------------
@@ -2343,6 +2354,8 @@ export class NodeRedisMockCluster extends CommandRunner {
    */
   private readonly nodeLocks = new WeakMap<ClientSession, Promise<void>>()
   private readonly connections = new WeakMap<ClientSession, FacadeConnection>()
+  /** Closed by `destroy()` / `disconnect()`, which flush what is unanswered. */
+  private flushed = false
   /** Nodes whose connection the `reconnectStrategy` gave up on. */
   private readonly closedNodes = new Set<string>()
   private readonly socketOptions: NodeRedisMockClientOptions['socket']
@@ -2739,12 +2752,12 @@ export class NodeRedisMockCluster extends CommandRunner {
   }
 
   async disconnect(): Promise<void> {
-    await this.closeAsync()
+    await this.closeAsync(true)
   }
 
   /** Synchronous in real node-redis too, so it emits in-line. */
   destroy(): void {
-    this.teardown()
+    this.teardown(true)
     this.emit('disconnect')
   }
 
@@ -2754,17 +2767,18 @@ export class NodeRedisMockCluster extends CommandRunner {
    * caller never sees the event before the call returns, and always sees it
    * before the returned promise settles. The await reproduces that ordering.
    */
-  private async closeAsync(): Promise<void> {
-    this.teardown()
+  private async closeAsync(flush = false): Promise<void> {
+    this.teardown(flush)
     await Promise.allSettled([])
     this.emit('disconnect')
   }
 
-  private teardown(): void {
+  private teardown(flush: boolean): void {
     if (this.closed) {
       return
     }
     this.closed = true
+    this.flushed = flush
     for (const session of this.sessions.values()) {
       session.close()
     }
@@ -2911,10 +2925,11 @@ export class NodeRedisMockCluster extends CommandRunner {
    * clients, the cluster client stays open and reports it as `'node-error'`:
    * the node's next command opens a new connection (`'node-reconnecting'`),
    * or, when the `reconnectStrategy` gives up, finds the node's client closed.
+   * Returns the error the commands lost with the connection reject with.
    */
-  private onNodeConnectionLost(node: ClusterNodePipeline, error: Error): void {
+  private onNodeConnectionLost(node: ClusterNodePipeline, error: Error): Error {
     if (this.closed) {
-      return
+      return this.flushed ? disconnectsClientError() : error
     }
     this.sessions.delete(node.id)
     if (node === this.masterPipelines[0]) {
@@ -2924,12 +2939,24 @@ export class NodeRedisMockCluster extends CommandRunner {
     const info = { host: node.host, port: node.port }
     const report = (err: unknown) => this.emitError('node-error', err, info)
     report(error)
+    if (this.closed) {
+      // Closed by a listener.
+      return this.flushed ? disconnectsClientError() : error
+    }
     if (shouldReconnect(this.socketOptions?.reconnectStrategy, error, report)) {
       this.emit('node-reconnecting', info)
-      return
+      return error
     }
     this.closedNodes.add(node.id)
+    // What a listener issued before the strategy gave up has not run yet.
+    const issued = this.sessions.get(node.id)
+    if (issued) {
+      this.sessions.delete(node.id)
+      this.connections.get(issued)?.close(clientClosedError(), noop)
+      issued.close()
+    }
     report(error)
+    return error
   }
 }
 

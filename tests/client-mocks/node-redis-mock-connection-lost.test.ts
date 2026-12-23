@@ -121,7 +121,112 @@ describe('node-redis mock: the server closes the connection', () => {
         assert.deepStrictEqual(messages, ['kept'])
       })
     })
+
+    for (const [strategy, socket] of [
+      ['default reconnectStrategy', {}],
+      ['reconnectStrategy: false', NO_RECONNECT.socket],
+    ] as const) {
+      describe(`pub/sub, ${strategy} (RESP${RESP})`, () => {
+        /** What reaches `client`'s listeners once it is connected again. */
+        async function receivedAfter(
+          client: NodeRedisMockClient,
+          received: string[],
+        ): Promise<string[]> {
+          await settle()
+          await client.connect()
+          const publisher = client.duplicate()
+          openClients.push(publisher)
+          await publisher.publish('ch', 'hi')
+          await settle()
+          return received
+        }
+
+        test('an unsubscribe behind QUIT rejects and keeps the subscription', async () => {
+          type Unsubscribe = (
+            client: NodeRedisMockClient,
+            listener: () => void,
+          ) => Promise<void>
+          const cases: Unsubscribe[] = [
+            client => client.unsubscribe('ch'),
+            (client, listener) => client.unsubscribe('ch', listener),
+            client => client.unsubscribe(),
+            client => client.pUnsubscribe('c*'),
+          ]
+          for (const [i, unsubscribe] of cases.entries()) {
+            const { client } = await open({ RESP, socket })
+            const received: string[] = []
+            const listener = () => void received.push('message')
+            await (i === 3
+              ? client.pSubscribe('c*', listener)
+              : client.subscribe('ch', listener))
+            await client.sendCommand(['QUIT'])
+            await assert.rejects(
+              unsubscribe(client, listener),
+              SocketClosedUnexpectedlyError,
+            )
+            assert.deepStrictEqual(await receivedAfter(client, received), [
+              'message',
+            ])
+          }
+        })
+
+        test('an unsubscribe behind QUIT rejects without a subscription', async () => {
+          const { client } = await open({ RESP, socket })
+          await client.sendCommand(['QUIT'])
+          await assert.rejects(
+            client.unsubscribe('ch'),
+            SocketClosedUnexpectedlyError,
+          )
+        })
+
+        test("(un)subscribe from the first 'error' listener", async () => {
+          const gaveUp = strategy !== 'default reconnectStrategy'
+          for (const subscribed of [false, true]) {
+            const { client } = await open({ RESP, socket })
+            const received: string[] = []
+            const listener = () => void received.push('message')
+            if (subscribed) {
+              await client.subscribe('ch', listener)
+            }
+            const issued = new Promise<void>((resolve, reject) => {
+              client.once('error', () => {
+                const command = subscribed
+                  ? client.unsubscribe('ch')
+                  : client.subscribe('ch', listener)
+                command.then(resolve, reject)
+              })
+            })
+            // Settles while QUIT is still awaited.
+            issued.catch(() => undefined)
+            await client.sendCommand(['QUIT'])
+            if (gaveUp) {
+              await assert.rejects(issued, SocketClosedUnexpectedlyError)
+            } else {
+              await issued
+            }
+            assert.deepStrictEqual(
+              await receivedAfter(client, received),
+              subscribed === gaveUp ? ['message'] : [],
+            )
+          }
+        })
+      })
+    }
   }
+
+  test('destroy() rejects a subscribe() or unsubscribe() without an answer', async () => {
+    const { client } = await open()
+    await client.subscribe('ch', () => undefined)
+    const rejected = [
+      assert.rejects(
+        client.subscribe('other', () => undefined),
+        DisconnectsClientError,
+      ),
+      assert.rejects(client.unsubscribe('ch'), DisconnectsClientError),
+    ]
+    client.destroy()
+    await Promise.all(rejected)
+  })
 
   test('commands issued along with QUIT: those before it are answered', async () => {
     const { client } = await open()

@@ -16,21 +16,24 @@ export class FacadeConnection {
   /**
    * The server closed the connection. `onSeen` runs once the client can see it,
    * after the reply of the closing command was handed over and before anything
-   * lost rejects with `error`. Only the first call counts.
+   * lost rejects with `error`, or with the one `onSeen` returns instead. Only
+   * the first call counts.
    */
-  close(error: Error, onSeen: () => void): void {
-    this.lost ??= {
-      error,
-      seen: new Promise(resolve => {
-        setImmediate(() => {
-          try {
-            onSeen()
-          } finally {
-            resolve()
-          }
-        })
-      }),
+  close(error: Error, onSeen: () => Error | void): void {
+    if (this.lost) {
+      return
     }
+    const lost = { error, seen: Promise.resolve() }
+    this.lost = lost
+    lost.seen = new Promise(resolve => {
+      setImmediate(() => {
+        try {
+          lost.error = onSeen() ?? error
+        } finally {
+          resolve()
+        }
+      })
+    })
   }
 
   /**
