@@ -2,7 +2,7 @@ import { after, before, describe, test } from 'node:test'
 import assert from 'node:assert'
 
 import { TestRunner } from '../test-config'
-import { activeProfile, commandFrame, randomKey } from '../utils'
+import { activeProfile, commandFrame, escapeRegExp, randomKey } from '../utils'
 import { RawRedisConnection } from '../raw-tcp/raw-connection'
 
 /**
@@ -127,7 +127,7 @@ function fieldsPattern(names: readonly string[], resp3: boolean): string {
   return names
     .map(
       name =>
-        bulk(name).replace(/[$.]/g, '\\$&') +
+        escapeRegExp(bulk(name)) +
         (DOUBLES.test(name) ? double : ':-?\\d+\\r\\n'),
     )
     .join('')
@@ -141,7 +141,7 @@ function mapHeader(entries: number, resp3: boolean): string {
 function databasesInStats(reply: string, resp3: boolean): number[] {
   const database =
     '\\$\\d\\r\\ndb\\.\\d+\\r\\n' +
-    mapHeader(DB_FIELDS.length, resp3).replace('*', '\\*') +
+    escapeRegExp(mapHeader(DB_FIELDS.length, resp3)) +
     fieldsPattern(DB_FIELDS, resp3)
   const match = new RegExp(
     `^([%*]\\d+\\r\\n)${fieldsPattern(STATS_BEFORE_DBS, resp3)}((?:${database})*)${fieldsPattern(STATS_AFTER_DBS, resp3)}$`,
