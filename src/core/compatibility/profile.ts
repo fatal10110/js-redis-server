@@ -207,6 +207,9 @@ export type FeatureId =
   | 'monitor.skips-postponed-fixed'
   | 'object.embedded-key'
   | 'client.unblock-extra-args'
+  | 'shutdown.safe'
+  | 'bgsave.cancel'
+  | 'persistence.scheduled-in-exec'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

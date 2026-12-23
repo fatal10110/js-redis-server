@@ -48,9 +48,6 @@ import { dbIndexSchema } from './db-index'
 
 const MASTER_REPLID = '0000000000000000000000000000000000000000'
 
-// There is no persistence, so LASTSAVE reports the process/server start time.
-const serverStartTimeSeconds = Math.floor(Date.now() / 1000)
-
 const INVALID_CLIENT_NAME_MESSAGE =
   'Client names cannot contain spaces, newlines or special characters.'
 
@@ -1622,7 +1619,7 @@ export const lastsaveCommand = defineCommand({
   schema: t.object({}),
   flags: ['readonly', 'fast'],
   keys: () => [],
-  execute: () => integer(serverStartTimeSeconds),
+  execute: (_args, ctx) => integer(ctx.server.persistence.lastSave),
 })
 
 export const aclCommand = defineCommand({
@@ -1796,45 +1793,74 @@ export const shutdownCommand = defineCommand({
   keys: () => [],
   execute: (args, ctx) => {
     const options = parseShutdownOptions(args.args, ctx)
-    if (options.abort) {
+    if (options.has('abort')) {
       throw new RedisCommandError('No shutdown in progress.')
     }
 
-    return RedisResult.create(RedisValue.null(), {
-      close: true,
-      omitReply: true,
-    })
+    // SAFE keeps a voting primary, one that serves slots, up
+    // (`finishShutdown`, valkey@9.0.0 server.c:4706).
+    if (
+      options.has('safe') &&
+      !options.has('force') &&
+      ctx.server.clusterEnabled &&
+      ctx.nodeRole !== 'replica'
+    ) {
+      throw new RedisCommandError('Errors trying to SHUTDOWN. Check logs.')
+    }
+
+    return RedisResult.serverExit()
   },
 })
 
+type ShutdownOption = 'nosave' | 'save' | 'now' | 'force' | 'abort' | 'safe'
+
+/**
+ * Redis 6.2 takes a single SAVE or NOSAVE; from 7.0 the options are flags, in
+ * any order and repeated at will. ABORT goes with no other, nor SAVE with
+ * NOSAVE.
+ */
 function parseShutdownOptions(
   args: readonly Buffer[],
-  ctx: RedisExecutionContext,
-): { abort: boolean } {
-  let abort = false
+  { server: { profile } }: RedisExecutionContext,
+): ReadonlySet<ShutdownOption> {
+  const hasFlags = profile.has('shutdown.now-force-abort')
+  if (!hasFlags && args.length > 1) {
+    throw errors.syntax()
+  }
 
+  const options = new Set<ShutdownOption>()
   for (const arg of args) {
     const option = asciiLowerCase(arg.toString())
-    if (option === 'save' || option === 'nosave') {
-      continue
-    }
-
-    if (option === 'now' || option === 'force' || option === 'abort') {
-      if (!ctx.server.profile.has('shutdown.now-force-abort')) {
+    switch (option) {
+      case 'save':
+      case 'nosave':
+        break
+      case 'now':
+      case 'force':
+      case 'abort':
+        if (!hasFlags) {
+          throw errors.syntax()
+        }
+        break
+      case 'safe':
+        if (!profile.has('shutdown.safe')) {
+          throw errors.syntax()
+        }
+        break
+      default:
         throw errors.syntax()
-      }
-      abort ||= option === 'abort'
-      continue
     }
+    options.add(option)
+  }
 
+  if (
+    (options.has('abort') && options.size > 1) ||
+    (options.has('save') && options.has('nosave'))
+  ) {
     throw errors.syntax()
   }
 
-  if (abort && args.length > 1) {
-    throw errors.syntax()
-  }
-
-  return { abort }
+  return options
 }
 
 export const connectionCommands = [

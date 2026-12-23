@@ -24,6 +24,14 @@ export const REDIS_80: Readonly<Record<string, CommandTableEntry>> = {
     flags: ['noscript', 'loading', 'stale', 'fast', 'no_auth', 'allow_busy'],
     categories: ['@fast', '@connection'],
   },
+  bgrewriteaof: {
+    flags: ['admin', 'noscript', 'no_async_loading'],
+    categories: ['@admin', '@slow', '@dangerous'],
+  },
+  bgsave: {
+    flags: ['admin', 'noscript', 'no_async_loading'],
+    categories: ['@admin', '@slow', '@dangerous'],
+  },
   bitcount: {
     flags: ['readonly'],
     categories: ['@read', '@bitmap', '@slow'],
@@ -1471,6 +1479,10 @@ export const REDIS_80: Readonly<Record<string, CommandTableEntry>> = {
       { flags: ['RW', 'insert'], beginSearchIndex: 1, lastKey: 0, keyStep: 1 },
     ],
   },
+  save: {
+    flags: ['admin', 'noscript', 'no_async_loading', 'no_multi'],
+    categories: ['@admin', '@slow', '@dangerous'],
+  },
   scan: {
     flags: ['readonly'],
     categories: ['@keyspace', '@read', '@slow'],
@@ -2383,6 +2395,8 @@ export const REDIS_62: CommandTableDelta = {
   'acl|whoami': null,
   asking: { categories: ['@keyspace', '@fast'] },
   auth: { flags: ['noscript', 'loading', 'stale', 'fast', 'no_auth'] },
+  bgrewriteaof: { flags: ['admin', 'noscript'] },
+  bgsave: { flags: ['admin', 'noscript'] },
   blmove: { flags: ['write', 'denyoom', 'noscript'] },
   blmpop: null,
   blpop: { flags: ['write', 'noscript'] },
@@ -2514,6 +2528,7 @@ export const REDIS_62: CommandTableDelta = {
   readonly: { flags: ['fast'], categories: ['@keyspace', '@fast'] },
   readwrite: { flags: ['fast'], categories: ['@keyspace', '@fast'] },
   reset: { flags: ['noscript', 'loading', 'stale', 'fast'] },
+  save: { flags: ['admin', 'noscript'] },
   scan: { flags: ['readonly', 'random'] },
   script: {
     flags: ['noscript', 'may_replicate'],

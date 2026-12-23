@@ -523,6 +523,7 @@ export class ClientSession implements RedisClientSession {
       return await this.runTransactionPlans(plans, noBlockCtx)
     } finally {
       this.execQueuedCount = -1
+      this.server.persistence.finishBackgroundJobs()
     }
   }
 
@@ -567,6 +568,12 @@ export class ClientSession implements RedisClientSession {
         result = internalErrorReply(err)
       } finally {
         this.transactionPushes = null
+      }
+
+      // A queued SHUTDOWN (6.2) ends the server there: EXEC gets no reply and
+      // the rest of the queue never runs.
+      if (result.options?.exit) {
+        return RedisResult.serverExit()
       }
 
       if (result.options?.afterReply) {

@@ -879,11 +879,11 @@ Redis 7.0+, so the `redis-6.2` profile rejects it.
 
 ## 15. Persistence Commands
 
-- [ ] `SAVE` - Synchronously save the dataset to disk
-- [ ] `BGSAVE [SCHEDULE]` - Asynchronously save the dataset to disk in the background
-- [ ] `BGREWRITEAOF` - Asynchronously rewrite the append-only file
-- [x] `LASTSAVE` - Return the Unix timestamp of the last successful save (returns process start time, since there is no persistence)
-- [x] `SHUTDOWN [NOSAVE|SAVE] [NOW] [FORCE]` - Close the current connection without a reply; persistence is not implemented
+- [x] `SAVE` - Reply `OK`; nothing is written, since there is no persistence
+- [x] `BGSAVE [SCHEDULE | CANCEL]` - Reply that the background save started (or is scheduled, inside `MULTI` from 7.0); nothing is written and the save is done at once. `CANCEL` needs Valkey 8.1+
+- [x] `BGREWRITEAOF` - Reply that the rewrite started (or is scheduled, inside `MULTI` from 7.0); there is no append-only file
+- [x] `LASTSAVE` - Return the Unix timestamp of the last successful save (the last `SAVE` or `BGSAVE`, or the server start time before any)
+- [x] `SHUTDOWN [NOSAVE|SAVE] [NOW] [FORCE] [SAFE]` - Close the current connection without a reply, also inside `MULTI` on 6.2; the server itself and its other connections stay up. `NOW` and `FORCE` need 7.0+, `SAFE` Valkey 9.0+ (refused on a cluster master without `FORCE`)
 - [x] `SHUTDOWN ABORT` - Return Redis' no-shutdown-in-progress error
 
 ## 16. ACL Commands

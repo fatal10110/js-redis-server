@@ -1035,4 +1035,15 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // before, more than one is a syntax error. Probed on redis-server 6.2.14,
   // 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey-server 8.0.0, 8.1.0, 9.0.0 (#725).
   'client.unblock-extra-args': { valkey: '8.1.0' },
+  // SHUTDOWN SAFE (valkey@9.0.0 db.c:1396); a syntax error before. Probed on
+  // valkey-server 8.0.0, 9.0.0 (#655).
+  'shutdown.safe': { valkey: '9.0.0' },
+  // BGSAVE CANCEL (valkey@8.1.0 rdb.c:3744); a syntax error before. Probed on
+  // valkey-server 8.0.0, 8.1.0, 9.0.0 (#216).
+  'bgsave.cancel': { valkey: '8.1.0' },
+  // BGSAVE and BGREWRITEAOF inside EXEC are scheduled to run after it
+  // (`server.in_exec`, redis@7.0.0 rdb.c:3508, aof.c:2432); 6.2 forks there
+  // and then. Probed on redis-server 6.2.14, 7.0.15 and valkey-server 9.0.0
+  // (#216).
+  'persistence.scheduled-in-exec': { redis: '7.0.0', valkey: '7.2.0' },
 }
