@@ -43,6 +43,11 @@ export type RedisServerStateOptions = {
   requirepass?: string
   /** See {@link EnableDebugCommand}. Defaults to `no`, like the real server. */
   enableDebugCommand?: EnableDebugCommand
+  /**
+   * Valkey's `--availability-zone`: the zone CONFIG GET and HELLO report.
+   * Unset by default; an error on a profile without the parameter.
+   */
+  availabilityZone?: string
   compatibility?: CompatibilitySpec
 }
 
@@ -52,6 +57,17 @@ export type RedisServerStateOptions = {
  * and always allows it.
  */
 export type EnableDebugCommand = 'no' | 'local' | 'yes'
+
+/** The TCP listener of a server, as CONFIG SET port moves it. */
+export interface ServerListener {
+  /** The port it was started on. */
+  readonly startPort: number
+  /**
+   * Listen on `port` instead (0: on none), keeping the open connections.
+   * Rejects, and stays where it is, when it cannot.
+   */
+  move(port: number): Promise<void>
+}
 
 const DEFAULT_ACTIVE_EXPIRY_INTERVAL_MS = 100
 
@@ -118,6 +134,11 @@ export class RedisServerState {
    * in-memory client, the client mocks).
    */
   listenAddress?: { readonly host: string; readonly port: number }
+  /** Set while that listener runs. */
+  listener?: ServerListener
+  /** Valkey's `availability-zone`, managed via CONFIG GET/SET. */
+  availabilityZone: string
+  private readonly startAvailabilityZone: string
   /** The other nodes of this server's cluster; none on a standalone server. */
   private clusterPeers: readonly RedisServerState[] = []
   /** The peers of this node's shard: its master and that master's replicas. */
@@ -134,6 +155,16 @@ export class RedisServerState {
     this.requirepass = options?.requirepass
     this.enableDebugCommand = options?.enableDebugCommand ?? 'no'
     this.profile = resolveCompatibilityProfile(options?.compatibility)
+    this.startAvailabilityZone = options?.availabilityZone ?? ''
+    this.availabilityZone = this.startAvailabilityZone
+    if (
+      this.availabilityZone !== '' &&
+      !this.profile.has('config.availability-zone')
+    ) {
+      throw new Error(
+        `${this.profile.flavor} ${this.profile.version} has no availability-zone (Valkey 8.0+)`,
+      )
+    }
     const databaseCount = options?.databaseCount ?? 1
     if (!Number.isInteger(databaseCount) || databaseCount < 1) {
       throw new Error(`Invalid database count ${databaseCount}`)
@@ -186,7 +217,10 @@ export class RedisServerState {
     return this.clusterTopology.nodes.length > 0
   }
 
-  /** Redis' `server.port`: the bound port, or the default without a listener. */
+  /**
+   * Redis' `server.port`: the bound port (0 once CONFIG SET port closed it), or
+   * the default without a listener.
+   */
   get port(): number {
     return this.listenAddress?.port ?? DEFAULT_PORT
   }
@@ -239,11 +273,12 @@ export class RedisServerState {
   /**
    * Run `work` under this server's turn, so it never interleaves with a
    * command: a message off the cluster bus, seeding, a flush from the mock.
+   * The turn is kept until a promise it returns settles.
    */
-  async runInTurn(work: () => void): Promise<void> {
+  async runInTurn(work: () => unknown): Promise<void> {
     const turn = await this.turnQueue.waitTurn()
     try {
-      work()
+      await work()
     } finally {
       turn.release()
     }
@@ -331,13 +366,14 @@ export class RedisServerState {
   }
 
   /**
-   * Put the CONFIG parameters kept on this object back to their defaults. The
-   * others live with CONFIG, whose `resetConfig` resets both.
+   * Put the CONFIG parameters kept on this object back to their values at
+   * startup. The others live with CONFIG, whose `resetConfig` resets both.
    */
   resetSettings(): void {
     this.notifyKeyspaceEvents = new Set()
     this.protoMaxBulkLen = DEFAULT_PROTO_MAX_BULK_LEN
     this.maxClients = DEFAULT_MAX_CLIENTS
+    this.availabilityZone = this.startAvailabilityZone
   }
 
   sweepExpired(now = Date.now()): number {

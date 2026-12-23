@@ -15,6 +15,7 @@ export type CliOptions = {
   host?: string
   enableDebugCommand?: EnableDebugCommand
   compatibility?: CompatibilitySpec
+  availabilityZone?: string
   help: boolean
   debug: boolean
 }
@@ -117,6 +118,15 @@ export function parseArgs(args: string[]): CliOptions {
       continue
     }
 
+    if (arg === '--availability-zone') {
+      const value = args[++i]
+      if (value === undefined) {
+        throw new Error('Missing value for --availability-zone')
+      }
+      options.availabilityZone = value
+      continue
+    }
+
     throw new Error(`Unknown argument "${arg}"`)
   }
 
@@ -192,6 +202,8 @@ General:
   --enable-debug-command <no|local|yes>
                          Allow the DEBUG command (default no; always allowed
                          as Redis 6.2)
+  --availability-zone <zone>
+                         Zone CONFIG GET and HELLO report (Valkey 8.0+ profiles)
   -d, --debug            Enable debug logging and error stack traces
   -h, --help             Show help
 `)
@@ -206,6 +218,7 @@ async function runSingle(options: CliOptions, logger: Logger) {
     host: options.host,
     enableDebugCommand: options.enableDebugCommand,
     compatibility: resolveCliCompatibility(options),
+    availabilityZone: options.availabilityZone,
     logger,
   })
   logger.info(`Single Redis server listening at ${server.getAddress()}`)
@@ -233,6 +246,7 @@ async function runCluster(options: CliOptions, logger: Logger) {
     host: options.host,
     enableDebugCommand: options.enableDebugCommand,
     compatibility: resolveCliCompatibility(options),
+    availabilityZone: options.availabilityZone,
     logger,
   })
 

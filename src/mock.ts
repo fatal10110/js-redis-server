@@ -36,6 +36,11 @@ export type CreateRedisServerOptions = {
    */
   enableDebugCommand?: EnableDebugCommand
   compatibility?: CompatibilitySpec
+  /**
+   * Valkey's `--availability-zone` (8.0+ profiles), which CONFIG GET and HELLO
+   * report; every node of a cluster gets it.
+   */
+  availabilityZone?: string
   logger?: Pick<Logger, 'error'>
 }
 
@@ -57,6 +62,11 @@ export type CreateRedisServerClusterOptions = {
    */
   enableDebugCommand?: EnableDebugCommand
   compatibility?: CompatibilitySpec
+  /**
+   * Valkey's `--availability-zone` (8.0+ profiles), which CONFIG GET and HELLO
+   * report; every node of a cluster gets it.
+   */
+  availabilityZone?: string
   logger?: Pick<Logger, 'error'>
 }
 
@@ -72,7 +82,10 @@ export type RedisServerHandle = {
 function createStandalonePipeline(
   options: Pick<
     CreateRedisServerOptions,
-    'databaseCount' | 'enableDebugCommand' | 'compatibility'
+    | 'databaseCount'
+    | 'enableDebugCommand'
+    | 'compatibility'
+    | 'availabilityZone'
   >,
 ): {
   state: RedisServerState
@@ -83,6 +96,7 @@ function createStandalonePipeline(
     databaseCount: options.databaseCount ?? DEFAULT_DATABASE_COUNT,
     enableDebugCommand: options.enableDebugCommand,
     compatibility: profile,
+    availabilityZone: options.availabilityZone,
   })
   return {
     state,
@@ -120,6 +134,7 @@ export async function createRedisServer(
       databasesPerNode: options.databasesPerNode,
       enableDebugCommand: options.enableDebugCommand,
       compatibility: options.compatibility,
+      availabilityZone: options.availabilityZone,
       logger: options.logger,
     })
     await cluster.listen()
@@ -170,6 +185,11 @@ export type CreateRedisMockOptions = {
    */
   enableDebugCommand?: EnableDebugCommand
   compatibility?: CompatibilitySpec
+  /**
+   * Valkey's `--availability-zone` (8.0+ profiles), which CONFIG GET and HELLO
+   * report; every node of a cluster gets it.
+   */
+  availabilityZone?: string
   logger?: Pick<Logger, 'error'>
 }
 
@@ -188,7 +208,8 @@ export interface RedisMock {
   /**
    * Node addresses as `{ host, port }[]` — a single entry for standalone mocks,
    * every node for cluster mocks. Client-agnostic: index `[0]` for a single
-   * client, or pass the whole array to a cluster client.
+   * client, or pass the whole array to a cluster client. They follow
+   * `CONFIG SET port`; `port` and `url` are those at startup.
    *
    * @example new Redis(mock.addresses()[0])         // ioredis, standalone
    * @example new Redis.Cluster(mock.addresses())    // ioredis, cluster
@@ -203,8 +224,8 @@ export interface RedisMock {
   flush(): Promise<void>
   /**
    * {@link RedisMock.flush}, and also put the `CONFIG SET` parameters back to
-   * their defaults, empty the script cache and forget what `DEBUG RELOAD`
-   * saved.
+   * their startup values (a moved `port` included), empty the script cache and
+   * forget the saved RDB file (`SAVE`, `BGSAVE`, `DEBUG RELOAD`).
    */
   reset(): Promise<void>
   close(): Promise<void>
@@ -258,7 +279,8 @@ async function createTcpStandaloneMock(
     host: address.host,
     port: address.port,
     url: `redis://${formatHostPort(address.host, address.port)}`,
-    addresses: () => [{ ...address }],
+    // Not `address.port`: CONFIG SET port moves the listener.
+    addresses: () => [{ host: address.host, port: state.port }],
     seed: entries => seedStandalone(state, entries),
     flush: () => flushServers([state]),
     reset: () => resetServers([state]),
@@ -280,6 +302,7 @@ async function createClusterMock(
     host: options.host,
     enableDebugCommand: options.enableDebugCommand,
     compatibility: options.compatibility,
+    availabilityZone: options.availabilityZone,
     logger: options.logger,
   })
 
@@ -314,11 +337,11 @@ async function resetServers(
 ): Promise<void> {
   await Promise.all(
     servers.map(server =>
-      server.runInTurn(() => {
+      server.runInTurn(async () => {
         server.flushAllDatabases()
         server.scriptCache.flush()
-        resetConfig(server)
         server.persistence.rdbFile = undefined
+        await resetConfig(server)
       }),
     ),
   )

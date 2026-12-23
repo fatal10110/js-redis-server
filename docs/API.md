@@ -106,6 +106,8 @@ General:
   --enable-debug-command <no|local|yes>
                          Allow the DEBUG command (default no; always allowed
                          as Redis 6.2)
+  --availability-zone <zone>
+                         Zone CONFIG GET and HELLO report (Valkey 8.0+ profiles)
   -d, --debug            Enable debug logging and error stack traces
   -h, --help             Show help
 ```
@@ -341,6 +343,7 @@ createRedisServer(options: CreateRedisServerClusterOptions): Promise<RedisCluste
 | `databaseCount` | `number`                | `16`          | Logical database count (matches real Redis). |
 | `enableDebugCommand` | `'no' \| 'local' \| 'yes'` | `'no'` | Who may run `DEBUG`; Redis 6.2 ignores it. |
 | `compatibility` | `CompatibilitySpec`     | `'redis-8.0'` | Redis / Valkey compatibility profile.        |
+| `availabilityZone` | `string` | `''` | Zone CONFIG GET and HELLO report (Valkey 8.0+). |
 | `logger`        | `Pick<Logger, 'error'>` | `undefined`   | Internal errors; else `console.error`.       |
 
 **Cluster options (`CreateRedisServerClusterOptions`)**:
@@ -353,6 +356,7 @@ createRedisServer(options: CreateRedisServerClusterOptions): Promise<RedisCluste
 | `databasesPerNode` | `number`                                 | `1`           | Databases per cluster node.                      |
 | `enableDebugCommand` | `'no' \| 'local' \| 'yes'` | `'no'` | Who may run `DEBUG`; Redis 6.2 ignores it. |
 | `compatibility`    | `CompatibilitySpec`                      | `'redis-8.0'` | Redis / Valkey compatibility profile.            |
+| `availabilityZone` | `string` | `''` | Zone CONFIG GET and HELLO report (Valkey 8.0+). |
 | `logger`           | `Pick<Logger, 'error'>`                  | `undefined`   | Internal errors; else `console.error`.           |
 
 #### Bind host
@@ -395,6 +399,7 @@ createRedisCluster(options: RedisClusterOptions): RedisCluster
 | `host`              | `string`                | `'127.0.0.1'` | Address to bind and announce ([details](#bind-host)).  |
 | `databasesPerNode`  | `number`                | `1`           | Number of databases per cluster node.                  |
 | `compatibility`     | `CompatibilitySpec`     | `'redis-8.0'` | Redis / Valkey compatibility profile.                  |
+| `availabilityZone` | `string` | `''` | Zone CONFIG GET and HELLO report (Valkey 8.0+). |
 | `logger`            | `Pick<Logger, 'error'>` | `undefined`   | Internal errors; else `console.error`.                 |
 
 ---
@@ -421,6 +426,7 @@ new Resp2Server(options: Resp2ServerOptions)
 | `logger`   | `Pick<Logger, 'error'>` | No       | Internal errors; else `console.error`.                         |
 | `nodeRole` | `RedisClusterNodeRole`  | No       | Role `HELLO` reports; the executor's cluster policy routes.    |
 | `host`     | `string`                | No       | Address `listen()` binds. Defaults to `127.0.0.1`.             |
+| `onPortChange` | `(port: number) => void` | No | Called with the port `CONFIG SET port` moved the listener to. |
 
 ---
 
@@ -442,6 +448,7 @@ new RedisServerState(options?: RedisServerStateOptions)
 | :---------------- | :--------------------- | :------------ | :------------------------------------------ |
 | `databaseCount`   | `number`               | `1`           | Number of databases to initialize.          |
 | `compatibility`   | `CompatibilitySpec`    | `'redis-8.0'` | Redis / Valkey compatibility profile.       |
+| `availabilityZone` | `string` | `''` | Zone CONFIG GET and HELLO report (Valkey 8.0+). |
 | `clusterTopology` | `RedisClusterTopology` | `undefined`   | Optional cluster topology for slot routing. |
 | `pubsubBroker`    | `RedisPubSubBroker`    | `undefined`   | Optional broker for pub/sub operations.     |
 | `scriptCache`     | `RedisScriptCache`     | `undefined`   | Optional cache for Lua scripts.             |

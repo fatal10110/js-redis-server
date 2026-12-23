@@ -332,16 +332,18 @@ interface ConfigParam {
   defaultValue: string
   kind: ConfigKind
   /** `IMMUTABLE_CONFIG`: set at startup only. */
-  immutable?: boolean
+  immutable?: boolean | ((profile: CompatibilityProfile) => boolean)
   /** The feature gate of the release that added the parameter. */
   since?: FeatureId
+  /** The feature gate of the release that removed the parameter. */
+  until?: FeatureId
   /** Reads a value the server state owns, rather than the config store. */
   current?: (server: RedisServerState) => string
   /** Applies a validated value to the server state. */
   apply?: (server: RedisServerState, value: string) => void
   /**
    * How CONFIG SET refuses another value: real Redis moves its listener there
-   * and answers this when it cannot. The mock's listener never moves.
+   * and answers this when it cannot. The mock moves it to another `port` only.
    */
   fixed?: (
     profile: CompatibilityProfile,
@@ -379,7 +381,8 @@ const MAXMEMORY_POLICIES = [
  * (redis 6.2.14 .. 8.0.0 and valkey 8.0.0 / 9.0.0 config.c). Only CONFIG GET
  * and CONFIG SET read them; `set-max-intset-entries`, `hll-sparse-max-bytes`,
  * `notify-keyspace-events`, `proto-max-bulk-len` and `maxclients` also drive
- * behavior, and INFO prints the `maxmemory` ones. Names outside the table are
+ * behavior, `port` moves the listener, HELLO reports `availability-zone`, and
+ * INFO prints the `maxmemory` ones. Names outside the table are
  * unknown, as they would be to a real server without them.
  */
 const CONFIG_PARAMS: readonly ConfigParam[] = [
@@ -389,6 +392,16 @@ const CONFIG_PARAMS: readonly ConfigParam[] = [
     kind: { type: 'enum', values: () => APPENDFSYNC_VALUES },
   },
   { name: 'appendonly', defaultValue: 'no', kind: BOOL },
+  {
+    name: 'availability-zone',
+    defaultValue: '',
+    kind: STRING,
+    since: 'config.availability-zone',
+    current: server => server.availabilityZone,
+    apply: (server, value) => {
+      server.availabilityZone = value
+    },
+  },
   {
     name: 'bind',
     defaultValue: '',
@@ -446,6 +459,23 @@ const CONFIG_PARAMS: readonly ConfigParam[] = [
     alias: 'hash-max-ziplist-value',
     defaultValue: '64',
     kind: { type: 'memory', min: 0n, max: INT64_MAX },
+  },
+  // The order 6.2 lists the two in, its table's; 7.0+ replies in dict order.
+  {
+    name: 'io-threads-do-reads',
+    defaultValue: 'no',
+    kind: BOOL,
+    immutable: true,
+    until: 'config.io-threads-do-reads-removed',
+    current: server =>
+      server.profile.has('config.io-threads-do-reads-on') ? 'yes' : 'no',
+  },
+  {
+    name: 'io-threads',
+    defaultValue: '1',
+    // IO_THREADS_MAX_NUM where it can be set.
+    kind: intKind(1n, 256n),
+    immutable: profile => !profile.has('config.io-threads-dynamic'),
   },
   {
     name: 'list-max-listpack-size',
@@ -514,6 +544,8 @@ const CONFIG_PARAMS: readonly ConfigParam[] = [
         'Unable to listen on this port. Check server logs.',
       ),
   },
+  // Reported only: the mock refuses no client over it.
+  { name: 'protected-mode', defaultValue: 'yes', kind: BOOL },
   {
     name: PROTO_MAX_BULK_LEN_PARAM,
     defaultValue: '',
@@ -579,6 +611,9 @@ function configNames(profile: CompatibilityProfile): Map<string, ConfigName> {
     if (param.since !== undefined && !profile.has(param.since)) {
       continue
     }
+    if (param.until !== undefined && profile.has(param.until)) {
+      continue
+    }
     if (param.alias === undefined || renamed) {
       names.set(param.name, { name: param.name, param })
     }
@@ -609,10 +644,17 @@ function configStoreFor(server: object): Map<string, string> {
   return store
 }
 
-/** Puts every parameter CONFIG SET can change back to its default. */
-export function resetConfig(server: RedisServerState): void {
+/**
+ * Puts every parameter CONFIG SET can change back to its value at startup, the
+ * listener included: rejects when its port has been taken since.
+ */
+export async function resetConfig(server: RedisServerState): Promise<void> {
   configStores.delete(server)
   server.resetSettings()
+  const { listener } = server
+  if (listener !== undefined && server.port !== listener.startPort) {
+    await listener.move(listener.startPort)
+  }
 }
 
 const SET_MAX_INTSET_ENTRIES_DEFAULT = 512
@@ -851,11 +893,14 @@ function checkConfigSetNames(
   for (let i = 0; i < args.length; i += 2) {
     const sent = args[i].toString()
     const entry = names.get(asciiLowerCase(sent))
-    if (entry === undefined || (entry.param.immutable && !immutableError)) {
+    if (entry === undefined) {
       throw configSetUnknownParameter(profile, sent)
     }
-    if (entry.param.immutable) {
-      throw configSetImmutableParameter(sent)
+    const { immutable } = entry.param
+    if (typeof immutable === 'function' ? immutable(profile) : immutable) {
+      throw immutableError
+        ? configSetImmutableParameter(sent)
+        : configSetUnknownParameter(profile, sent)
     }
     if (seen.has(entry.name)) {
       throw configSetDuplicateParameter(sent)
@@ -1023,8 +1068,8 @@ function configSet(
   subcommand: Buffer,
   args: readonly Buffer[],
   ctx: RedisExecutionContext,
-): RedisResult {
-  const { profile } = ctx.server
+): RedisResult | Promise<RedisResult> {
+  const { profile, listener } = ctx.server
   const targets = checkConfigSetNames(subcommand, args, ctx)
 
   // Validate every parameter, in argument order, before applying any —
@@ -1034,6 +1079,7 @@ function configSet(
   )
 
   // Real servers move the listener only once every value has been accepted.
+  let move: { port: number; refusal: RedisCommandError } | undefined
   for (const [index, target] of targets.entries()) {
     const update = updates[index]
     if (
@@ -1041,10 +1087,30 @@ function configSet(
       update.kind === 'store' &&
       update.value !== configValue(ctx, target.param)
     ) {
-      throw target.param.fixed(profile, target, update.value)
+      const refusal = target.param.fixed(profile, target, update.value)
+      if (target.param.name !== 'port' || listener === undefined) {
+        throw refusal
+      }
+      move = { port: Number(update.value), refusal }
     }
   }
 
+  if (move === undefined || listener === undefined) {
+    return applyConfigUpdates(updates, ctx)
+  }
+  const { port, refusal } = move
+  return listener.move(port).then(
+    () => applyConfigUpdates(updates, ctx),
+    () => {
+      throw refusal
+    },
+  )
+}
+
+function applyConfigUpdates(
+  updates: readonly ConfigUpdate[],
+  ctx: RedisExecutionContext,
+): RedisResult {
   const store = getConfigStore(ctx)
   for (const update of updates) {
     switch (update.kind) {

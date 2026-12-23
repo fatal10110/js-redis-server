@@ -36,6 +36,8 @@ export type RedisClusterOptions = {
   replicaUpdateDelayMs?: number
   enableDebugCommand?: EnableDebugCommand
   compatibility?: CompatibilitySpec
+  /** Valkey's `availability-zone` of every node (8.0+ profiles). */
+  availabilityZone?: string
   logger?: Pick<Logger, 'error'>
 }
 
@@ -125,6 +127,7 @@ export function buildClusterNodes(options: RedisClusterOptions): ClusterNodes {
     options.enableDebugCommand,
     profile,
     replicationLinks,
+    options.availabilityZone,
   )
 
   const nodes = topologyNodes.map<ClusterNodePipeline>(node => {
@@ -231,6 +234,7 @@ function createClusterNodeStates(
   enableDebugCommand: EnableDebugCommand | undefined,
   profile: CompatibilityProfile,
   replicationLinks: ReplicationLink[],
+  availabilityZone?: string,
 ): Map<string, RedisServerState> {
   const states = new Map<string, RedisServerState>()
 
@@ -242,6 +246,7 @@ function createClusterNodeStates(
         clusterTopology: topology,
         enableDebugCommand,
         compatibility: profile,
+        availabilityZone,
         activeExpiryIntervalMs: node.role === 'replica' ? false : undefined,
         replica: node.role === 'replica',
       }),
