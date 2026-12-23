@@ -20,6 +20,7 @@ import type {
 } from '../../state/data-types'
 import { georadiusGetKeys } from '../../core/key-specs'
 import { array, parseClampedInt64Token } from '../helpers'
+import { pqsort } from '../pqsort'
 import { getSortedMembers } from '../zsets/helpers'
 import {
   assertValidCoordinates,
@@ -498,17 +499,21 @@ export function collectMatches(
   return matches
 }
 
-// Members at the same distance keep the order they were found in, either way.
-// Real servers do so when every match is returned; below that, COUNT sorts with
-// pqsort(), which is not stable (#745).
+// The first `count` matches by distance. When that is all of them, members at
+// the same distance keep the order they were found in, either way; below that,
+// georadiusGeneric() sorts with pqsort(), which orders them its own way (#745).
 function sortByDistance(
   matches: GeoMatch[],
   order: 'ASC' | 'DESC',
+  count = matches.length,
 ): GeoMatch[] {
   const sign = order === 'DESC' ? -1 : 1
-  return matches
-    .slice()
-    .sort((a, b) => sign * (a.distanceMeters - b.distanceMeters))
+  const compare = (a: GeoMatch, b: GeoMatch) =>
+    sign * (a.distanceMeters - b.distanceMeters)
+  const sorted = matches.slice()
+  if (count >= matches.length) return sorted.sort(compare)
+  pqsort(sorted, compare, 0, count - 1)
+  return sorted.slice(0, count)
 }
 
 // Plain COUNT (no ASC/DESC) defaults to nearest-first; COUNT ANY takes the
@@ -522,13 +527,8 @@ export function orderAndLimit(
     return options.order ? sortByDistance(limited, options.order) : limited
   }
 
-  let working = matches
-  if (options.order) {
-    working = sortByDistance(matches, options.order)
-  } else if (options.count) {
-    working = sortByDistance(matches, 'ASC')
-  }
-  return options.count ? working.slice(0, options.count.count) : working
+  if (!options.order && !options.count) return matches
+  return sortByDistance(matches, options.order ?? 'ASC', options.count?.count)
 }
 
 export function buildSearchReply(
