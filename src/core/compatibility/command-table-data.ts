@@ -1875,6 +1875,10 @@ export const REDIS_80: Readonly<Record<string, CommandTableEntry>> = {
       { flags: ['not_key'], beginSearchIndex: 1, lastKey: -1, keyStep: 1 },
     ],
   },
+  swapdb: {
+    flags: ['write', 'fast'],
+    categories: ['@keyspace', '@write', '@fast', '@dangerous'],
+  },
   time: {
     flags: ['loading', 'stale', 'fast'],
     categories: ['@fast'],

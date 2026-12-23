@@ -30,7 +30,7 @@ import {
 import { addInt64, type Int64 } from '../core/int64'
 import { WrongTypeRedisError } from '../core/redis-error'
 import { accessed, newKeyAccess, type KeyAccess } from './key-access'
-import { KeyReadySignals } from './key-ready-signals'
+import { KeySignals, type KeySwap } from './key-signals'
 import { embedsWithKey, stringEncoding } from './string-encoding'
 import {
   TrackedHashData,
@@ -45,7 +45,8 @@ export type StoredEntry = KeyspaceEntry & { access: KeyAccess }
 
 export class RedisDatabase {
   readonly mutations = new RedisMutationBus()
-  private readonly readySignals = new KeyReadySignals()
+  private readonly readySignals = new KeySignals()
+  private readonly swapSignals = new KeySignals<KeySwap>()
   /**
    * The command this handle mutates on behalf of, stamped on every event it
    * emits as {@link RedisMutationEvent.command}. `undefined` on the database
@@ -862,6 +863,39 @@ export class RedisDatabase {
     this.emit({ type: 'flush', database: this.id }, flushed)
   }
 
+  /**
+   * SWAPDB: trade keys, deadlines and hash-field deadlines with `other`. What
+   * listens stays with its database (real Redis' `dbSwapDatabases`): clients
+   * watching or blocked on a key hear of its new value through
+   * {@link subscribeKeySwap}. It is no mutation event, since real Redis
+   * neither notifies nor invalidates for it.
+   */
+  swapWith(other: RedisDatabase): void {
+    swapMaps(this.entries, other.entries)
+    swapMaps(this.hashFieldExpiry, other.hashFieldExpiry)
+    const { due } = this.keyExpiry
+    this.keyExpiry.due = other.keyExpiry.due
+    other.keyExpiry.due = due
+
+    this.signalSwap(other)
+    other.signalSwap(this)
+  }
+
+  /** Tell the listeners of this database, which now holds `other`'s keys. */
+  private signalSwap(other: RedisDatabase): void {
+    const now = Date.now()
+    this.swapSignals.signalEach(id => {
+      const entry = this.entries.get(id)
+      const existed = other.entries.has(id)
+      if (!entry && !existed) return null
+      return {
+        existed,
+        valueType: entry?.value.type ?? null,
+        expired: entry !== undefined && isPastDeadline(entry, now),
+      }
+    })
+  }
+
   size(): number {
     this.sweepExpired()
     return this.entries.size
@@ -1058,8 +1092,9 @@ export class RedisDatabase {
 
   /**
    * Wake the clients blocked on `key` without modifying it (real Redis'
-   * `signalKeyAsReady`): no WATCH is dirtied and no notification fires. See
-   * {@link KeyReadySignals}.
+   * `signalKeyAsReady`): no WATCH is dirtied and no notification fires.
+   * `XGROUP DESTROY` sends it so a blocked `XREADGROUP` on that group re-runs
+   * and replies NOGROUP.
    */
   signalKeyReady(key: Buffer): void {
     this.readySignals.signal(key)
@@ -1067,6 +1102,17 @@ export class RedisDatabase {
 
   subscribeKeyReady(key: Buffer, listener: () => void): Unsubscribe {
     return this.readySignals.subscribe(key, listener)
+  }
+
+  /**
+   * Hear of every SWAPDB of this database that `key` takes part in: one of the
+   * two databases held it.
+   */
+  subscribeKeySwap(
+    key: Buffer,
+    listener: (swap: KeySwap) => void,
+  ): Unsubscribe {
+    return this.swapSignals.subscribe(key, listener)
   }
 
   /** The entry of a key that has not expired; a lookup, so an access to it. */
@@ -1210,6 +1256,17 @@ function dropUnpropagatedConsumers(value: RedisDataValue): void {
       if (consumer.unpropagated) consumers.delete(id)
     }
   }
+}
+
+function swapMaps<TValue>(
+  first: Map<string, TValue>,
+  second: Map<string, TValue>,
+): void {
+  const held = [...first]
+  first.clear()
+  for (const [id, value] of second) first.set(id, value)
+  second.clear()
+  for (const [id, value] of held) second.set(id, value)
 }
 
 function isPastDeadline(entry: KeyspaceEntry, now: number): boolean {
