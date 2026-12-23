@@ -415,15 +415,17 @@ export const spopCommand = defineCommand({
 // SRANDMEMBER key [count]
 // ---------------------------------------------------------------------------
 
+const srandmemberCount = ({ count }: { count?: Buffer }) =>
+  count && clampRandomCount(parseRandomCount(count), false)
+
 export const srandmemberCommand = defineCommand({
   name: 'srandmember',
   schema: t.object({ key: t.key(), count: t.optionalLast(t.bulk()) }),
   flags: ['readonly', 'random'],
   keys: args => [args.key],
+  checkBeforeLookup: srandmemberCount,
   execute: (args, ctx) => {
-    // The count is checked before the key is looked up.
-    const count =
-      args.count && clampRandomCount(parseRandomCount(args.count), false)
+    const count = srandmemberCount(args)
     const set = ctx.db.readSet(args.key)
 
     if (count === undefined) {

@@ -242,19 +242,6 @@ describe('differential run: known differences', () => {
     assert.strictEqual(issue('redis-7.2', {}), undefined)
   })
 
-  test('keymiss is known only when the command was refused', () => {
-    const keymiss =
-      '*4[$"pmessage" $"__key*__:*" $"__keyevent@0__:keymiss" $"z"]'
-    const events = { events: true, real: '', mock: keymiss }
-    assert.strictEqual(
-      issue('redis-7.2', { ...events, replies: ['-ERR syntax error'] }),
-      860,
-    )
-    assert.strictEqual(
-      issue('redis-7.2', { ...events, replies: [':0'] }),
-      undefined,
-    )
-  })
   const published = (...events: string[]) =>
     events
       .map(event => {
@@ -277,51 +264,6 @@ describe('differential run: known differences', () => {
       real: published(...real),
       mock: published(...mock),
     })
-
-  test('keymiss is known only for the keys of the refused command', () => {
-    const refused = ['ZRANGE none a b', '-ERR value is not an integer'] as const
-    const ran = [refused, ['GET none2', '$-1']] as const
-    const at = (real: string[], mock: string[]) =>
-      eventsIssue('redis-7.2', ran, real, mock)
-    const both = ['keymiss none', 'keymiss none2']
-    assert.strictEqual(at(['keymiss none2'], both), 860)
-    assert.strictEqual(at(['keymiss none2'], ['keymiss none']), undefined)
-  })
-
-  test('XGROUP DELCONSUMER: only the event of a missing consumer', () => {
-    const at = (reply: string, real: string[], mock: string[]) =>
-      eventsIssue(
-        'redis-6.2',
-        [['XGROUP DELCONSUMER stream g c1', reply]],
-        real,
-        mock,
-      )
-    const event = ['xgroup-delconsumer stream']
-    assert.strictEqual(at(':0', event, []), 813)
-    // An existing consumer, with pending entries.
-    assert.strictEqual(at(':2', event, []), undefined)
-    assert.strictEqual(at(':0', [], event), undefined)
-    assert.strictEqual(at(':0', event, ['del stream']), undefined)
-    assert.strictEqual(at(':0', [...event, ...event], []), undefined)
-    assert.strictEqual(at(':0', ['xgroup-delconsumer other'], []), undefined)
-  })
-
-  test('SET XX GET: only the keymiss 6.2 does not publish', () => {
-    const at = (
-      command: string,
-      reply: string,
-      real: string[],
-      mock: string[],
-    ) => eventsIssue('redis-6.2', [[command, reply]], real, mock)
-    const event = ['keymiss k']
-    assert.strictEqual(at('SET k v XX GET', '$-1', [], event), 813)
-    assert.strictEqual(at('SET k v XX GET', '_', [], event), 813)
-    assert.strictEqual(at('SET k v XX', '$-1', [], event), undefined)
-    assert.strictEqual(at('SET k v GET', '$-1', [], event), undefined)
-    assert.strictEqual(at('SET k v XX GET', '$-1', event, []), undefined)
-    assert.strictEqual(at('SET k v XX GET', '$"a"', [], event), undefined)
-    assert.strictEqual(at('SET k v XX GET', '$-1', [], ['set k']), undefined)
-  })
 
   test('HSETEX: only a time that is over', () => {
     const at = (options: string, real: string[], mock: string[]) =>

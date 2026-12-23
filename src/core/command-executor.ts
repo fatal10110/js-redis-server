@@ -468,8 +468,9 @@ export class CommandExecutor {
           refuse: peek => this.refuseRerun(plan, ctx, peek),
         }),
       )
-      noteKeyLookups(plan, commandCtx)
       try {
+        plan.definition.checkBeforeLookup?.(plan.args, commandCtx)
+        noteKeyLookups(plan, commandCtx)
         return await plan.definition.execute(plan.args, commandCtx)
       } finally {
         rememberTrackedKeys(plan, ctx)
@@ -548,9 +549,10 @@ export class CommandExecutor {
 
       assertSyncCommandDefinition(plan)
       const commandCtx = withMutationOrigin(plan, ctx)
-      noteKeyLookups(plan, commandCtx)
 
       try {
+        plan.definition.checkBeforeLookup?.(plan.args, commandCtx)
+        noteKeyLookups(plan, commandCtx)
         return assertSyncCommandResult(
           plan,
           plan.definition.execute(plan.args, commandCtx),

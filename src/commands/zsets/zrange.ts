@@ -4,7 +4,11 @@ import { t } from '../../core/command-schema'
 import type { RedisExecutionContext } from '../../core/redis-context'
 import { WrongNumberOfArgumentsError, errors } from '../../core/redis-error'
 import { RedisValue } from '../../core/redis-value'
-import type { RedisSortedSetMember } from '../../state/data-types'
+import type {
+  RedisSortedSetData,
+  RedisSortedSetMember,
+  StoredView,
+} from '../../state/data-types'
 import { RedisResult } from '../../core/redis-result'
 import { array, integer, parseClampedInt64Token, scorePairs } from '../helpers'
 import {
@@ -164,39 +168,48 @@ function createZrangestoreSchema() {
   })
 }
 
-function selectZrangeMembers(
+/**
+ * The selection of a range whose bounds are parsed: what is left to do once
+ * the key is looked up.
+ */
+function parseZrangeSelection(
   args: ZrangeSelectionArgs,
-  ctx: RedisExecutionContext,
-): RedisSortedSetMember[] {
+  { server: { profile } }: RedisExecutionContext,
+): (zset: StoredView<RedisSortedSetData>) => RedisSortedSetMember[] {
   // With REV the bounds are supplied as `max min`, so swap before parsing.
   const minTok = args.rev ? args.max : args.min
   const maxTok = args.rev ? args.min : args.max
 
   if (args.by === 'index') {
-    // parse index bounds up front so a bad index errors even on a missing key
     const startIdx = parseClampedInt64Token(args.min)
     const stopIdx = parseClampedInt64Token(args.max)
-    const zset = ctx.db.readSortedSet(args.key)
-    if (!zset) return []
-    return sliceByIndex(getSortedMembers(zset), startIdx, stopIdx, args.rev)
+    return zset =>
+      sliceByIndex(getSortedMembers(zset), startIdx, stopIdx, args.rev)
   }
 
   if (args.by === 'score') {
-    const min = parseScoreBoundArg(minTok, ctx.server.profile)
-    const max = parseScoreBoundArg(maxTok, ctx.server.profile)
-    const zset = ctx.db.readSortedSet(args.key)
-    if (!zset) return []
-    const matched = membersInScoreRange(zset, min, max)
-    if (args.rev) matched.reverse()
-    return applyLexLimit(matched, args.limit)
+    const min = parseScoreBoundArg(minTok, profile)
+    const max = parseScoreBoundArg(maxTok, profile)
+    return zset => {
+      const matched = membersInScoreRange(zset, min, max)
+      if (args.rev) matched.reverse()
+      return applyLexLimit(matched, args.limit)
+    }
   }
 
   // BYLEX
   const min = parseLexBoundArg(minTok)
   const max = parseLexBoundArg(maxTok)
+  return zset => membersInLexRange(zset, min, max, args)
+}
+
+function selectZrangeMembers(
+  args: ZrangeSelectionArgs,
+  ctx: RedisExecutionContext,
+): RedisSortedSetMember[] {
+  const select = parseZrangeSelection(args, ctx)
   const zset = ctx.db.readSortedSet(args.key)
-  if (!zset) return []
-  return membersInLexRange(zset, min, max, args)
+  return zset ? select(zset) : []
 }
 
 function buildStoredMembers(
@@ -240,6 +253,7 @@ export const zrangeCommand = defineCommand({
   schema: createZrangeSchema(),
   flags: ['readonly'],
   keys: args => [args.key],
+  checkBeforeLookup: parseZrangeSelection,
   execute: (args, ctx) => {
     return buildRangeResult(selectZrangeMembers(args, ctx), args.withScores)
   },
@@ -250,6 +264,7 @@ export const zrangestoreCommand = defineCommand({
   schema: createZrangestoreSchema(),
   flags: ['write'],
   keys: args => [args.destination, args.key],
+  checkBeforeLookup: parseZrangeSelection,
   execute: (args, ctx) => {
     const entries = selectZrangeMembers(args, ctx)
     if (entries.length === 0) {
@@ -277,6 +292,7 @@ export const zrevrangeCommand = defineCommand({
   schema: createZrangeSchema({ by: 'index', rev: true }),
   flags: ['readonly'],
   keys: args => [args.key],
+  checkBeforeLookup: parseZrangeSelection,
   execute: (args, ctx) => {
     return buildRangeResult(selectZrangeMembers(args, ctx), args.withScores)
   },

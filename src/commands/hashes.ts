@@ -19,7 +19,6 @@ import {
 import { RedisResult } from '../core/redis-result'
 import { RedisValue } from '../core/redis-value'
 import type { RedisServerState } from '../state'
-import type { RedisHashData, StoredView } from '../state/data-types'
 import type { HashEncodingRules } from '../state/hash-encoding'
 import type { TrackedHashData } from '../state/tracked-values'
 import { configuredEncodingLimits } from './config'
@@ -543,6 +542,16 @@ function persistHashFields(
   })
 }
 
+/** Valkey counts the fields first; Redis looks the hash up first. */
+function checkFieldTtlArgs(
+  { rawArgs }: HashRawArgs,
+  ctx: RedisExecutionContext,
+): void {
+  if (ctx.server.profile.has('hash.field-ttl-count-first')) {
+    parseValkeyTimedFields(rawArgs)
+  }
+}
+
 /**
  * HTTL and HPTTL, and HEXPIRETIME and HPEXPIRETIME, which are the same command
  * with a base time of 0 (`httlGenericCommand()`).
@@ -553,15 +562,12 @@ function hashFieldTtls(
   mode: HashExpireMode,
 ): RedisResult {
   const { profile } = ctx.server
-  let existingHash: StoredView<RedisHashData> | null
-  let fields: Buffer[]
-  if (profile.has('hash.field-ttl-count-first')) {
-    fields = parseValkeyTimedFields(args.rawArgs)
-    existingHash = ctx.db.readHash(args.key)
-  } else {
-    existingHash = ctx.db.readHash(args.key)
-    fields = parseHashFields(args.rawArgs)
-  }
+  // The wrong type is refused ahead of a bad count on Redis; on Valkey
+  // checkFieldTtlArgs has already refused the count.
+  const existingHash = ctx.db.readHash(args.key)
+  const fields = profile.has('hash.field-ttl-count-first')
+    ? parseValkeyTimedFields(args.rawArgs)
+    : parseHashFields(args.rawArgs)
   if (!existingHash) {
     return array(fields.map(() => RedisValue.integer(-2)))
   }
@@ -793,12 +799,7 @@ function readValkeyHgetexArgs(
   { key, rawArgs }: HashRawArgs,
   ctx: RedisExecutionContext,
 ): HgetexArgs {
-  const { options, rest: fields } = parseValkeyFields(
-    [key, ...rawArgs],
-    0,
-    1,
-    tokens => parseValkeyExtendedOptions(tokens, 'PERSIST'),
-  )
+  const { options, rest: fields } = parseValkeyHgetexFields({ key, rawArgs })
   ctx.db.readHash(key)
 
   const { flag, expire } = options
@@ -811,6 +812,18 @@ function readValkeyHgetexArgs(
     ctx.server.clock.now(),
   )
   return { plan: { kind: 'expireAt', at }, fields }
+}
+
+const parseValkeyHgetexFields = ({ key, rawArgs }: HashRawArgs) =>
+  parseValkeyFields([key, ...rawArgs], 0, 1, tokens =>
+    parseValkeyExtendedOptions(tokens, 'PERSIST'),
+  )
+
+/** Valkey reads the options and the fields ahead of its lookup. */
+function checkHgetexArgs(args: HashRawArgs, ctx: RedisExecutionContext): void {
+  if (ctx.server.profile.has('hash.field-args-first')) {
+    parseValkeyHgetexFields(args)
+  }
 }
 
 function getexHashFields(
@@ -1101,6 +1114,7 @@ export const hgetexCommand = defineCommand({
   schema: createHashRawArgsSchema(4),
   flags: ['write', 'fast'],
   keys: args => [args.key],
+  checkBeforeLookup: checkHgetexArgs,
   execute: getexHashFields,
 })
 
@@ -1164,6 +1178,7 @@ export const httlCommand = defineCommand({
   schema: createHashRawArgsSchema(4),
   flags: ['readonly', 'fast'],
   keys: args => [args.key],
+  checkBeforeLookup: checkFieldTtlArgs,
   execute: (args, ctx) => hashFieldTtls(args, ctx, 'seconds'),
 })
 
@@ -1173,6 +1188,7 @@ export const hpttlCommand = defineCommand({
   schema: createHashRawArgsSchema(4),
   flags: ['readonly', 'fast'],
   keys: args => [args.key],
+  checkBeforeLookup: checkFieldTtlArgs,
   execute: (args, ctx) => hashFieldTtls(args, ctx, 'milliseconds'),
 })
 
@@ -1182,6 +1198,7 @@ export const hexpiretimeCommand = defineCommand({
   schema: createHashRawArgsSchema(4),
   flags: ['readonly', 'fast'],
   keys: args => [args.key],
+  checkBeforeLookup: checkFieldTtlArgs,
   execute: (args, ctx) => hashFieldTtls(args, ctx, 'unix-seconds'),
 })
 
@@ -1191,6 +1208,7 @@ export const hpexpiretimeCommand = defineCommand({
   schema: createHashRawArgsSchema(4),
   flags: ['readonly', 'fast'],
   keys: args => [args.key],
+  checkBeforeLookup: checkFieldTtlArgs,
   execute: (args, ctx) => hashFieldTtls(args, ctx, 'unix-milliseconds'),
 })
 

@@ -243,6 +243,14 @@ export interface CommandDefinition<
     argv: readonly Buffer[],
     profile: CompatibilityProfile,
   ): readonly KeyWithFlags[]
+  /**
+   * The argument checks real Redis makes before it looks the keys up; throws
+   * what they refuse. The executor counts the lookups and publishes their
+   * `keymiss` after it (`noteKeyLookups`), just before {@link execute}: a check
+   * `schema` or this makes comes ahead of the lookup, one `execute` alone makes
+   * comes after it.
+   */
+  checkBeforeLookup?(args: NoInfer<TArgs>, ctx: RedisExecutionContext): void
   execute(args: TArgs, ctx: RedisExecutionContext): CommandExecutionResult
 }
 

@@ -1,6 +1,7 @@
 import { asciiUpperCase } from '../../core/ascii-case'
 import { defineCommand } from '../../core/command-definition'
 import { t } from '../../core/command-schema'
+import type { RedisExecutionContext } from '../../core/redis-context'
 import { WrongNumberOfArgumentsError, errors } from '../../core/redis-error'
 import { RedisValue } from '../../core/redis-value'
 import { RedisResult } from '../../core/redis-result'
@@ -11,6 +12,7 @@ import {
   membersInScoreRange,
   parseScoreBoundArg,
   scoreWithinBounds,
+  type ScoreBound,
 } from './score'
 
 // ZRANGEBYSCORE key min max [WITHSCORES] [LIMIT offset count]
@@ -91,14 +93,26 @@ function buildScoreRangeResult(
   return array(members.map(entry => RedisValue.bulkString(entry.member)))
 }
 
+/** Both bounds, which are parsed before the key is looked up. */
+function scoreBounds(
+  min: Buffer | string,
+  max: Buffer | string,
+  { server: { profile } }: RedisExecutionContext,
+): { min: ScoreBound; max: ScoreBound } {
+  return {
+    min: parseScoreBoundArg(min, profile),
+    max: parseScoreBoundArg(max, profile),
+  }
+}
+
 export const zrangebyscoreCommand = defineCommand({
   name: 'zrangebyscore',
   schema: createScoreRangeSchema(),
   flags: ['readonly'],
   keys: args => [args.key],
+  checkBeforeLookup: (args, ctx) => scoreBounds(args.first, args.second, ctx),
   execute: (args, ctx) => {
-    const min = parseScoreBoundArg(args.first, ctx.server.profile)
-    const max = parseScoreBoundArg(args.second, ctx.server.profile)
+    const { min, max } = scoreBounds(args.first, args.second, ctx)
     const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return array([])
     const matched = membersInScoreRange(zset, min, max)
@@ -114,10 +128,10 @@ export const zrevrangebyscoreCommand = defineCommand({
   schema: createScoreRangeSchema(),
   flags: ['readonly'],
   keys: args => [args.key],
+  // ZREVRANGEBYSCORE takes bounds as `max min`.
+  checkBeforeLookup: (args, ctx) => scoreBounds(args.second, args.first, ctx),
   execute: (args, ctx) => {
-    // ZREVRANGEBYSCORE takes bounds as `max min`.
-    const max = parseScoreBoundArg(args.first, ctx.server.profile)
-    const min = parseScoreBoundArg(args.second, ctx.server.profile)
+    const { min, max } = scoreBounds(args.second, args.first, ctx)
     const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return array([])
     const matched = membersInScoreRange(zset, min, max).reverse()
@@ -185,9 +199,9 @@ export const zcountCommand = defineCommand({
   schema: t.object({ key: t.key(), min: t.string(), max: t.string() }),
   flags: ['readonly', 'fast'],
   keys: args => [args.key],
+  checkBeforeLookup: (args, ctx) => scoreBounds(args.min, args.max, ctx),
   execute: (args, ctx) => {
-    const min = parseScoreBoundArg(args.min, ctx.server.profile)
-    const max = parseScoreBoundArg(args.max, ctx.server.profile)
+    const { min, max } = scoreBounds(args.min, args.max, ctx)
     const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return integer(0)
     let count = 0

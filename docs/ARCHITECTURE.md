@@ -400,7 +400,9 @@ Every command is also counted for INFO: around the policies and `execute`,
 it was called, failed or rejected and adds to the server's
 [`ServerStats`](../src/state/server-stats.ts), which CONFIG RESETSTAT resets.
 `noteKeyLookups` ([keyspace-read-lookups.ts](../src/core/keyspace-read-lookups.ts))
-counts the keyspace hits and misses.
+counts the keyspace hits and misses and publishes `keymiss`, just before
+`execute`. A command that refuses an argument ahead of its lookup says so with
+`checkBeforeLookup`, which runs first; a check in `execute` comes after it.
 
 A client's command is always planned the way MULTI queues one
 (`CommandExecutor.planForQueue` from `executeRaw`): Redis's `processCommand`

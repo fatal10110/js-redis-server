@@ -331,6 +331,52 @@ for (const profile of PROFILES) {
       })
     })
 
+    test('XGROUP DELCONSUMER of a missing consumer', async () => {
+      await withShard(profile, async shard => {
+        await assertRows(shard, profile, [
+          ['XGROUP CREATE _x g 0 MKSTREAM', SAME],
+        ])
+        for (let i = 0; i < 2; i++) {
+          await shard.master.run('XGROUP', 'DELCONSUMER', '{r}x', 'g', 'none')
+          const events = from70 ? '' : 'xgroup-delconsumer(x)'
+          assert.strictEqual(shard.master.events(), events)
+          assert.strictEqual(shard.replica.events(), events)
+        }
+      })
+    })
+
+    test('RENAME deletes an expired destination first', async () => {
+      await withShard(profile, async ({ master, replica }) => {
+        // No active expiry: RENAME is what finds `e` expired.
+        master.state.close()
+        await master.run('SET', '{r}e', 'v', 'PX', '20')
+        await master.run('SET', '{r}k', 'v')
+        await sleep(40)
+        master.events()
+        replica.events()
+        await master.run('RENAME', '{r}k', '{r}e')
+        const renamed = `${from70 ? 'new(e) ' : ''}rename_from(k) rename_to(e)`
+        assert.strictEqual(master.events(), `expired(e) ${renamed}`)
+        assert.strictEqual(replica.events(), `del(e) ${renamed}`)
+      })
+    })
+
+    test('KEYS leaves an expired key in place', async () => {
+      await withShard(profile, async ({ master, replica }) => {
+        master.state.close()
+        await master.run('SET', '{r}k', 'v', 'PX', '20')
+        await sleep(40)
+        master.events()
+        replica.events()
+        assert.deepStrictEqual(await master.run('KEYS', '*'), [])
+        assert.strictEqual(
+          master.state.getDatabase(0).storedEntries().length,
+          1,
+        )
+        assert.strictEqual(master.events() + replica.events(), '')
+      })
+    })
+
     test('keymiss comes with a command that is propagated', async () => {
       // 6.2 looks the sources of these up for writing.
       const store = from70 ? 'keymiss(none) ' : ''
