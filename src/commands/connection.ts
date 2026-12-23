@@ -1,3 +1,4 @@
+import { logAuthFailure } from '../core/acl-audit'
 import { asciiLowerCase, equalsAscii } from '../core/ascii-case'
 import { defineCommand } from '../core/command-definition'
 import { CROSS_PROTOCOL_NAMES } from '../core/command-executor'
@@ -25,9 +26,19 @@ import {
 } from './helpers'
 import { commandSubcommandInfo } from './introspection'
 import { clientHelpLines, slowlogHelpLines } from './container-help'
-import { isClientBlocked, unblockClient } from './blocking'
+import { unblockClient } from './blocking'
 import { resetClientReplyMode, setClientReplyMode } from '../core/client-reply'
 import { findClientById } from '../core/client-id'
+import {
+  clientAgeSeconds,
+  clientFlags,
+  clientIdleSeconds,
+  clientInfoLine,
+  clientLocalAddress,
+  clientPeerAddress,
+  clientTrackingRedirect,
+  isClientBlocked,
+} from '../core/client-info'
 import { DEFAULT_ACL_USER, type AclUser } from '../state/acl-users'
 import type { ClientPauseMode } from '../state/client-pause'
 import type { ClientTrackingTable } from '../state/client-tracking'
@@ -349,112 +360,17 @@ function buildInfo(
     .join('\r\n')
 }
 
-/**
- * One CLIENT LIST / CLIENT INFO line, field for field as `catClientInfoString`
- * prints it for the profile's version (see the `client.list.*` gates). The
- * buffer and memory counters (`qbuf`, `rbs`, `tot-mem`, ...) and the network
- * counters have nothing to measure here and read 0.
- */
+/** One CLIENT LIST / CLIENT INFO line, its newline included. */
 function formatClientLine(
   session: RedisClientSession,
   profile: CompatibilityProfile,
   tracking: ClientTrackingTable,
 ): Buffer {
-  const { name, libraryName, libraryVersion } = session.attributes
-  const redis7 = profile.has('client.list.redis7-fields')
-  const fields = [
-    `id=${session.clientId}`,
-    `addr=${clientPeerAddress(session)}`,
-    `laddr=${clientLocalAddress(session)}`,
-    `fd=${session.fd ?? -1}`,
-    `name=${name?.toString() ?? ''}`,
-    `age=${clientAgeSeconds(session)}`,
-    `idle=${clientIdleSeconds(session)}`,
-    `flags=${clientFlags(session, tracking)}`,
-  ]
-  if (profile.has('client.list.capa')) {
-    fields.push('capa=')
-  }
-  fields.push(
-    `db=${session.selectedDatabase}`,
-    `sub=${session.pubsubChannelCount}`,
-    `psub=${session.pubsubPatternCount}`,
-  )
-  if (redis7) {
-    fields.push(`ssub=${session.pubsubShardChannelCount}`)
-  }
-  fields.push(`multi=${session.clientInfoMultiCount}`)
-  if (profile.has('client.list.watch')) {
-    fields.push(`watch=${session.watchedKeyCount}`)
-  }
-  fields.push('qbuf=0', 'qbuf-free=0', 'argv-mem=0')
-  if (redis7) {
-    fields.push('multi-mem=0', 'rbs=0', 'rbp=0')
-  }
-  fields.push(
-    'obl=0',
-    'oll=0',
-    'omem=0',
-    'tot-mem=0',
-    'events=r',
-    `cmd=${session.lastCommand ?? 'NULL'}`,
-    `user=${session.user.name}`,
-    `redir=${clientTrackingRedirect(session, tracking)}`,
-  )
-  if (redis7) {
-    fields.push(`resp=${session.protocolVersion}`)
-  }
-  if (profile.has('client.setinfo')) {
-    fields.push(
-      `lib-name=${libraryName?.toString() ?? ''}`,
-      `lib-ver=${libraryVersion?.toString() ?? ''}`,
-    )
-  }
-  if (profile.has('client.list.io-thread')) {
-    fields.push('io-thread=0')
-  }
-  if (profile.has('client.list.net-stats')) {
-    fields.push('tot-net-in=0', 'tot-net-out=0', 'tot-cmds=0')
-  }
-
   // The user's name is bytes held as latin1; the rest is ASCII.
-  return Buffer.from(`${fields.join(' ')}\n`, 'latin1')
-}
-
-/**
- * The `flags=` letters, in `catClientInfoString`'s order, for the states this
- * server models: `O` MONITOR, `P` subscribed, `x` in MULTI (until its EXEC
- * has run), `b` blocked, `d` a WATCHed key changed, `c` a close still pending
- * (QUIT under CLIENT REPLY OFF), `r` READONLY (cluster), `e` CLIENT NO-EVICT, `T` CLIENT NO-TOUCH; `N` for none.
- */
-function clientFlags(
-  session: RedisClientSession,
-  trackingTable: ClientTrackingTable,
-): string {
-  let flags = ''
-  if (session.monitoring) flags += 'O'
-  if (session.pubsubSubscriptionCount > 0) flags += 'P'
-  if (session.queuedCommandCount >= 0) flags += 'x'
-  if (isClientBlocked(session)) flags += 'b'
-  const tracking = trackingTable.info(session)
-  if (tracking.on) flags += 't'
-  if (tracking.brokenRedirect) flags += 'R'
-  if (tracking.bcast) flags += 'B'
-  if (session.isWatchDirty()) flags += 'd'
-  if (session.closePending) flags += 'c'
-  if (session.clusterReadOnly) flags += 'r'
-  if (session.attributes.noEvict) flags += 'e'
-  if (session.attributes.noTouch) flags += 'T'
-  return flags === '' ? 'N' : flags
-}
-
-/** `redir=` / CLIENT GETREDIR: the REDIRECT id while tracking, else -1. */
-function clientTrackingRedirect(
-  session: RedisClientSession,
-  trackingTable: ClientTrackingTable,
-): number {
-  const tracking = trackingTable.info(session)
-  return tracking.on ? tracking.redirect : -1
+  return Buffer.from(
+    `${clientInfoLine(session, profile, tracking)}\n`,
+    'latin1',
+  )
 }
 
 /**
@@ -636,25 +552,6 @@ function parseClientType(
     throw new RedisCommandError(`Unknown client type '${name}'`)
   }
   return type
-}
-
-function clientPeerAddress(session: RedisClientSession): string {
-  return session.clientAddress ?? '127.0.0.1:0'
-}
-
-function clientLocalAddress(session: RedisClientSession): string {
-  return session.localAddress ?? clientPeerAddress(session)
-}
-
-function clientAgeSeconds(session: RedisClientSession): number {
-  return Math.max(0, Math.floor((Date.now() - session.connectedAtMs) / 1000))
-}
-
-function clientIdleSeconds(session: RedisClientSession): number {
-  return Math.max(
-    0,
-    Math.floor((Date.now() - session.lastInteractionMs) / 1000),
-  )
 }
 
 /**
@@ -1116,7 +1013,8 @@ function helloNoAuthMessage(profile: CompatibilityProfile): string {
 /**
  * Log the connection in as `username`: the two-argument `AUTH <user> <pass>`
  * and `HELLO ... AUTH <user> <pass>`. An unknown user, one that is off and a
- * wrong password are all WRONGPASS; a `nopass` user takes any password.
+ * wrong password are all WRONGPASS, and go in `ACL LOG`; a `nopass` user takes
+ * any password.
  */
 function authenticateUser(
   ctx: RedisExecutionContext,
@@ -1125,6 +1023,7 @@ function authenticateUser(
 ): void {
   const user = ctx.server.acl.get(username.toString('latin1'))
   if (!user?.accepts(password)) {
+    logAuthFailure(username, ctx)
     throw errors.wrongPass()
   }
   ctx.session.logIn(user)

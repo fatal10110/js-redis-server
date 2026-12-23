@@ -14,6 +14,7 @@ import {
   VALKEY_REDIS_COMPAT_VERSION,
   type CompatibilityProfile,
 } from './compatibility/profile'
+import { logAclDenial } from './acl-audit'
 import { aclDenial } from './acl-check'
 import { commandTableEntry } from './compatibility/command-table'
 import { mayReplicate } from './compatibility/may-replicate'
@@ -66,7 +67,18 @@ type LuaHostState = {
   resp: RespVersion
   /** The keys the running script declared. */
   keys: readonly Buffer[]
+  /** What the running script has written, as 6.2's `ACL LOG` tells. */
+  writes: ScriptWrites
 }
+
+/**
+ * 6.2 replicates a script's effects in a MULTI, opened by the first call that
+ * runs once a write got past the ACL and replica checks, whether or not it
+ * changed anything (`lua_write_dirty` and CLIENT_MULTI,
+ * redis@6.2.14:src/scripting.c:796,832-843). `redis.set_repl(REPL_NONE)`
+ * holds it back there; the engine does not tell the host about that call.
+ */
+type ScriptWrites = { dirty: boolean; inMulti: boolean }
 
 export type LuaReplyValue = ReplyValue
 
@@ -86,6 +98,7 @@ export class RedisLuaRuntime {
     database: { selected: null },
     resp: 2,
     keys: [],
+    writes: { dirty: false, inMulti: false },
   }
   private readonly engine: LuaEngine
   private broken = false
@@ -139,6 +152,7 @@ export class RedisLuaRuntime {
     this.hostState.database = { selected: null }
     this.hostState.resp = 2
     this.hostState.keys = keys
+    this.hostState.writes = { dirty: false, inMulti: false }
 
     try {
       return this.guard(() =>
@@ -407,6 +421,7 @@ export class RedisLuaRuntime {
     // `planForQueue` only throws for the lookups handled above.
     const denial = plan && aclDenial(ctx.session.user, plan, profile)
     if (denial) {
+      logAclDenial(denial, ctx, this.hostState.writes)
       countRefusal(lookup.name, REFUSED, ctx, true)
       const error = errors.noPermInScript(denial, profile)
       return profile.has('script.abort-error-suffix')
@@ -441,11 +456,39 @@ export class RedisLuaRuntime {
         this.hostState.keys,
       ),
     )
+    const rejection = scriptClusterRejection(
+      result.value,
+      lookup.name,
+      profile,
+      call,
+    )
+    const { writes } = this.hostState
+    // A replica refuses the write before it counts, a wrong slot after.
+    if (
+      isWrite(definition, lookup.name, profile) &&
+      !(result.value.kind === 'error' && result.value.code === 'READONLY')
+    ) {
+      writes.dirty = true
+    }
+    if (writes.dirty && !rejection) writes.inMulti = true
     return (
-      scriptClusterRejection(result.value, lookup.name, profile, call) ??
+      rejection ??
       redisValueToLuaReply(result.value, this.hostState.resp, profile)
     )
   }
+}
+
+/**
+ * Whether the command has the `write` flag in the real table's entry
+ * `tableName`; a name the table does not have keeps the definition's.
+ */
+function isWrite(
+  definition: CommandDefinition<unknown>,
+  tableName: string,
+  profile: CompatibilityProfile,
+): boolean {
+  const flags = commandTableEntry(tableName, profile)?.flags ?? definition.flags
+  return flags.includes('write')
 }
 
 /**
@@ -463,8 +506,9 @@ function mayWrite(
   tableName: string,
   profile: CompatibilityProfile,
 ): boolean {
-  const flags = commandTableEntry(tableName, profile)?.flags ?? definition.flags
-  return flags.includes('write') || mayReplicate(tableName, profile)
+  return (
+    isWrite(definition, tableName, profile) || mayReplicate(tableName, profile)
+  )
 }
 
 /**

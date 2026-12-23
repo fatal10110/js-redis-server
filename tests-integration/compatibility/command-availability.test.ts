@@ -32,7 +32,6 @@ function omitted(container: string, subcommands: string): string[] {
  * because this package does not implement the subcommand (#864).
  */
 const MOCK_OMITS = new Set([
-  ...omitted('acl', 'cat genpass load log save'),
   ...omitted('client', 'capa import-source'),
   ...omitted(
     'cluster',

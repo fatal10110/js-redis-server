@@ -222,6 +222,8 @@ export interface RedisExecutionContext {
   readonly session: RedisClientSession
   readonly executor: CommandExecutor
   readonly transactionReplay?: boolean
+  /** The running command's name as the client typed it. */
+  readonly rawCommand?: Buffer
   /**
    * Set while the command runs inside a Lua script (`redis.call`/`pcall`),
    * mirroring real Redis' `CLIENT_SCRIPT` flag. Commands whose reply must be
