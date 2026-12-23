@@ -17,8 +17,9 @@ import {
  * art of a server version, by default this one's, which takes the arguments;
  * the server version when there is none, whatever the arguments.
  *
- * Real art 5 and 6 is random. Here it is the canvas without the drawing, with
- * the size and the signature of the real one.
+ * Real art 5, 6 and 8 is random. Here 5 and 6 are the canvas without the
+ * drawing, with the size and the signature of the real one, and 8 is always the
+ * same poem.
  */
 export const lolwutCommand = defineCommand({
   name: 'lolwut',
@@ -37,6 +38,9 @@ export const lolwutCommand = defineCommand({
     // The tests real servers do on the text: x.9 is a preview of x + 1.
     if (/^(5\.(?!9)|4\.9)/.test(version)) return schotter(args, profile)
     if (/^(6\.(?!9)|5\.9)/.test(version)) return skyline(args, profile)
+    if (profile.has('lolwut.redis8') && /^8\.(?!9)/.test(version)) {
+      return tapeMark(args, profile)
+    }
     if (!profile.has('lolwut.valkey9')) {
       return verbatimText(`Redis ver. ${profile.version}\n`)
     }
@@ -91,6 +95,51 @@ function skyline(
   return verbatimText(
     `${row.repeat(rows)}Dedicated to the 8 bit game developers of past and present.\n` +
       `Original 8 bit image from Plaguemon by hikikomori. ${signature(profile)}`,
+  )
+}
+
+/** Two of the poems redis-server 8.0.6 made. */
+const TAPE_MARK_ENGLISH = [
+  ' TILL HE MOVED   HIS FINGERS   SLOWLY ',
+  ' I ENVISAGE   THEIR RETURN ',
+  ' THE HAIR   BETWEEN THE LIPS ',
+  ' ALTHOUGH   THINGS   FLOURISH ',
+  ' THIRTY TIMES   BRIGHTER   THAN THE SUN ',
+  ' THE HEAD   PRESSED   UPON THE SHOULDER ',
+  ' THEY ALL RETURN   TO   THEIR ROOTS ',
+  ' TRYING   TO GRASP ',
+  ' THE SUMMIT   OF THE CLOUD ',
+  ' WHILE THE MULTITUDE   OF THINGS   COMES INTO BEING ',
+]
+const TAPE_MARK_ITALIAN = [
+  ' LA TESTA   PREMUTA    SULLA SPALLA  ',
+  ' ESSE TORNANO    TUTTE      ALLA LORO RADICE   ',
+  ' FINCHE NON MOSSE     LE DITA    LENTAMENTE    ',
+  ' SI ESPANDE      RAPIDAMENTE  ',
+  ' IO CONTEMPLO     IL LORO RITORNO    ',
+  ' QUANDO  RAGGIUNGE   LA STRATOSFERA  ',
+  ' MALGRADO   CHE LE COSE     FIORISCANO    ',
+  ' ASSUME     LA BEN NOTA FORMA    DI FUNGO ',
+  ' CERCANDO   DI AFFERRARE  ',
+  ' MENTRE LA MOLTITUDINE     DELLE COSE      ACCADE   ',
+]
+
+/** Redis' LOLWUT 8 [EN|IT], a poem; any other argument is ignored. */
+function tapeMark(
+  args: readonly Buffer[],
+  profile: CompatibilityProfile,
+): RedisResult {
+  const italian = args.length > 0 && equalsAscii(args[0], 'it')
+  const verses = italian ? TAPE_MARK_ITALIAN : TAPE_MARK_ENGLISH
+  const end = profile.has('lolwut.redis8-signature')
+    ? ` ${signature(profile)}`
+    : '\n\n'
+  return verbatimText(
+    `${verses.join('\n')}\n\n` +
+      "In 1961, Nanni Balestrini created one of the first computer-generated poems, TAPE MARK I, using an IBM 7090 mainframe. Each execution combined verses from three literary sources following algorithmic rules based on metrical compatibility and group constraints. This LOLWUT command reproduces Balestrini's original algorithm, generating new stanzas through the same computational poetry process described in Almanacco Letterario Bompiani, 1962.\n\n" +
+      'https://en.wikipedia.org/wiki/Digital_poetry\n' +
+      'https://www.youtube.com/watch?v=8i7uFCK7G0o (English subs)\n\n' +
+      `Use: LOLWUT IT for the original Italian output.${end}`,
   )
 }
 

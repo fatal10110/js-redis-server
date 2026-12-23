@@ -227,6 +227,8 @@ export type FeatureId =
   | 'latency.doctor-redis8-url'
   | 'latency.doctor-valkey-text'
   | 'lolwut.valkey9'
+  | 'lolwut.redis8'
+  | 'lolwut.redis8-signature'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

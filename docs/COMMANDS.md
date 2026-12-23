@@ -313,7 +313,7 @@ Redis 6.2 always runs it.
 
 #### LOLWUT
 
-- [x] `LOLWUT [VERSION version] [arg ...]` - Return a version-specific ASCII art rendering, or the server version where there is none. The art of versions 5 and 6 is a blank canvas of the size asked for
+- [x] `LOLWUT [VERSION version] [arg ...]` - Return a version-specific ASCII art rendering, or the server version where there is none. The art of versions 5 and 6 is a blank canvas of the size asked for; the poem of version 8 (Redis 8.0.2+) is always the same one
 
 #### Replication / node role
 

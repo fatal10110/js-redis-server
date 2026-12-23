@@ -53,6 +53,8 @@ describe(`LATENCY and LOLWUT (${testRunner.getBackendName()}, ${profile})`, () =
   let resp3: RawRedisConnection
   /** The server's own version, which LOLWUT prints. */
   let version: string
+  /** Redis has art 8 from 8.0.2 on, a later patch than the preset's. */
+  let redis8Art: boolean
 
   before(async () => {
     const port = await testRunner.setupRawStandalone()
@@ -62,6 +64,7 @@ describe(`LATENCY and LOLWUT (${testRunner.getBackendName()}, ${profile})`, () =
     const info = await send('INFO', 'server')
     const field = valkey ? 'valkey_version' : 'redis_version'
     version = new RegExp(`\\b${field}:([\\d.]+)`).exec(info)![1]
+    redis8Art = profile === 'redis-8.0' && !/^8\.0\.[01]$/.test(version)
   })
 
   after(async () => {
@@ -203,13 +206,15 @@ describe(`LATENCY and LOLWUT (${testRunner.getBackendName()}, ${profile})`, () =
 
     test('a VERSION without art is the server version', async () => {
       for (const args of [
-        ['VERSION', '8'],
+        ...(redis8Art ? [] : [['VERSION', '8']]),
         ['version', '4'],
         ['VERSION', '-1'],
         ['VERSION', '7', 'ignored', 'too'],
         ...(valkey9 ? [] : [['VERSION', '9', 'ignored']]),
         // Without VERSION it is the server's own: 6.2 and Valkey 9 have art.
-        ...(redis62 || valkey9 ? [] : [[], ['ignored'], ['VERSION']]),
+        ...(redis62 || valkey9 || redis8Art
+          ? []
+          : [[], ['ignored'], ['VERSION']]),
       ]) {
         await assertVerbatim(['LOLWUT', ...args], versionLine())
       }
@@ -282,6 +287,24 @@ describe(`LATENCY and LOLWUT (${testRunner.getBackendName()}, ${profile})`, () =
               `Original 8 bit image from Plaguemon by hikikomori\\. ${escapeRegExp(serverLine())}$`,
           ),
           args.join(' '),
+        )
+      }
+    })
+
+    test('VERSION 8, the default of Redis 8.0.2+: a poem', async t => {
+      if (!redis8Art) return t.skip('Redis 8.0.2+')
+      for (const [args, verse] of [
+        [[], / [A-Z -]+ /],
+        [['VERSION', '8', 'IT'], / [A-Z ]+ /],
+      ] as const) {
+        assert.match(
+          await text('LOLWUT', ...args),
+          new RegExp(
+            `^(${verse.source}\\n){1,10}\\nIn 1961, Nanni Balestrini [^\\n]+ 1962\\.\\n\\n` +
+              'https://en\\.wikipedia\\.org/wiki/Digital_poetry\\n' +
+              'https://www\\.youtube\\.com/watch\\?v=8i7uFCK7G0o \\(English subs\\)\\n\\n' +
+              'Use: LOLWUT IT for the original Italian output\\.\\n\\n$',
+          ),
         )
       }
     })
@@ -373,10 +396,10 @@ describe(`LATENCY and LOLWUT (${testRunner.getBackendName()}, ${profile})`, () =
       const line = versionLine()
       const reply = `$${line.length}\r\n${line}\r\n`
       assert.strictEqual(await send('MULTI'), '+OK\r\n')
-      assert.strictEqual(await send('LOLWUT', 'VERSION', '8'), '+QUEUED\r\n')
+      assert.strictEqual(await send('LOLWUT', 'VERSION', '7'), '+QUEUED\r\n')
       assert.strictEqual(await send('EXEC'), `*1\r\n${reply}`)
       assert.strictEqual(
-        await send('EVAL', "return redis.call('LOLWUT', 'VERSION', '8')", '0'),
+        await send('EVAL', "return redis.call('LOLWUT', 'VERSION', '7')", '0'),
         reply,
       )
     })

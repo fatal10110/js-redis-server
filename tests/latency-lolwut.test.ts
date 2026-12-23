@@ -53,6 +53,48 @@ describe('LATENCY and LOLWUT', () => {
     }
   })
 
+  // The poems and their lengths are replies of redis-server 8.0.6; 8.0.1 and
+  // 8.4.0 were probed too.
+  test('LOLWUT 8 came in Redis 8.0.2, signed from 8.4', async () => {
+    const before = connect({ flavor: 'redis', version: '8.0.1' })
+    for (const args of [[], ['IT'], ['VERSION', '8']]) {
+      assert.strictEqual(
+        await run(before, 'LOLWUT', ...args),
+        '$17\r\nRedis ver. 8.0.1\n\r\n',
+      )
+    }
+
+    for (const [version, english, italian, end] of [
+      ['8.0.2', 948, 1007, '\n\n'],
+      ['8.0.6', 948, 1007, '\n\n'],
+      ['8.4.0', 964, 1023, ' Redis ver. 8.4.0\n'],
+    ] as const) {
+      const session = connect({ flavor: 'redis', version })
+      for (const [args, start] of [
+        [[], `$${english}\r\n TILL HE MOVED   HIS FINGERS   SLOWLY \n`],
+        [['bogus'], `$${english}\r\n TILL HE `],
+        [['VERSION', '8', 'EN', 'x'], `$${english}\r\n TILL HE `],
+        [['it', 'x'], `$${italian}\r\n LA TESTA   PREMUTA    SULLA SPALLA  \n`],
+        [['VERSION', '8', 'IT'], `$${italian}\r\n LA TESTA `],
+      ] as const) {
+        const reply = await run(session, 'LOLWUT', ...args)
+        assert.ok(reply.startsWith(start), reply)
+        assert.ok(
+          reply.endsWith(
+            `\n\nUse: LOLWUT IT for the original Italian output.${end}\r\n`,
+          ),
+          reply,
+        )
+      }
+      for (const other of ['7', '9', '80']) {
+        assert.strictEqual(
+          await run(session, 'LOLWUT', 'VERSION', other),
+          `$17\r\nRedis ver. ${version}\n\r\n`,
+        )
+      }
+    }
+  })
+
   test("formatTwoDecimals is C's %.2f", () => {
     for (const [value, text] of [
       [0.125, '0.12'],

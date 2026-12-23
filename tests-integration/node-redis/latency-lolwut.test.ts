@@ -29,7 +29,8 @@ describe(`LATENCY and LOLWUT Integration (node-redis, ${testRunner.getBackendNam
   })
 
   test('LOLWUT', async () => {
+    // No server has art 7: a real 8.0 has an art 8 from 8.0.2 on.
     // node-redis 6 has it under its upper-case name only.
-    assert.match(await client.LOLWUT(8), /ver\. ?\d+\.\d+\.\d+\n$/)
+    assert.match(await client.LOLWUT(7), /ver\. ?\d+\.\d+\.\d+\n$/)
   })
 })

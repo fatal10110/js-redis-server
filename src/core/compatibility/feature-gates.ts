@@ -1099,4 +1099,10 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // LOLWUT 9, and every LOLWUT says Valkey instead of Redis (valkey@9.0.0
   // lolwut.c:46-79; valkey@8.1.0 has neither) (#338).
   'lolwut.valkey9': { valkey: '9.0.0' },
+  // LOLWUT 8, a poem, came in a patch release (redis@8.0.2 lolwut.c:58; 8.0.1
+  // has none, nor has any Valkey). From 8.4 the server version ends it
+  // (redis@8.4.0 lolwut8.c:173). Probed on redis-server 8.0.1, 8.0.6 and
+  // 8.4.0 (#338).
+  'lolwut.redis8': { redis: '8.0.2' },
+  'lolwut.redis8-signature': { redis: '8.4.0' },
 }

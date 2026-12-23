@@ -29,6 +29,7 @@ describe(`LATENCY and LOLWUT Integration (${testRunner.getBackendName()})`, () =
   })
 
   test('LOLWUT', async () => {
-    assert.match(await client!.lolwut('VERSION', 8), /ver\. ?\d+\.\d+\.\d+\n$/)
+    // No server has art 7: a real 8.0 has an art 8 from 8.0.2 on.
+    assert.match(await client!.lolwut('VERSION', 7), /ver\. ?\d+\.\d+\.\d+\n$/)
   })
 })
