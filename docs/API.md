@@ -103,6 +103,11 @@ General:
   --host <address>       Address to bind (default 127.0.0.1; 0.0.0.0 accepts
                          connections on every interface)
   --compat <preset>       Compatibility profile (or REDIS_COMPAT env)
+  --enable-debug-command <no|local|yes>
+                         Allow the DEBUG command (default no; always allowed
+                         as Redis 6.2)
+  --availability-zone <zone>
+                         Zone CONFIG GET and HELLO report (Valkey 8.0+ profiles)
   -d, --debug            Enable debug logging and error stack traces
   -h, --help             Show help
 ```
@@ -176,23 +181,28 @@ Current profile gates:
 | `XREAD ... +` latest-entry stream ID | `redis-7.4+` | unsupported |
 | `XREAD` / `XREADGROUP` `Unbalanced '<cmd>' list of streams` wording per command (6.2 / 7.0: `Unbalanced XREAD list of streams` for both) | `redis-7.2+` | `valkey-8.0+` |
 | `'+'` in XREAD's `Unbalanced` error (`an ID, '+', or '$' must be specified`; 7.4 accepts `+` but does not list it) | `redis-8.0+` | never |
-| `COMMAND DOCS` summaries in the 7.2 wording (`A container for stream introspection commands.`, with the period) | `redis-7.2+` | `valkey-8.0+` |
+| `COMMAND DOCS` content (summaries, history, arguments, deprecations): the profile's own version, generated from the sources of redis 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey 8.0.0 / 9.0.0 | `redis-7.0+` | `valkey-8.0+` |
+| `display_text` of the arguments in `COMMAND DOCS` | `redis-7.2+` | `valkey-8.0+` |
 | `COMMAND INFO` flags, ACL categories, tips and key specs: the real command table of the profile's version (captured from redis-server 6.2.24, 7.0.15, 7.2.4, 7.4.4, 8.0.6 and valkey 8.0.11 / 9.0.6; Valkey 7.2 reads Redis 7.2's), for example `variable_flags` on the `GEORADIUS` `STORE` / `STOREDIST` key specs. A preset versioned below its captured patch answers as that patch: `redis-6.2` (6.2.14) reports 6.2.24's `denyoom` on `SUBSCRIBE` / `PSUBSCRIBE`, which 6.2.14 lacks | per version | per version |
 | `incomplete` key specs, with `notes`, on `XREAD` / `XREADGROUP` (STREAMS) and `GEORADIUS` / `GEORADIUSBYMEMBER` (`STORE`, `STOREDIST`) in `COMMAND INFO`; `COMMAND GETKEYS` / `GETKEYSANDFLAGS` then use the getkeys procedure, so `XREAD STREAMS a b 0` answers `Invalid arguments specified for command` and the last of repeated `STORE` / `STOREDIST` options names the destination | patch: 7.2.16+, 7.4.11+, 8.2.9+, 8.4.6+, 8.6.6+, 8.8.2+, 8.10+ (never 7.0 or 8.0) | never |
 | `CLIENT KILL MAXAGE` | `redis-7.4+` | `valkey-8.0+` |
 | `CLIENT KILL ID` `client-id should be greater than 0` (6.2: any integer, `ID 0` is no filter) | `redis-7.0+` | all |
 | `CLIENT KILL TYPE primary` | never | `valkey-8.0+` |
 | `CLIENT KILL ID id [id ...]` (several ids after one `ID`) | never | `valkey-9.0+` |
+| `CLIENT LIST` / `CLIENT KILL` filters `NAME`, `IDLE`, `FLAGS`, `DB`, `IP`, `LIB-NAME`, `LIB-VER`, `CAPA` and the `NOT-*` forms | never | `valkey-9.0+` |
 | Redis 8.0 hash-field read commands: `HGETDEL`, `HGETEX` | `redis-8.0+` | `HGETEX` from `valkey-9.0`; `HGETDEL` from Valkey 9.1.0 (no preset) |
 | Redis 8.0 hash-field write command: `HSETEX` | `redis-8.0+` | `valkey-9.0+` |
+| Vector sets: `VADD`, `VREM`, `VCARD`, `VDIM`, `VEMB`, `VGETATTR`, `VSETATTR`, `VRANDMEMBER`, `VINFO`, and `RESTORE` of a vector set payload | `redis-8.0+` | never |
 | `COMMAND DOCS` and `COMMAND GETKEYSANDFLAGS` | `redis-7.0+` | `valkey-8.0+` |
 | `COMMAND INFO` entries with tips, key specs and subcommands (10 fields; 6.2 has 7, ending with the ACL categories) | `redis-7.0+` | `valkey-8.0+` |
 | `COMMAND LIST`, a bare `COMMAND INFO` listing every command (6.2: an empty array) and per-subcommand arity errors (6.2 dispatches on the argument count and answers `Unknown subcommand or wrong number of arguments for '<sub>'. Try COMMAND HELP.`) | `redis-7.0+` | `valkey-8.0+` |
+| A push for a connection whose `QUIT` reply `CLIENT REPLY` dropped leaves it open (Redis closes it; the push is lost on both) | never | `valkey-8.0+` |
 | A `QUIT` command-table entry (`COMMAND INFO quit`, `COMMAND GETKEYS QUIT`) | `redis-7.0+` | `valkey-8.0+` |
 | `COMMAND HELP` without "Redis" (`Return details about all commands.`) | never | `valkey-8.0+` |
 | An empty array, not an empty set, for a `COMMAND INFO` entry without subcommands (RESP3 `*0` rather than `~0`), as Valkey 7.2.14, 8.0.11 and 9.0.6 send it; Valkey 8.0.0, 9.0.0 and 9.0.1 still send `~0`, so the `valkey-8.0` / `valkey-9.0` presets (8.0.0 / 9.0.0) differ from those first releases | never | `valkey-8.0+` |
 | `CLIENT NO-EVICT` and multi-section `INFO` | `redis-7.0+` | `valkey-8.0+` |
 | `CLIENT NO-TOUCH`, and `timeout is out of range` for a `CLIENT PAUSE` end time past `LLONG_MAX` (before: `+OK`, nothing paused) | `redis-7.2+` | `valkey-8.0+` |
+| `MONITOR` does not show a command `CLIENT PAUSE` postponed when it runs (scripts are shown) | 7.2.0 - 7.4.5 (every 7.2 patch), 8.0.0 - 8.0.3 | 7.2.0 - 7.2.9, 8.0.0 - 8.0.4, 8.1.0 - 8.1.1 (not `valkey-9.0`) |
 | `CLIENT PAUSE` accepts arguments after the mode, reading the mode only when it is the last argument (`CLIENT PAUSE 10 WRITE x` pauses ALL) | never | `valkey-8.1+` (not a preset; `valkey-9.0`) |
 | `EXPIRE`/`PEXPIRE`/`EXPIREAT`/`PEXPIREAT` `NX`, `XX`, `GT`, `LT` options (before them: arity 3, and any extra token is `wrong number of arguments`) | `redis-7.0+` | `valkey-8.0+` |
 | `SET GET`, `SET EXAT`, `SET PXAT` | `redis-6.2+` | `valkey-8.0+` |
@@ -241,6 +251,8 @@ Current profile gates:
 | GEO coordinate text (`GEOPOS`, `WITHCOORD`) spelled by `d2string()` (`13.361389338970184`) instead of `%.17Lf` trimmed (`13.36138933897018433`); a `,` double on RESP3 on every profile | `redis-8.0+` | unsupported (every Valkey keeps `%.17Lf`) |
 | Double reply text (`ZSCORE`, `ZINCRBY`, `ZMSCORE`, `WITHSCORES`, RESP3 `,` doubles, scores read by `redis.call`, `ZSCAN` of a listpack; a skiplist's `ZSCAN` is `%.17Lg` on every profile) spelled by `d2string()` / `fpconv_dtoa` (`0.1`, `1.23e-5`, `4611686018427387904`) instead of 6.2 / 7.0's `%.17g` (`0.10000000000000001`, `1.2300000000000001e-05`, `4.6116860184273879e+18`) | `redis-7.2+` | `valkey-8.0+` |
 | Lua scripts resolve a `noscript` container's (`CLIENT`, `ACL`, `SCRIPT`, `CONFIG`, `FUNCTION`) subcommand before refusing it: `<container> HELP` runs, and an unknown subcommand fails lookup (see the container-subcommand row). 6.2 refuses every subcommand. (The mock has no `CONFIG HELP` yet, so that one call still errors.) | `redis-7.0+` | `valkey-8.0+` |
+| `DEBUG` refused unless `enableDebugCommand` allows it, ahead of the password check except on Valkey 9.0 (6.2 always runs it) | `redis-7.0+` | `valkey-8.0+` |
+| `RESET` accepted before `AUTH` on a `requirepass` server (6.2 answers `NOAUTH`) | `redis-7.0+` | `valkey-8.0+` |
 | `QUIT` from a Lua script is refused as `noscript` (6.2 has no `QUIT` table entry: unknown command) | `redis-7.0+` | `valkey-8.0+` |
 | `BLPOP` / `BRPOP` / `BLMOVE` / `BZPOPMIN` / `BZPOPMAX` callable from a Lua script, without blocking: with nothing to pop they answer the timeout reply at once, even with timeout 0 (6.2 / 7.0 refuse them as `noscript`; `BLMPOP` / `BZMPOP` run this way from 7.0) | `redis-7.2+` | `valkey-8.0+` |
 | Listpack sets' encoding rules: `SADD` creates an intset only when its member count fits `set-max-intset-entries` (so with the limit at 2, `SADD s 3 1 3` keeps `3 1`; 6.2 / 7.0 sort it), and `SPOP`'s rebuild of a large pop keeps a non-intset set out of the intset encoding (6.2 / 7.0 turn all-integer survivors into a sorted intset) | `redis-7.2+` | `valkey-8.0+` |
@@ -332,7 +344,9 @@ createRedisServer(options: CreateRedisServerClusterOptions): Promise<RedisCluste
 | `host`          | `string`                | `'127.0.0.1'` | Address to bind ([details](#bind-host)).     |
 | `port`          | `number`                | `0`           | Bind port (`0` = OS-assigned).               |
 | `databaseCount` | `number`                | `16`          | Logical database count (matches real Redis). |
+| `enableDebugCommand` | `'no' \| 'local' \| 'yes'` | `'no'` | Who may run `DEBUG`; Redis 6.2 ignores it. |
 | `compatibility` | `CompatibilitySpec`     | `'redis-8.0'` | Redis / Valkey compatibility profile.        |
+| `availabilityZone` | `string` | `''` | Zone CONFIG GET and HELLO report (Valkey 8.0+). |
 | `logger`        | `Pick<Logger, 'error'>` | `undefined`   | Internal errors; else `console.error`.       |
 
 **Cluster options (`CreateRedisServerClusterOptions`)**:
@@ -343,7 +357,9 @@ createRedisServer(options: CreateRedisServerClusterOptions): Promise<RedisCluste
 | `host`             | `string`                                 | `'127.0.0.1'` | Address to bind ([details](#bind-host)).         |
 | `basePort`         | `number`                                 | `0`           | Cluster base port (`0` = each node OS-assigned). |
 | `databasesPerNode` | `number`                                 | `1`           | Databases per cluster node.                      |
+| `enableDebugCommand` | `'no' \| 'local' \| 'yes'` | `'no'` | Who may run `DEBUG`; Redis 6.2 ignores it. |
 | `compatibility`    | `CompatibilitySpec`                      | `'redis-8.0'` | Redis / Valkey compatibility profile.            |
+| `availabilityZone` | `string` | `''` | Zone CONFIG GET and HELLO report (Valkey 8.0+). |
 | `logger`           | `Pick<Logger, 'error'>`                  | `undefined`   | Internal errors; else `console.error`.           |
 
 #### Bind host
@@ -386,6 +402,7 @@ createRedisCluster(options: RedisClusterOptions): RedisCluster
 | `host`              | `string`                | `'127.0.0.1'` | Address to bind and announce ([details](#bind-host)).  |
 | `databasesPerNode`  | `number`                | `1`           | Number of databases per cluster node.                  |
 | `compatibility`     | `CompatibilitySpec`     | `'redis-8.0'` | Redis / Valkey compatibility profile.                  |
+| `availabilityZone` | `string` | `''` | Zone CONFIG GET and HELLO report (Valkey 8.0+). |
 | `logger`            | `Pick<Logger, 'error'>` | `undefined`   | Internal errors; else `console.error`.                 |
 
 ---
@@ -412,6 +429,7 @@ new Resp2Server(options: Resp2ServerOptions)
 | `logger`   | `Pick<Logger, 'error'>` | No       | Internal errors; else `console.error`.                         |
 | `nodeRole` | `RedisClusterNodeRole`  | No       | Role `HELLO` reports; the executor's cluster policy routes.    |
 | `host`     | `string`                | No       | Address `listen()` binds. Defaults to `127.0.0.1`.             |
+| `onPortChange` | `(port: number) => void` | No | Called with the port `CONFIG SET port` moved the listener to. |
 
 ---
 
@@ -433,6 +451,7 @@ new RedisServerState(options?: RedisServerStateOptions)
 | :---------------- | :--------------------- | :------------ | :------------------------------------------ |
 | `databaseCount`   | `number`               | `1`           | Number of databases to initialize.          |
 | `compatibility`   | `CompatibilitySpec`    | `'redis-8.0'` | Redis / Valkey compatibility profile.       |
+| `availabilityZone` | `string` | `''` | Zone CONFIG GET and HELLO report (Valkey 8.0+). |
 | `clusterTopology` | `RedisClusterTopology` | `undefined`   | Optional cluster topology for slot routing. |
 | `pubsubBroker`    | `RedisPubSubBroker`    | `undefined`   | Optional broker for pub/sub operations.     |
 | `scriptCache`     | `RedisScriptCache`     | `undefined`   | Optional cache for Lua scripts.             |

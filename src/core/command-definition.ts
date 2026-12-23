@@ -76,22 +76,40 @@ export type CommandKeySpec = {
   notes?: string
 }
 
+/** A `COMMAND DOCS` entry; its fields are in the order of the reply. */
 export type CommandDocumentation = {
-  summary: string
+  /** Every built-in command has one; a module's command may not. */
+  summary?: string
   since?: string
   group: string
   complexity?: string
+  /** The module the command comes from. */
+  module?: string
+  /** `deprecated`, `syscmd`. */
+  docFlags?: readonly string[]
+  deprecatedSince?: string
+  replacedBy?: string
+  /** Each version that changed the command, with what it changed. */
+  history?: readonly (readonly [since: string, change: string])[]
   arguments?: readonly CommandDocumentationArgument[]
 }
 
 export type CommandDocumentationArgument = {
   name: string
   type: string
-  /** Redis 7.2+ / Valkey: the argument's display name in COMMAND DOCS. */
+  /**
+   * Redis 7.2+ / Valkey: the argument's display name in COMMAND DOCS. The
+   * name when left out; a `oneof` or a `block` has none.
+   */
   displayText?: string
   keySpecIndex?: number
   token?: string
+  summary?: string
+  since?: string
+  deprecatedSince?: string
   flags?: readonly string[]
+  /** The alternatives of a `oneof`, the parts of a `block`. */
+  arguments?: readonly CommandDocumentationArgument[]
 }
 
 /**
@@ -105,9 +123,15 @@ export type CommandDocumentationArgument = {
  * `flags`, `categories`, `tips` and `keySpecs` are for commands the real
  * command table does not have (one added with `extraCommands`): for every
  * other name the table captured from real servers supplies them (see
- * `introspectionFor` and src/core/compatibility/command-table.ts).
+ * `introspectionFor` and src/core/compatibility/command-table.ts). `docs` is
+ * for those too: without it a real command is documented as the real server
+ * documents it (src/core/compatibility/command-docs.ts).
  */
 export type CommandIntrospection = {
+  /**
+   * The entry's name in the command table. On a command itself, only for one
+   * the table spells other than in lowercase: a module's `VADD`.
+   */
   name?: string
   arity?: number | ((profile: CompatibilityProfile) => number)
   flags?: readonly string[]
@@ -118,8 +142,7 @@ export type CommandIntrospection = {
   docs?: CommandDocumentation
   /**
    * The fields that differ on some profiles, merged over the rest when it
-   * returns them (see `introspectionFor`): XINFO's 6.2 key range, say, or
-   * the docs summaries Redis 7.2 rewrote.
+   * returns them (see `introspectionFor`): XINFO's 6.2 key range, say.
    */
   forProfile?: (
     profile: CompatibilityProfile,
@@ -178,6 +201,12 @@ export type CommandNotification = {
   readonly notifyDeleteEvent?: string
   /** Writes are of the generic class (`g`), not the value type's. */
   readonly notifyGeneric?: boolean
+  /**
+   * Real Redis signals its writes and deletions (`signalModifiedKey`) without
+   * announcing them: PFCOUNT storing the cardinality it computed, and the
+   * vector set commands. A key it creates is still announced `new`.
+   */
+  readonly unannounced?: boolean
 }
 
 export interface CommandDefinition<
@@ -185,6 +214,11 @@ export interface CommandDefinition<
 > extends CommandNotification {
   readonly name: string
   readonly since?: VersionGate
+  /**
+   * Its key lookups are no access to the key (`LOOKUP_NOTOUCH`), which OBJECT
+   * IDLETIME and FREQ would show.
+   */
+  readonly noTouch?: boolean
   /**
    * The first version that no longer has the command (STRALGO, which Redis
    * 7.0 replaced with LCS): registered only where this gate is not met.

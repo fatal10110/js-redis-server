@@ -7,22 +7,29 @@ import {
   compareStreamId,
   formatStreamId,
   MAX_ID,
+  MAX_ID_LENGTH,
   MAX_UINT64,
   parseExactId,
   parseUint64,
 } from './ids'
 import { applyTrim, parseStreamTrimOptions, type TrimSpec } from './trim'
 
-// XADD id: "*", "<ms>-*" (seq null), "<ms>-<seq>", or "<ms>" (seq is 0).
+// XADD id: "*", "<ms>-*" (seq null; 7.0+), "<ms>-<seq>", or "<ms>" (seq is 0).
 type XaddId = '*' | { ms: bigint; seq: bigint | null }
 
-function parseXaddId(spec: string): XaddId {
+function parseXaddId(spec: string, ctx: ParseContext): XaddId {
   if (spec === '*') return '*'
 
   const dash = spec.indexOf('-')
-  if (dash !== -1 && spec.slice(dash) === '-*') {
+  if (
+    dash !== -1 &&
+    spec.slice(dash) === '-*' &&
+    ctx.profile.has('xadd.auto-seq-id')
+  ) {
     const ms = parseUint64(spec.slice(0, dash))
-    if (ms === null) throw errors.invalidStreamId()
+    if (ms === null || spec.length > MAX_ID_LENGTH) {
+      throw errors.invalidStreamId()
+    }
     return { ms, seq: null }
   }
 
@@ -75,7 +82,7 @@ function createXaddOptionsSchema() {
       {
         xadd: true,
         parseOther: token => {
-          id = parseXaddId(token.toString())
+          id = parseXaddId(token.toString(), ctx)
         },
       },
     )

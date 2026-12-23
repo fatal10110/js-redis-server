@@ -20,7 +20,7 @@ use `seed()` and `flush()` explicitly when needed; data is not reset automatical
 | `addresses()`           | `{ host, port }[]` — one entry standalone, every node for cluster. Client-agnostic. |
 | `seed(entries)`         | Preload data (see [Seeding](#seeding)).                                             |
 | `flush()`               | Clear all keyspace data between tests.                                              |
-| `reset()`               | `flush()`, plus `CONFIG SET` values back to defaults and the script cache emptied.  |
+| `reset()`               | `flush()`, plus `CONFIG SET` values back to those at startup (a moved `port` included) and the script cache emptied.  |
 | `close()`               | Shut down the server / cluster, dropping clients still connected.                   |
 | `state` / `nodes`       | Escape hatches to the underlying `RedisServerState` / node handles.                 |
 
@@ -299,7 +299,9 @@ createRedisMock(options?: CreateRedisMockOptions): Promise<RedisMock>
 | `cluster`       | `{ masters: number; replicas?: number }` | `undefined`   | When set, builds a cluster mock instead of a standalone one. |
 | `host`          | `string`                                 | `'127.0.0.1'` | Address to bind; `0.0.0.0` accepts other machines.           |
 | `databaseCount` | `number`                                 | `16`          | Standalone-only: logical database count.                     |
+| `enableDebugCommand` | `'no' \| 'local' \| 'yes'` | `'no'` | Who may run `DEBUG`; Redis 6.2 ignores it. |
 | `compatibility` | `CompatibilitySpec`                      | `'redis-8.0'` | Redis / Valkey compatibility profile.                        |
+| `availabilityZone` | `string` | `''` | Zone CONFIG GET and HELLO report (Valkey 8.0+). |
 | `port`          | `number`                                 | `0`           | Standalone bind port (`0` = OS-assigned).                    |
 | `basePort`      | `number`                                 | `0`           | Cluster base port (`0` = each node OS-assigned).             |
 | `logger`        | `Pick<Logger, 'error'>`                  | `undefined`   | Internal errors; else `console.error`.                       |
@@ -322,10 +324,9 @@ Three flavours, depending on which client you want to look like:
 
 How far each one goes is measured by this repo's integration suites, which
 also run against the socketless clients (`npm run test:integration:socketless`).
-`createIoredisMock` passes the whole ioredis suite. The node-redis facade covers
-a much smaller surface. The methods, signatures and argument forms it does not
-support yet are listed in
-[`tests-integration/socketless/known-gaps.ts`](../tests-integration/socketless/known-gaps.ts).
+`createIoredisMock` passes the whole ioredis suite, and `createNodeRedisMock`
+the node-redis one, except for the files that need a TCP port of their own
+([`tests-integration/socketless/known-gaps.ts`](../tests-integration/socketless/known-gaps.ts)).
 
 All three take the same `compatibility` option as `createRedisMock()`, for a
 standalone server or a cluster: `createIoredisMock({ compatibility: 'redis-6.2' })`.
@@ -366,7 +367,8 @@ hands the script RESP3 replies — `HGETALL` as a `{map=…}` table, `ZSCORE` as
 After `redis.setresp(3)` a set reply (`SMEMBERS`, `SINTER`, `SUNION`,
 `SDIFF`, `SPOP` with a count) reaches the script as a `{set=…}` table, as in
 Redis. The script gaps that still need Lua engine work (6.2's error handler, `redis.call` number arguments on
-6.2 / 7.0, `set_repl` / `replicate_commands`) are tracked in
+6.2 / 7.0, `set_repl` / `replicate_commands`, an error inside an array reply,
+which Valkey 9.0's `HPERSIST` gives for a wrong type) are tracked in
 [#540](https://github.com/fatal10110/js-redis-server/issues/540).
 
 `createIoredisMock` drives the real `ioredis` you installed, and creates it
@@ -381,7 +383,9 @@ entries.
 The *curated* methods on the node-redis facade
 are protocol-independent where node-redis' own `transformReply` is: `hGetAll()`
 returns an object at RESP2 as well, because the real client builds that object
-from the flat array itself. The facade's raw paths follow the table:
+from the flat array itself. As there, the configured `RESP` picks the
+`transformReply`, so a raw `HELLO` afterwards makes such a method misread its
+reply; pass `RESP` instead. The facade's raw paths follow the table:
 `sendCommand()`, `eval()` (real node-redis gives `EVAL` no `transformReply`),
 and `multi().addCommand(…).exec()`.
 
@@ -458,15 +462,15 @@ spellings (`zScore`, `ZSCORE`), builds its arguments with that command's
 `parseCommand` and shapes the reply with its `transformReply` for the client's
 configured `RESP`, just as `RedisClient` does, so `zScore()` is a number,
 `xRange()` a list of `{ id, message }` and `hScan()` `{ cursor, entries }` at
-either protocol. A few dozen methods stay hand-written (`get`, `set`, `del`,
-`mSet`, `hSet`, `zAdd`, `zRange`, `eval`, pub/sub, `watch`, `multi`, ...), as do
-node-redis' client methods `select()` (it resolves `undefined` and is selected
-again after a reconnect) and `close()`. `sendCommand()` is the generic escape
-hatch, which decodes replies to native JS. With `redis` absent, or on node-redis
-4, only the hand-written methods exist. The generated methods are typed loosely
-(`(...args: any[]) => Promise<any>`); cast the client to `RedisClientType` for
-node-redis' own signatures. `withTypeMapping()`, the scan iterators and sharded
-pub/sub (`sSubscribe`) are not modelled.
+either protocol, and malformed arguments fail with node-redis' own errors. The
+client methods that are not commands are hand-written: pub/sub, `watch`,
+`multi`, `close()`, `select()` (it resolves `undefined` and is selected again
+after a reconnect), the scan iterators and so on. `sendCommand()` is the generic
+escape hatch, which decodes replies to native JS. With `redis` absent, or on
+node-redis 4, only a few dozen hand-written command methods exist (`get`, `set`,
+`del`, `mSet`, `hSet`, `zAdd`, `zRange`, `eval`, ...). The generated methods are
+typed loosely (`(...args: any[]) => Promise<any>`); cast the client to
+`RedisClientType` for node-redis' own signatures.
 
 ```typescript
 import { createNodeRedisMock } from 'js-redis-server'
@@ -496,7 +500,28 @@ const resp2 = await createNodeRedisMock({ RESP: 2 })
 await resp2.sendCommand(['ZSCORE', 'z', 'm']) // '2.5' (RESP3: 2.5)
 ```
 
-The hand-written methods take node-redis' argument forms
+`withTypeMapping()` and `withCommandOptions()` return a view of the client, as
+node-redis' do: the same connection and state, with other command options.
+Replies then go through node-redis' own decoder. `commandOptions` sets the
+defaults, and `sendCommand(args, options)` takes them for one call. As in
+node-redis, a cluster's `withCommandOptions()` replaces the options where the
+standalone client's adds to them. An `abortSignal` aborted before the
+`setImmediate` that follows the call rejects the command with `AbortError`, and
+the command is not run; a later abort changes nothing. `timeout` and `asap` are
+accepted and change nothing:
+
+```typescript
+import { RESP_TYPES } from 'redis'
+
+const binary = client.withTypeMapping({ [RESP_TYPES.BLOB_STRING]: Buffer })
+await binary.get('k') // <Buffer 76>
+
+for await (const keys of client.scanIterator({ MATCH: 'user:*' })) {
+  // one array of keys per SCAN reply; also hScanIterator, sScanIterator, ...
+}
+```
+
+The commands take node-redis' argument forms
 ([#490](https://github.com/fatal10110/js-redis-server/issues/490)) and send the
 argument list node-redis would: an array for the variadic ones (`sAdd(key,
 ['a', 'b'])`, `del`, `exists`, `lPush`, `rPush`, `watch`, `subscribe`,
@@ -508,7 +533,8 @@ GT, CH })` and weighted `zUnionStore(dest, [{ key, weight }], { AGGREGATE })`.
 `unsubscribe(channel, listener)` removes just that listener, and unsubscribes
 the channel only once it has none left. The pub/sub methods take node-redis'
 last argument, `bufferMode`: `subscribe(channel, listener, true)` delivers the
-message and the channel as `Buffer`s.
+message and the channel as `Buffer`s. `sSubscribe()` / `sUnsubscribe()` do the
+same for shard channels (Redis 7.0+).
 Like node-redis, `mSet()` does not stringify numbers: a number key or value
 rejects with the encoder's `"arguments[N]" must be of type "string | Buffer",
 got number instead.` (`set()` and `hSet()` values do accept numbers). Inside
@@ -623,7 +649,8 @@ terms: `quit()` / `disconnect()` / `destroy()` all resolve `undefined`, they
 emit `'disconnect'` (never `'end'`) once per close *call* — after `quit()` and
 `disconnect()` return but before their promise settles, and in-line from the
 synchronous `destroy()` — and a redundant close is a silent no-op rather than a
-throw. The one deliberate deviation is that a
+throw. `quit()` closes each node's client gracefully, so commands already sent
+finish first, a blocked one included. The one deliberate deviation is that a
 command issued on a closed cluster throws `ClientClosedError`, where real
 node-redis v6 crashes with an internal `TypeError` from its own reset slot map.
 
@@ -631,17 +658,16 @@ Pass `cluster` for a cluster facade; keyed commands route by slot in-process.
 Routing keys come from `CommandExecutor.plan()` — the same extraction
 `ClusterPolicy` uses — so multi-key commands (`MSET`, `RENAME`), numkeys-prefixed
 ones (`EVAL`, `ZUNIONSTORE`) and STORE targets all reach the right node, and a
-key set spanning slots is refused with `CROSSSLOT`. The facade routes by the
-server's own slot, so unlike real node-redis it reaches the owner of a key
-whose first hash tag is empty (see [Cluster mocks](#cluster-mocks)).
+key set spanning slots is refused with `CROSSSLOT`. A key whose first hash tag is
+empty can fail with `MOVED`, as in node-redis, which hashes it unlike the server
+(see [Cluster mocks](#cluster-mocks)).
 
 The cluster facade has node-redis' cluster surface too:
 `sendCommand(firstKey, isReadonly, args)` (a keyed command runs on the owner
 of its own keys, where a real client following `MOVED` ends up; a keyless one
 on `firstKey`'s owner), `masters` (`{ id, host, port, address, readonly }`
 nodes, at synthetic ports from 7000 that nothing listens on), `slots` (16384
-`{ master }` shards; node-redis adds `replicas` only with `useReplicas`),
-`isOpen`, `close()`, `multi(routing?)` (the transaction runs on the owner of
+`{ master }` shards), `nodeByAddress`, `nodeClient(node)`, `isOpen`, `close()`, `multi(routing?)` (the transaction runs on the owner of
 `routing`, else of the first queued command's key), and a synchronous
 `duplicate()`: a second client on the same nodes
 and keyspace with its own connection per node, whose close leaves the nodes to
@@ -660,8 +686,55 @@ const second = cluster.duplicate() // same keyspace, own connections
 await second.get('alpha') // '1'
 await second.quit()
 
+// One node: another node's keys are MOVED there. It is the connection the
+// cluster client itself uses; duplicate() it for one of its own.
+const node = await cluster.nodeClient(cluster.masters[0])
+await node.info('clients')
+
 await cluster.quit()
 ```
+
+`cluster: { masters: 3, replicas: 1, useReplicas: true }` is node-redis'
+`useReplicas`: `replicas`, `nodeByAddress` and the `replicas` of each `slots`
+shard then list the replicas, and read-only commands go to the nodes of a shard
+in turn. As in node-redis they are hidden without it.
+
+`subscribe()`, `pSubscribe()` and `sSubscribe()` work on the cluster facade too,
+each on connections of their own as in node-redis: one for channels and patterns
+(`pubSubNode`) and one per master for the shard channels of its slots. They
+subscribe again after a reconnect, on the new owner if the slot moved meanwhile.
+
+#### When the server closes the connection
+
+`QUIT` or `SHUTDOWN` through `sendCommand()`, a `CLIENT KILL` of the client (its
+own or another client's) and `POST` / `Host:` make the server close the
+connection, and the facade then does what node-redis does
+([#774](https://github.com/fatal10110/js-redis-server/issues/774)). `QUIT` and
+`CLIENT KILL` are answered first; a command that gets no reply, and whatever was
+issued behind it, rejects with `SocketClosedUnexpectedlyError`. The client emits
+`'error'` (as in node-redis, an uncaught exception without a listener), then
+`'reconnecting'`, `'connect'` and `'ready'`: the selected database and the
+subscriptions are restored, and a `WATCH` from before fails the next transaction.
+With node-redis' `reconnectStrategy: false`, or a function returning `false` or
+an `Error`, it emits a second `'error'` instead and is closed:
+
+```typescript
+const client = await createNodeRedisMock({
+  socket: { reconnectStrategy: false },
+})
+client.on('error', () => {})
+await client.sendCommand(['QUIT']) // 'OK', then isOpen is false
+```
+
+A cluster client stays open and emits `'node-error'` and `'node-reconnecting'`;
+with `reconnectStrategy: false` commands to that node reject with
+`ClientClosedError`.
+
+Three things differ from node-redis. The in-memory server goes on after a
+`SHUTDOWN`, so the reconnect succeeds at once. A command issued just before a
+`POST` in the same tick keeps its reply, which a real server drops with the
+connection. And `quit()` called before the client saw the connection close
+resolves, where node-redis' never settles.
 
 ### `createInMemoryClient` — our own socketless client
 

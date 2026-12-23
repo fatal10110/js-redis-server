@@ -5,7 +5,8 @@
 // `Tracked*` wrapper and do the marking for it.
 
 import type { Int64 } from '../core/int64'
-import type { RedisDataValue } from './data-types'
+import type { RedisDataValue, RedisStringData } from './data-types'
+import type { KeyAccess } from './key-access'
 
 export type ExpirationState =
   | { kind: 'missing' }
@@ -19,6 +20,10 @@ export type KeyspaceEntry = {
 }
 
 export type SetOptions = {
+  /** How a string is stored: {@link RedisStringData.encoding}. */
+  encoding?: RedisStringData['encoding']
+  /** The access data the key starts with (RESTORE's IDLETIME / FREQ). */
+  access?: Partial<KeyAccess>
   expiresAt?: Int64
   keepTtl?: boolean
   /**
@@ -47,6 +52,15 @@ export type SetOptions = {
    * `server.dirty` unchanged).
    */
   unsignalled?: boolean
+  /**
+   * Store the new value of an existing key with a `propagate` event alone: the
+   * replicas get it, but no WATCH is dirtied and nothing published. For the
+   * HyperLogLog conversions of PFDEBUG (`server.dirty++` without
+   * `signalModifiedKey`).
+   */
+  propagateOnly?: boolean
+  /** See {@link RedisMutationEvent.replicaEvents}. */
+  replicaEvents?: readonly string[]
 }
 
 export type KeyspaceMutationTracker = {
@@ -68,4 +82,8 @@ export type KeyspaceMutationTracker = {
   // `propagate` event for it (as it also does for a `markCommitted` change to
   // an existing key).
   markPropagated(): void
+  // The events a replica publishes for this change instead of its own name
+  // (see `RedisMutationEvent.replicaEvents`); calls add up, and one without
+  // events silences the change on the replicas.
+  announceOnReplica(...events: string[]): void
 }

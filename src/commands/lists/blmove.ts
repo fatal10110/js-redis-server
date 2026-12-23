@@ -41,7 +41,7 @@ export function blockingListMove(
       type: 'list',
       timeoutMs: blockingTimeoutMs(timeoutMs),
       attempt: () =>
-        tryListMove(source, destination, fromDirection, toDirection, ctx.db),
+        tryListMove(source, destination, fromDirection, toDirection, ctx),
     },
     () =>
       ctx.inScript || ctx.transactionReplay
@@ -78,7 +78,7 @@ export const blmoveCommand = defineCommand({
       args.destination,
       args.fromDirection,
       args.toDirection,
-      ctx.db,
+      ctx,
     )
     if (immediate) return immediate
     return blockingListMove(

@@ -19,9 +19,11 @@ import type {
   StoredView,
 } from '../../state/data-types'
 import { georadiusGetKeys } from '../../core/key-specs'
-import { array, parseClampedInt64Token } from '../helpers'
+import { array, parseClampedInt64Token, parseInt64InRange } from '../helpers'
+import { pqsort } from '../pqsort'
 import { getSortedMembers } from '../zsets/helpers'
 import {
+  D_R,
   assertValidCoordinates,
   decodeGeoScore,
   geoDistanceMeters,
@@ -29,6 +31,7 @@ import {
   metersToUnit,
   unitToMeters,
 } from './helpers'
+import { atan2, cos, sin } from './libm'
 import { geoSearchScoreRanges } from './search-cells'
 
 export type GeoCenter = { lon: number; lat: number }
@@ -36,6 +39,7 @@ export type GeoCenter = { lon: number; lat: number }
 export type GeoBy =
   | { kind: 'radius'; radiusMeters: number; unit: string }
   | { kind: 'box'; widthMeters: number; heightMeters: number; unit: string }
+  | { kind: 'polygon'; vertices: readonly GeoCenter[]; unit: 'm' }
 
 export type GeoOrderCount = {
   order?: 'ASC' | 'DESC'
@@ -64,6 +68,18 @@ export function parseGeoFloatToken(
   const value = parseString2dToken(token, profile)
   if (value === undefined) throw errors.expectedFloat()
   return value
+}
+
+/** extractLongLatOrReply() */
+function parseGeoPosition(
+  lonTok: Buffer,
+  latTok: Buffer,
+  profile: CompatibilityProfile,
+): GeoCenter {
+  const lon = parseGeoFloatToken(lonTok, profile)
+  const lat = parseGeoFloatToken(latTok, profile)
+  assertValidCoordinates(lon, lat)
+  return { lon, lat }
 }
 
 function parseGeoUnit(
@@ -110,6 +126,53 @@ export function parseByBox(
     widthMeters: unitToMeters(width, unit),
     heightMeters: unitToMeters(height, unit),
     unit,
+  }
+}
+
+const INT32_MAX = 2n ** 31n - 1n
+
+/** BYPOLYGON's vertex count and vertices, from the tokens after it. */
+function parseByPolygon(
+  tokens: readonly Buffer[],
+  profile: CompatibilityProfile,
+): Extract<GeoBy, { kind: 'polygon' }> {
+  const count = Number(
+    parseInt64InRange(
+      tokens[0]!,
+      -INT32_MAX - 1n,
+      INT32_MAX,
+      errors.geoPolygonVertexCount,
+    ),
+  )
+  if (count < 3 || Math.floor((tokens.length - 1) / 2) < count) {
+    throw errors.geoPolygonTooFewVertices()
+  }
+  const vertices: GeoCenter[] = []
+  for (let i = 1; i <= count * 2; i += 2) {
+    vertices.push(parseGeoPosition(tokens[i]!, tokens[i + 1]!, profile))
+  }
+  return { kind: 'polygon', vertices, unit: 'm' }
+}
+
+/**
+ * The center of a BYPOLYGON search, as geohashBoundingBox() computes it: the
+ * direction of the sum of the vertices as points on a sphere (valkey@9.0.0
+ * geohash_helper.c:111-149).
+ */
+function polygonCentroid(vertices: readonly GeoCenter[]): GeoCenter {
+  let x = 0
+  let y = 0
+  let z = 0
+  for (const vertex of vertices) {
+    const lon = vertex.lon * D_R
+    const lat = vertex.lat * D_R
+    x += cos(lat) * cos(lon)
+    y += cos(lat) * sin(lon)
+    z += sin(lat)
+  }
+  return {
+    lon: atan2(y, x) / D_R,
+    lat: atan2(z, Math.sqrt(x * x + y * y)) / D_R,
   }
 }
 
@@ -214,7 +277,8 @@ export type GeoSearchParse =
  * GEOSEARCHSTORE: FROM*, BY* and the options in any order, each clause
  * parsed where it stands and repeatable (the last one wins), then the
  * post-loop checks: STORE with WITH*, no FROM, no BY, ANY without COUNT
- * (redis@8.0.0 geo.c:572-695).
+ * (redis@8.0.0 geo.c:572-695). BYPOLYGON takes the place of both FROM* and
+ * BY* (valkey@9.0.0 geo.c:645-668).
  */
 export function parseGeoSearchArgs(
   input: readonly Buffer[],
@@ -231,6 +295,7 @@ export function parseGeoSearchArgs(
     let storeDist = false
     let lonLat: GeoCenter | undefined
     let by: GeoBy | undefined
+    let polygon: ReturnType<typeof parseByPolygon> | undefined
     let cursor = start
     while (cursor < input.length) {
       const advanced = tryParseOrderOrCount(input, cursor, acc)
@@ -249,19 +314,35 @@ export function parseGeoSearchArgs(
         withCoord = true
       } else if (token === 'STOREDIST' && store) {
         storeDist = true
-      } else if (token === 'FROMMEMBER' && left >= 1 && !lonLat) {
+      } else if (token === 'FROMMEMBER' && left >= 1 && !lonLat && !polygon) {
         lookups.push(input[cursor + 1]!)
         cursor += 1
-      } else if (token === 'FROMLONLAT' && left >= 2 && lookups.length === 0) {
-        const lon = parseGeoFloatToken(input[cursor + 1]!, ctx.profile)
-        const lat = parseGeoFloatToken(input[cursor + 2]!, ctx.profile)
-        assertValidCoordinates(lon, lat)
-        lonLat = { lon, lat }
+      } else if (
+        token === 'FROMLONLAT' &&
+        left >= 2 &&
+        lookups.length === 0 &&
+        !polygon
+      ) {
+        lonLat = parseGeoPosition(
+          input[cursor + 1]!,
+          input[cursor + 2]!,
+          ctx.profile,
+        )
         cursor += 2
-      } else if (token === 'BYRADIUS' && left >= 2 && by?.kind !== 'box') {
+      } else if (
+        token === 'BYRADIUS' &&
+        left >= 2 &&
+        by?.kind !== 'box' &&
+        !polygon
+      ) {
         by = parseByRadius(input[cursor + 1], input[cursor + 2], ctx.profile)
         cursor += 2
-      } else if (token === 'BYBOX' && left >= 3 && by?.kind !== 'radius') {
+      } else if (
+        token === 'BYBOX' &&
+        left >= 3 &&
+        by?.kind !== 'radius' &&
+        !polygon
+      ) {
         by = parseByBox(
           input[cursor + 1],
           input[cursor + 2],
@@ -269,6 +350,16 @@ export function parseGeoSearchArgs(
           ctx.profile,
         )
         cursor += 3
+      } else if (
+        token === 'BYPOLYGON' &&
+        ctx.profile.has('geosearch.bypolygon') &&
+        left >= 2 &&
+        !by &&
+        !lonLat &&
+        lookups.length === 0
+      ) {
+        polygon = parseByPolygon(input.slice(cursor + 1), ctx.profile)
+        cursor += 1 + polygon.vertices.length * 2
       } else {
         throw errors.syntax()
       }
@@ -279,12 +370,16 @@ export function parseGeoSearchArgs(
       throw errors.geoSearchStoreWithOptions(ctx.profile)
     }
     const command = ctx.rawCommand ?? ctx.commandName
+    if (polygon) {
+      by = polygon
+      lonLat = polygonCentroid(polygon.vertices)
+    }
     const lastMember = lookups[lookups.length - 1]
     const from: GeoFrom | undefined = lastMember
       ? { type: 'member', member: lastMember }
       : lonLat && { type: 'lonlat', ...lonLat }
     if (!from) throw errors.geoSearchNoFrom(command)
-    if (!by) throw errors.geoSearchNoBy(command)
+    if (!by) throw errors.geoSearchNoBy(command, ctx.profile)
     const orderCount = finishOrderCount(acc)
     return {
       lookups,
@@ -407,6 +502,29 @@ export function parseGeoRadiusFlags(
   ]
 }
 
+/**
+ * geohashGetDistanceIfInPolygon(): the even-odd rule on plain coordinates,
+ * operation for operation, so a point on an edge falls on the same side.
+ */
+function isInPolygon(
+  point: GeoCenter,
+  vertices: readonly GeoCenter[],
+): boolean {
+  let inside = false
+  let b = vertices[vertices.length - 1]!
+  for (const a of vertices) {
+    if (
+      a.lat > point.lat !== b.lat > point.lat &&
+      point.lon <
+        ((b.lon - a.lon) * (point.lat - a.lat)) / (b.lat - a.lat) + a.lon
+    ) {
+      inside = !inside
+    }
+    b = a
+  }
+  return inside
+}
+
 // geoWithinShape(): the radius test is geohashGetDistanceIfInRadiusWGS84()
 // (center first) and the box test geohashGetDistanceIfInRectangle(), which
 // compares the latitude distance and the longitude distance at the point's
@@ -428,6 +546,17 @@ function withinBy(
       profile,
     )
     return dist > by.radiusMeters ? null : dist
+  }
+
+  if (by.kind === 'polygon') {
+    if (!isInPolygon(point, by.vertices)) return null
+    return geoDistanceMeters(
+      center.lon,
+      center.lat,
+      point.lon,
+      point.lat,
+      profile,
+    )
   }
 
   const latDist = geoDistanceMeters(
@@ -480,7 +609,7 @@ export function collectMatches(
   if (!zset) return []
   const matches: GeoMatch[] = []
   const entries = getSortedMembers(zset)
-  for (const { min, max } of geoSearchScoreRanges(center, by)) {
+  for (const { min, max } of geoSearchScoreRanges(center, by, profile)) {
     for (const entry of entries) {
       if (entry.score < min || entry.score >= max) continue
       const point = decodeGeoScore(entry.score)
@@ -498,17 +627,21 @@ export function collectMatches(
   return matches
 }
 
-// Members at the same distance keep the order they were found in, either way.
-// Real servers do so when every match is returned; below that, COUNT sorts with
-// pqsort(), which is not stable (#745).
+// The first `count` matches by distance. When that is all of them, members at
+// the same distance keep the order they were found in, either way; below that,
+// georadiusGeneric() sorts with pqsort(), which orders them its own way (#745).
 function sortByDistance(
   matches: GeoMatch[],
   order: 'ASC' | 'DESC',
+  count = matches.length,
 ): GeoMatch[] {
   const sign = order === 'DESC' ? -1 : 1
-  return matches
-    .slice()
-    .sort((a, b) => sign * (a.distanceMeters - b.distanceMeters))
+  const compare = (a: GeoMatch, b: GeoMatch) =>
+    sign * (a.distanceMeters - b.distanceMeters)
+  const sorted = matches.slice()
+  if (count >= matches.length) return sorted.sort(compare)
+  pqsort(sorted, compare, 0, count - 1)
+  return sorted.slice(0, count)
 }
 
 // Plain COUNT (no ASC/DESC) defaults to nearest-first; COUNT ANY takes the
@@ -522,13 +655,8 @@ export function orderAndLimit(
     return options.order ? sortByDistance(limited, options.order) : limited
   }
 
-  let working = matches
-  if (options.order) {
-    working = sortByDistance(matches, options.order)
-  } else if (options.count) {
-    working = sortByDistance(matches, 'ASC')
-  }
-  return options.count ? working.slice(0, options.count.count) : working
+  if (!options.order && !options.count) return matches
+  return sortByDistance(matches, options.order ?? 'ASC', options.count?.count)
 }
 
 export function buildSearchReply(

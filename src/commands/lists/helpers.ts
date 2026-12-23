@@ -3,7 +3,19 @@ import { errors } from '../../core/redis-error'
 import type { RedisExecutionContext } from '../../core/redis-context'
 import { RedisResult } from '../../core/redis-result'
 import { RedisValue } from '../../core/redis-value'
+import type { RedisServerState } from '../../state'
+import type { ListEncodingRules } from '../../state/list-encoding'
+import { configuredEncodingLimits } from '../config'
 import { array, bulk } from '../helpers'
+
+/** The server settings that decide a list's encoding (#117). */
+export function listEncodingRules(server: RedisServerState): ListEncodingRules {
+  return {
+    listpack: server.profile.has('set.listpack-encoding'),
+    maxListpackSize: configuredEncodingLimits(server).listMaxListpackSize,
+    plainLargeElements: server.profile.has('list.large-element-plain-node'),
+  }
+}
 
 // Keyspace-event names for a list pop / push on `side`. Real Redis names the
 // events of blocking, multi-key and move-style list commands (BLPOP, LMPOP,
@@ -69,9 +81,10 @@ export function popList(
       : RedisResult.create(RedisValue.nullArray())
   }
 
+  const rules = listEncodingRules(ctx.server)
   if (count === undefined) {
     const result = ctx.db.updateList(args.key, list => {
-      const value = list.pop(side)
+      const value = list.pop(side, rules)
       return { value, empty: list.length === 0 }
     })
     if (result.empty) ctx.db.delete(args.key)
@@ -83,7 +96,7 @@ export function popList(
   }
 
   const result = ctx.db.updateList(args.key, list => {
-    const values = list.popMany(side, count)
+    const values = list.popMany(side, count, rules)
     return { values, empty: list.length === 0 }
   })
   if (result.empty) ctx.db.delete(args.key)

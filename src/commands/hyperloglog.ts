@@ -1,3 +1,4 @@
+import { asciiLowerCase } from '../core/ascii-case'
 import { defineCommand } from '../core/command-definition'
 import { t } from '../core/command-schema'
 import {
@@ -8,9 +9,21 @@ import {
   type HyperLogLogRules,
 } from '../core/hyperloglog-value'
 import type { RedisExecutionContext } from '../core/redis-context'
-import { errors } from '../core/redis-error'
+import { errors, RedisCommandError } from '../core/redis-error'
+import { RedisResult } from '../core/redis-result'
+import { RedisValue } from '../core/redis-value'
+import { encodeRedisValue } from '../core/resp-encoder'
+import { asCString } from '../core/subcommand-errors'
+import type { RedisServerState } from '../state'
 import { configuredHllSparseMaxBytes } from './config'
-import { ensureStringOrMissing, integer, simpleString } from './helpers'
+import {
+  array,
+  bulk,
+  ensureStringOrMissing,
+  integer,
+  ok,
+  simpleString,
+} from './helpers'
 
 function hllRules(ctx: RedisExecutionContext): HyperLogLogRules {
   return {
@@ -69,6 +82,7 @@ export const pfaddCommand = defineCommand({
       if (altered) {
         ctx.db.setString(args.key, hll.value, {
           keepTtl: true,
+          encoding: 'raw',
           unsignalled: true,
         })
       }
@@ -77,7 +91,10 @@ export const pfaddCommand = defineCommand({
 
     if (altered) {
       hll.invalidateCount()
-      ctx.db.setString(args.key, hll.value, { keepTtl: true })
+      ctx.db.setString(args.key, hll.value, {
+        keepTtl: true,
+        encoding: 'raw',
+      })
     }
     return integer(altered ? 1 : 0)
   },
@@ -87,6 +104,7 @@ export const pfaddCommand = defineCommand({
 
 export const pfcountCommand = defineCommand({
   name: 'pfcount',
+  unannounced: true,
   schema: t.object({ keys: t.variadic(t.key(), { min: 1 }) }),
   flags: ['readonly'],
   keys: args => args.keys,
@@ -105,7 +123,10 @@ export const pfcountCommand = defineCommand({
       // invalidates tracking clients, but publishes no notification.
       const count = hll.count()
       hll.storeCount(count)
-      ctx.db.setString(key, hll.value, { keepTtl: true })
+      ctx.db.setString(key, hll.value, {
+        keepTtl: true,
+        encoding: 'raw',
+      })
       return integer(count)
     }
 
@@ -156,13 +177,161 @@ export const pfmergeCommand = defineCommand({
     }
     dest.invalidateCount()
 
-    ctx.db.setString(args.destKey, dest.value, { keepTtl: true })
+    ctx.db.setString(args.destKey, dest.value, {
+      keepTtl: true,
+      encoding: 'raw',
+    })
     return simpleString('OK')
   },
+})
+
+// --- PFDEBUG / PFSELFTEST ------------------------------------------------
+
+/**
+ * The servers PFDEBUG SIMD OFF was sent to. The mock has nothing to switch:
+ * only the replies of PFDEBUG SIMD tell.
+ */
+const simdDisabled = new WeakSet<RedisServerState>()
+
+/**
+ * PFDEBUG SIMD ON | OFF answers the new state. Anything else gets an error and
+ * then the state as well, two replies to one command, as on a real server.
+ */
+function switchSimd(value: Buffer, ctx: RedisExecutionContext): RedisResult {
+  const name = asciiLowerCase(asCString(value).toString('latin1'))
+  if (name === 'on') {
+    simdDisabled.delete(ctx.server)
+  } else if (name === 'off') {
+    simdDisabled.add(ctx.server)
+  }
+  const state = simpleString(
+    simdDisabled.has(ctx.server) ? 'disabled' : 'enabled',
+  )
+  if (name === 'on' || name === 'off') {
+    return state
+  }
+
+  const error = RedisValue.error('Argument must be ON or OFF', 'ERR')
+  const encoding = {
+    version: ctx.session.protocolVersion,
+    profile: ctx.server.profile,
+  }
+  return RedisResult.preEncoded(
+    error,
+    Buffer.concat([
+      encodeRedisValue(error, encoding),
+      encodeRedisValue(state.value, encoding),
+    ]),
+    { trailingFrames: [state.value] },
+  )
+}
+
+/**
+ * PFDEBUG GETREG | DECODE | ENCODING | TODENSE key (hyperloglog.c
+ * pfdebugCommand()). The key is checked before the subcommand.
+ */
+export const pfdebugCommand = defineCommand({
+  name: 'pfdebug',
+  schema: t.object({
+    subcommand: t.bulk(),
+    key: t.key(),
+    extra: t.variadic(t.bulk()),
+  }),
+  flags: ['write', 'denyoom', 'admin'],
+  introspection: {
+    // Before Redis 7.0.1 extra arguments are left to the subcommand.
+    arity: profile => (profile.has('pfdebug.fixed-arity') ? 3 : -3),
+    // Nor does it document any argument yet.
+    forProfile: profile =>
+      profile.has('pfdebug.fixed-arity')
+        ? undefined
+        : {
+            docs: {
+              summary: 'Internal commands for debugging HyperLogLog values',
+              since: '2.8.9',
+              group: 'hyperloglog',
+              complexity: 'N/A',
+              docFlags: ['syscmd'],
+            },
+          },
+  },
+  keys: args => [args.key],
+  execute: ({ subcommand, key, extra }, ctx) => {
+    // A C string on the real servers, compared and echoed up to its first NUL.
+    const typed = asCString(subcommand).toString('latin1')
+    const name = asciiLowerCase(typed)
+    if (name === 'simd' && ctx.server.profile.has('pfdebug.simd')) {
+      return switchSimd(key, ctx)
+    }
+
+    const hll = getHllOrThrow(ctx, key)
+    if (!hll) {
+      throw new RedisCommandError('The specified key does not exist')
+    }
+    // Real Redis makes the string raw before it reads the subcommand.
+    ctx.db.setString(key, hll.value, {
+      keepTtl: true,
+      encoding: 'raw',
+      unsignalled: true,
+    })
+
+    const convert = (): boolean => {
+      if (hll.dense) {
+        return false
+      }
+      hll.makeDense()
+      ctx.db.setString(key, hll.value, {
+        keepTtl: true,
+        encoding: 'raw',
+        propagateOnly: true,
+      })
+      return true
+    }
+
+    const run = {
+      getreg: () => {
+        convert()
+        return array(Array.from(hll.registers(), RedisValue.integer))
+      },
+      decode: () => {
+        if (hll.dense) {
+          throw new RedisCommandError('HLL encoding is not sparse')
+        }
+        return bulk(Buffer.from(hll.describeOpcodes()))
+      },
+      encoding: () => simpleString(hll.dense ? 'dense' : 'sparse'),
+      todense: () => integer(convert() ? 1 : 0),
+    }
+    if (!Object.hasOwn(run, name)) {
+      throw new RedisCommandError(
+        Buffer.from(`Unknown PFDEBUG subcommand '${typed}'`, 'latin1'),
+      )
+    }
+    if (extra.length > 0) {
+      throw new RedisCommandError(
+        Buffer.from(
+          `Wrong number of arguments for the '${typed}' subcommand`,
+          'latin1',
+        ),
+      )
+    }
+    return run[name as keyof typeof run]()
+  },
+})
+
+/** Real Redis checks its registers and its estimates, which takes seconds. */
+export const pfselftestCommand = defineCommand({
+  name: 'pfselftest',
+  schema: t.object({}),
+  flags: ['admin'],
+  keys: () => [],
+  execute: () => ok(),
 })
 
 export const hyperloglogCommands = [
   pfaddCommand,
   pfcountCommand,
   pfmergeCommand,
+  pfdebugCommand,
+  pfselftestCommand,
 ]

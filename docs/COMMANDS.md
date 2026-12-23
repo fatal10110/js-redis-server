@@ -14,11 +14,11 @@ shapes; see the gate matrix in [Compatibility Profiles](API.md#compatibility-pro
 
 - [x] `PING [message]` - Return PONG, or echo `message`
 - [x] `ECHO message` - Return `message` verbatim (binary-safe). Like real Redis, rejected in RESP2 subscribed mode and allowed in RESP3 subscribed mode
-- [x] `QUIT` - Close the connection
+- [x] `QUIT` - Close the connection once `+OK` is written. With that reply dropped (`CLIENT REPLY OFF` / `SKIP`) and no earlier one still to be written, real servers never close, and neither does the mock: see `CLIENT REPLY`
 - [x] `POST` / `Host:` - Redis 6.2 only, where the cross-protocol guard is two commands that drop the connection without a reply; on every other profile they are no commands, and the failed lookup drops the connection the same way
 - [x] `SELECT index` - Change the selected database
 - [x] `RESET` - Reset connection state (auth, MULTI/WATCH, RESP version, db, cluster read-only flag, client name) to defaults
-- [x] `HELLO [protover [AUTH username password] [SETNAME clientname]]` - Switch protocol (RESP2/3), optionally authenticate and set the connection name in one round trip; reports the current cluster node role
+- [x] `HELLO [protover [AUTH username password] [SETNAME clientname]]` - Switch protocol (RESP2/3), optionally authenticate and set the connection name in one round trip; reports the current cluster node role, and from Valkey 8.1 the `availability-zone` parameter when it is set
 
 #### AUTH
 
@@ -52,13 +52,14 @@ shapes; see the gate matrix in [Compatibility Profiles](API.md#compatibility-pro
   socket's descriptor (`-1` on the in-process transport), `cmd` the last
   command by its command-table name (`client|info` from 7.0, `NULL` after an
   unknown command), and `flags`, `multi`, `watch`, `idle` follow the
-  connection (`P`, `x`, `b`, `t`, `R`, `B`, `d`, `r`, `e`, `T`), `redir` CLIENT TRACKING's redirect. Buffer, memory and network
+  connection (`P`, `x`, `b`, `t`, `R`, `B`, `d`, `c`, `r`, `e`, `T`), `redir` CLIENT TRACKING's redirect. Buffer, memory and network
   counters read 0. On RESP3 both replies are `txt` verbatim strings.
-- [x] `CLIENT KILL ip:port | [ID client-id] [ADDR ip:port] [LADDR ip:port] [USER username] [TYPE type] [MAXAGE seconds] [SKIPME YES|NO]` - Close matching client connections; `MAXAGE` is accepted for Redis 7.4+ / Valkey 8.0+ profiles, `TYPE primary` and the id list of Valkey 8.1+ (`ID id [id ...]`) on Valkey only. Valkey 9.0's `NOT-*`, `FLAGS`, `NAME`, `IDLE`, `LIB-NAME`, `LIB-VER`, `DB`, `CAPA` and `IP` filters are not modelled
+- [x] `CLIENT KILL ip:port | [ID client-id] [ADDR ip:port] [LADDR ip:port] [USER username] [TYPE type] [MAXAGE seconds] [SKIPME YES|NO]` - Close matching client connections. A blocked victim is not served any more; a client that kills itself inside `MULTI` gets the `EXEC` reply up to the kill, under a header that counts every command. `MAXAGE` is accepted for Redis 7.4+ / Valkey 8.0+ profiles, `TYPE primary` and the id list of Valkey 8.1+ (`ID id [id ...]`) on Valkey only. Valkey 9.0 adds `NAME`, `IDLE seconds`, `FLAGS`, `DB`, `IP`, `LIB-NAME`, `LIB-VER` and `CAPA`, and a `NOT-` form of every filter but `MAXAGE`, `IDLE` and `SKIPME`; no client has a capability, as `CLIENT CAPA` is not implemented
 - [x] `CLIENT NO-EVICT ON|OFF` - Toggle the current connection's no-eviction flag
 - [x] `CLIENT NO-TOUCH ON|OFF` - Toggle the current connection's no-touch flag (`T` in `CLIENT INFO`); Redis 7.2+ / Valkey 7.2+. There is no LRU/LFU state, so it has no other effect
 - [x] `CLIENT PAUSE timeout [WRITE|ALL]` / `CLIENT UNPAUSE` - Server-wide pause: commands of every client but a MONITOR connection are postponed (not refused) until the timeout or UNPAUSE; `WRITE` holds back write and may-replicate commands (and an `EXEC` that queued one), `ALL` (the default) every command, `CLIENT UNPAUSE` included. A new pause keeps the later end time and the stricter mode
-- [x] `CLIENT REPLY ON|OFF|SKIP` - `OFF` drops every reply until `ON`, `SKIP` drops the next command's reply; pushes (pub/sub messages, MONITOR lines) are still delivered. Divergence inside `MULTI`, see the note below the `CLIENT` list
+- [x] `CLIENT UNBLOCK client-id [TIMEOUT|ERROR]` - End the wait of a client blocked in `BLPOP`, `BZPOPMIN`, `XREAD BLOCK` or any other blocking command: it gets that command's timeout reply, or an `UNBLOCKED` error with `ERROR`. `1` if the client was blocked, else `0`, also for one `CLIENT PAUSE` holds back (Redis 6.2 - 8.0 and Valkey 8.0 crash there)
+- [x] `CLIENT REPLY ON|OFF|SKIP` - `OFF` drops every reply until `ON`, `SKIP` drops the next command's reply; pushes (pub/sub messages, MONITOR lines) are still delivered. `QUIT`, or a `CLIENT KILL` of itself, whose reply is dropped leaves the connection open (`flags=c`) with its input ignored; a later push is lost, and on Redis closes it. Divergence inside `MULTI`, see the note below the `CLIENT` list
 - [x] `CLIENT HELP` - Return subcommand help
 - [x] `CLIENT TRACKING ON|OFF [REDIRECT client-id] [PREFIX prefix ...] [BCAST] [OPTIN] [OPTOUT] [NOLOOP]` - Server-assisted client-side caching. Default mode remembers the keys the client reads with readonly commands (in MULTI/EXEC and scripts too) and sends one `invalidate` push per key on its next change, expiry or eviction; `BCAST` sends the changed keys under each prefix once per event-loop turn; `FLUSHDB` / `FLUSHALL` send a null. A RESP3 connection gets `>2 invalidate` pushes; `REDIRECT` sends them to another client, as `__redis__:invalidate` messages on a subscribed RESP2 one, and a vanished target gives `tracking-redir-broken`. The `tracking-table-max-keys` bound is not modelled
 - [x] `CLIENT CACHING YES|NO` - In `OPTIN` / `OPTOUT` mode, track (or skip) the keys of the next command, or of a whole MULTI/EXEC
@@ -152,7 +153,11 @@ their `_RO` forms are stamped when dispatched, before their script runs (Redis
 feeds them from inside the command), so their line reads no later than its
 `lua` lines; every other command is stamped after it ran. A command that blocks
 (`BLPOP`, `XREAD BLOCK`, ...) is emitted once, when it blocks, so its line comes
-before that of the command that wakes it. Commands refused before they run
+before that of the command that wakes it. A command `CLIENT PAUSE` postponed
+is not emitted once it runs on Redis 7.2.0 - 7.4.5 and 8.0.0 - 8.0.3 (every
+7.2 patch) and Valkey 7.2.0 - 7.2.9, 8.0.0 - 8.0.4 and 8.1.0 - 8.1.1, except
+`EVAL`, `EVALSHA`, `FCALL` and their `_RO` forms; the other versions emit it.
+Commands refused before they run
 (`NOAUTH`, the subscribed-context refusal) are not emitted, except `EXEC`.
 `MONITOR` is flagged `noscript` and is rejected from Lua.
 
@@ -174,7 +179,7 @@ lines, so the feed never goes back in time.
 - [x] `COMMAND COUNT` - Return the command count for the active registry
 - [x] `COMMAND LIST [FILTERBY PATTERN pattern|MODULE module|ACLCAT category]` - Return command names
 - [x] `COMMAND INFO [command-name ...]` - Return command metadata: arity derived from each definition, the key range folded from the real key specs on 7.0+ (from the definition's schema on 6.2), flags, ACL categories, tips and key specs from the real command table of the profile's version (RESP3 sets and maps, as real Redis sends them)
-- [x] `COMMAND DOCS [command-name ...]` - Return command documentation (RESP3 maps / RESP2 flat arrays)
+- [x] `COMMAND DOCS [command-name ...]` - Return command documentation as the real server of the profile's version words it: summary, since, group, complexity, `doc_flags`, `deprecated_since`, `replaced_by`, history, the argument tree and, under a container, its subcommands (RESP3 maps and sets / RESP2 flat arrays). Without names it lists the root commands. The order of the commands in that list, and of the subcommands under a container, is not pinned: real servers return dict order
 - [x] `COMMAND GETKEYS command [arg ...]` - Extract keys as Redis does, without running the command: from its key specs (7.0+), else its getkeys procedure (`rawKeys`), else its key range; a command that declares none of these (for example one added with `extraCommands`) answers the keys its `keys(args)` returns, and has no key arguments when there are none
 - [x] `COMMAND GETKEYSANDFLAGS command [arg ...]` - Extract keys with access flags (from the key spec or getkeys procedure that found each key; RESP3 sets)
 - [x] `COMMAND HELP` - Return command help
@@ -185,14 +190,17 @@ commands, so alternate Redis-version command registries can expose their own
 surface. What a definition cannot derive (flags, ACL categories, tips, key
 specs) comes from the per-version command table in
 [`src/core/compatibility/command-table-data.ts`](../src/core/compatibility/command-table-data.ts),
-captured from real servers by `scripts/capture-command-table.ts`; a command the
-table does not know (for example one added with `extraCommands` under a name
+captured from real servers by `scripts/capture-command-table.ts`, and the text
+of `COMMAND DOCS` from
+[`src/core/compatibility/command-docs-data.ts`](../src/core/compatibility/command-docs-data.ts),
+generated from the servers' sources by `scripts/generate-command-docs.ts`; a
+command the table does not know (for example one added with `extraCommands` under a name
 real Redis does not have) reports what its `introspection` declares.
 
 #### CONFIG
 
 - [x] `CONFIG GET parameter [parameter ...]` - Get configuration parameters (RESP3 map / RESP2 flat array). Patterns are glob-matched case-insensitively against the profile's parameter table, seeded with the real servers' defaults; the `redis-6.2` profile takes exactly one pattern, like real 6.2. On 7.0+ an exact parameter name (or alias) is echoed back as sent (`CONFIG GET MaxMemory` replies `MaxMemory`), while glob matches reply with the table spelling. The reply order of a glob is not pinned: real servers return dict order, which differs per version
-- [x] `CONFIG SET parameter value [parameter value ...]` - Set configuration parameters (rejects unknown and repeated parameter names with the real Redis errors, resolving every name before validating any value, matching CONFIG SET's "all-or-nothing" validation; the `redis-6.2` profile accepts exactly one pair, like real 6.2). Each value is validated by the parameter's type (yes/no booleans, integers with their real bounds, memory values such as `1mb`, enums, `save` pairs, ...) and a bad value fails with the profile's wording: 6.2 `ERR Invalid argument '<value>' for CONFIG SET '<name>'`, 7.0+ `ERR CONFIG SET failed (possibly related to argument '<name>') - <reason>`. On 7.0+ the 6.2 `*-ziplist-*` names are accepted as aliases of the `*-listpack-*` parameters; on `redis-6.2` the ziplist names are the only ones. Immutable parameters (`databases`, `daemonize`, `cluster-enabled`) fail with `can't set immutable config` on 7.0+ and as unsupported parameters on 6.2. `maxclients` is enforced on TCP connections. `port` and `bind` report the listener, which cannot be moved: another value fails as on a real server that cannot listen there
+- [x] `CONFIG SET parameter value [parameter value ...]` - Set configuration parameters (rejects unknown and repeated parameter names with the real Redis errors, resolving every name before validating any value, matching CONFIG SET's "all-or-nothing" validation; the `redis-6.2` profile accepts exactly one pair, like real 6.2). Each value is validated by the parameter's type (yes/no booleans, integers with their real bounds, memory values such as `1mb`, enums, `save` pairs, ...) and a bad value fails with the profile's wording: 6.2 `ERR Invalid argument '<value>' for CONFIG SET '<name>'`, 7.0+ `ERR CONFIG SET failed (possibly related to argument '<name>') - <reason>`. On 7.0+ the 6.2 `*-ziplist-*` names are accepted as aliases of the `*-listpack-*` parameters; on `redis-6.2` the ziplist names are the only ones. Immutable parameters (`databases`, `daemonize`, `cluster-enabled`) fail with `can't set immutable config` on 7.0+ and as unsupported parameters on 6.2. `maxclients` is enforced on TCP connections. `port` and `bind` report the listener. Another `port` moves it as on real servers: open connections stay, `0` stops listening, and a port that is taken fails with `Unable to listen on this port. Check server logs.`, as does any other port on a client mock without a listener. `bind` cannot be moved: another value fails as on a real server that cannot listen there. `protected-mode` is `yes`, the server's own default (the docker images turn it off), and only reported: the mock refuses no client over it. `io-threads` can be set on `valkey-9.0` only and `io-threads-do-reads` exists up to `redis-7.4` and on `valkey-8.0`; neither has an effect. `availability-zone` (`valkey-*`) is what `HELLO` reports; its startup value is the `availabilityZone` option or `--availability-zone`
 - [x] `CONFIG HELP`
 - [x] `CONFIG RESETSTAT` - Reset the stats returned by INFO (`rejected_connections`, the only live one)
 - [x] `CONFIG REWRITE` - Rewrite the configuration file (returns Redis' no-config-file error)
@@ -267,12 +275,15 @@ real Redis does not have) reports what its `introspection` declares.
 
 #### MEMORY
 
-- [ ] `MEMORY USAGE key [SAMPLES count]` - Estimate memory consumption of a key in bytes
-- [ ] `MEMORY DOCTOR` - Return a memory health report
-- [ ] `MEMORY MALLOC-STATS` - Return allocator internal stats
-- [ ] `MEMORY PURGE` - Attempt to free unused memory
-- [ ] `MEMORY STATS` - Return a breakdown of memory allocation
-- [ ] `MEMORY HELP`
+- [x] `MEMORY USAGE key [SAMPLES count]` - Estimate memory consumption of a key in bytes
+- [x] `MEMORY DOCTOR` - Return a memory health report (the "instance is empty" text below an estimated 5 MiB, "no issue" above)
+- [x] `MEMORY MALLOC-STATS` - Return allocator internal stats (a placeholder: jemalloc's first and last lines and its summary)
+- [x] `MEMORY PURGE` - Attempt to free unused memory (does nothing)
+- [x] `MEMORY STATS` - Return a breakdown of memory allocation (each version's fields)
+- [x] `MEMORY HELP`
+
+> The byte counts are estimates from the stored data, not what a real server's
+> allocator would report.
 
 #### SLOWLOG
 
@@ -283,40 +294,46 @@ real Redis does not have) reports what its `introspection` declares.
 
 #### LATENCY
 
-- [ ] `LATENCY LATEST` - Return the latest samples for all event types
-- [ ] `LATENCY HISTORY event` - Return latency history for a given event
-- [ ] `LATENCY RESET [event ...]` - Reset latency data
-- [ ] `LATENCY DOCTOR` - Return a human-readable latency analysis report
-- [ ] `LATENCY GRAPH event` - Return an ASCII-art latency graph for an event
-- [ ] `LATENCY HELP`
+- [x] `LATENCY LATEST` - Return the latest samples for all event types (empty; this mock takes no samples)
+- [x] `LATENCY HISTORY event` - Return latency history for a given event (empty)
+- [x] `LATENCY RESET [event ...]` - Reset latency data (always 0 events)
+- [x] `LATENCY DOCTOR` - Return a human-readable latency analysis report (monitoring is disabled)
+- [x] `LATENCY GRAPH event` - Return an ASCII-art latency graph for an event (an error: no samples)
+- [x] `LATENCY HISTOGRAM [command ...]` - Return the latency distribution of commands (Redis 7.0+; empty)
+- [x] `LATENCY HELP`
 
 #### DEBUG
 
-- [ ] `DEBUG SLEEP seconds` - Block the server for the given number of seconds (useful for timeout testing)
-- [ ] `DEBUG RELOAD` - Save and reload the RDB in-process
-- [ ] `DEBUG OBJECT key` - Return internal encoding and refcount metadata for a key
-- [ ] `DEBUG JMAP` - Force a GC cycle
+From Redis 7.0 and on Valkey the server refuses `DEBUG`, as real servers do by
+default, unless it is started with the `enableDebugCommand` option (CLI:
+`--enable-debug-command`) set to `yes`, or to `local` for loopback clients.
+Redis 6.2 always runs it.
+
+- [x] `DEBUG SLEEP seconds` - Stall every client of the server (on a cluster, of the node) for that long; fractions are fine, and what is no positive number does not sleep
+- [x] `DEBUG RELOAD [NOSAVE] [NOFLUSH] [MERGE]` - Save the dataset, empty the server and load it back: TTLs, functions and scripts stay, encodings are rebuilt, idle times reset, and existing watched keys count as modified. The "file" is kept in memory: `NOSAVE` goes back to what the last `SAVE`, `BGSAVE` or `DEBUG RELOAD` wrote. `NOFLUSH` without `MERGE` answers the load error when a key exists already, where a real server crashes
+- [x] `DEBUG OBJECT key [FAST]` - Encoding, refcount, serialized length and access fields of a value, plus the node statistics of a quicklist; `FAST` and the `lfu_*` fields on Valkey 8.0+. The address is made up
+- [ ] `DEBUG HELP` and every other subcommand - Answered as unknown. So is `DEBUG JMAP`, which no supported version has
 
 #### LOLWUT
 
-- [ ] `LOLWUT [VERSION version]` - Return a version-specific ASCII art rendering
+- [x] `LOLWUT [VERSION version] [arg ...]` - Return a version-specific ASCII art rendering, or the server version where there is none. The art of versions 5 and 6 is a blank canvas of the size asked for; the poem of version 8 (Redis 8.0.2+) is always the same one
 
 #### Replication / node role
 
-- [ ] `ROLE` - Return the replication role of the instance (master/replica/sentinel)
-- [ ] `REPLICAOF host port` / `SLAVEOF host port` - Configure replication source (or `NO ONE` to promote)
-- [ ] `WAIT numreplicas timeout` - Block until N replicas acknowledge prior writes, or timeout
-- [ ] `WAITAOF numlocal numreplicas timeout` - Block until AOF fsync acknowledgment (Redis 7.2+)
-- [ ] `FAILOVER [TO host port [FORCE]] [ABORT] [TIMEOUT milliseconds]` - Coordinate a replication failover
-- [ ] `SYNC` / `PSYNC` / `REPLCONF` - Internal replication protocol commands
+- [x] `ROLE` - Return the role of the server: a cluster replica reports its master's address, a cluster master its replicas, a standalone server a master without replicas
+- [x] `REPLICAOF host port` / `SLAVEOF host port` (or `NO ONE`) - Checked and answered with `OK`, but the server stays a master, where a real one becomes a replica; refused in cluster mode
+- [x] `WAIT numreplicas timeout` - Block until N replicas have the client's writes, or the timeout; a cluster master has replicas, which lag by `replicaUpdateDelayMs`
+- [x] `WAITAOF numlocal numreplicas timeout` - Like `WAIT`, for the append-only file (Redis 7.2+ / Valkey 7.2+). Nothing is written to disk: a server with `appendonly yes` counts as synced at once
+- [x] `FAILOVER [TO host port [FORCE]] [ABORT] [TIMEOUT milliseconds]` - Options are checked, then refused as on a real server: without replicas, or in cluster mode
+- [ ] `SYNC` / `PSYNC` / `REPLCONF` - Internal replication protocol commands: not implemented by design
 
-> Not implemented by design: this mock has no replication topology to
-> coordinate. `ROLE` could report a static `master` result cheaply; the rest
-> require an actual replica link.
+> `INFO replication`, `ROLE` and `CLUSTER SHARDS` report one replication offset.
+> It counts the changes a master sent its replicas, where a real server counts
+> bytes, and stays 0 without replicas.
 
 #### SWAPDB
 
-- [ ] `SWAPDB index1 index2` - Swap the contents of two databases
+- [x] `SWAPDB index1 index2` - Swap the contents of two databases: keys, TTLs and hash field TTLs. Clients stay in the database they selected; those watching or blocked on a key of either one are affected as on a real server. Refused in cluster mode
 
 ## 3. Generic Key Commands
 
@@ -324,13 +341,17 @@ real Redis does not have) reports what its `introspection` declares.
 - [x] `UNLINK key [key ...]` - Delete one or more keys without blocking (same as `DEL` in this mock)
 - [x] `EXISTS key [key ...]` - Determine how many of the given keys exist
 - [x] `TOUCH key [key ...]` - Count the given keys that exist without changing key values
+- [x] `OBJECT ENCODING key` - The internal encoding a real server of the profile would hold the value in: `int` / `embstr` / `raw` strings by value and by the command that wrote them (on valkey 9.0 an `embstr` shares 64 bytes with its key and TTL), `ziplist` on 6.2 and `listpack` from 7.0 for small hashes and sorted sets, `listpackex` for a redis 7.4+ hash with a field TTL, `intset` / `listpack` (7.2+) / `hashtable` sets, `quicklist` lists with `listpack` for small ones from 7.2, `skiplist` for a large or `SORT`ed sorted set, `stream`. The live `*-max-*` encoding limits apply
+- [x] `OBJECT REFCOUNT key` - `2147483647` for the shared integers 0-9999, else `1` (always `1` on valkey 9.0). The extra reference a queued `SET` still holds inside `MULTI` is not modeled
+- [x] `OBJECT IDLETIME key` / `OBJECT FREQ key` - Seconds since the last access, or under an LFU `maxmemory-policy` the logarithmic access counter; each is an error under the other kind of policy. `TTL`, `TYPE`, `EXISTS`, `OBJECT` and a client in `CLIENT NO-TOUCH` do not access a key; `RESTORE ... IDLETIME | FREQ` sets the value. The counter uses the default `lfu-log-factor` and `lfu-decay-time`. Known limit: before valkey 8.1 the shared integers 0-9999 have one access time and counter per value, which `SET` does not reset and a read of any key holding that value updates; here every key has its own, new with the key
+- [x] `OBJECT HELP`
 - [x] `TYPE key` - Return the type of the value stored at key
 - [x] `RANDOMKEY` - Return a random key from the selected database, or nil when empty
 - [x] `RENAME key newkey` - Rename a key
 - [x] `RENAMENX key newkey` - Rename a key only if the new key does not exist
 - [x] `COPY source destination [DB destination-db] [REPLACE]` - Copy a key's value (and TTL) to a destination, optionally into another database; returns `0` if the destination exists without `REPLACE`
-- [x] `DUMP key` - Serialize a key's value as a real RDB payload: the object type, the body each profile's `rdb.c` writes (ziplists on 6.2, listpacks from 7.0, listpack sets / lists from 7.2, hash field TTL types on redis 7.4+ / valkey 9.0), the RDB version (9 / 10 / 11 / 12, 80 on valkey 9.0) and a CRC-64. Byte-identical to the real server for keys built by plain writes; encodings a real key got from its history (a hash that once outgrew its listpack, a list trimmed below a node, stream XDEL tombstones) are derived from the current content instead, and hashtable sets / hashes list members in insertion order where a real server's order is per-process random
-- [x] `RESTORE key ttl serialized-value [REPLACE] [ABSTTL] [IDLETIME seconds] [FREQ frequency]` - Recreate a key from any payload the profile's real server accepts (its own and older RDB versions; valkey 9.0 takes 1-11 and 80), including the ziplist / zipmap / linked-list encodings old servers wrote. `BUSYKEY`, ttl / IDLETIME / FREQ validation, `DUMP payload version or checksum are wrong` and `Bad data format` as `restoreCommand()` orders them; a deadline already past creates nothing (REPLACE deletes the old key, announced `del`). IDLETIME / FREQ are validated but not kept (no `OBJECT`, #117). A truncated payload with a valid checksum is refused with `Bad data format` where real servers keep whatever parsed
+- [x] `DUMP key` - Serialize a key's value as a real RDB payload: the object type, the body each profile's `rdb.c` writes (ziplists on 6.2, listpacks from 7.0, listpack sets / lists from 7.2, hash field TTL types on redis 7.4+ / valkey 9.0), the RDB version (9 / 10 / 11 / 12, 80 on valkey 9.0) and a CRC-64. Byte-identical to the real server for keys built by plain writes; a hash, set or sorted set is written in the encoding it holds (one that outgrew its listpack and shrank again stays a hashtable, a small redis 7.4+ hash that had a field TTL stays a listpackex, with the deadline the server has registered for it), while list and stream encodings a real key got from its history (a list trimmed below a node, stream XDEL tombstones) are derived from the current content instead, and hashtable sets / hashes list members in insertion order where a real server's order is per-process random
+- [x] `RESTORE key ttl serialized-value [REPLACE] [ABSTTL] [IDLETIME seconds] [FREQ frequency]` - Recreate a key from any payload the profile's real server accepts (its own and older RDB versions; valkey 9.0 takes 1-11 and 80), including the ziplist / zipmap / linked-list encodings old servers wrote. `BUSYKEY`, ttl / IDLETIME / FREQ validation, `DUMP payload version or checksum are wrong` and `Bad data format` as `restoreCommand()` orders them; a deadline already past creates nothing (REPLACE deletes the old key, announced `del`). IDLETIME / FREQ are what `OBJECT IDLETIME` / `OBJECT FREQ` then report. A truncated payload with a valid checksum is refused with `Bad data format` where real servers keep whatever parsed
 - [x] `RESTORE-ASKING key ttl serialized-value [REPLACE] [ABSTTL] [IDLETIME seconds] [FREQ frequency]` - `RESTORE` that a cluster node importing the key's slot serves without `ASKING` (what `MIGRATE` sends to the target)
 - [x] `MIGRATE host port key|"" destination-db timeout [COPY] [REPLACE] [AUTH password | AUTH2 username password] [KEYS key ...]` - Move keys to another server (real or mock) over TCP: `AUTH` / `SELECT` / `RESTORE` (`RESTORE-ASKING` from a cluster node) in one write, a socket cached per `host:port` for 10 s that skips `SELECT` for the database it last selected, one retry on a socket that fails before the first reply. Acknowledged keys are deleted unless `COPY` (`del`, WATCH); `+NOKEY`, `-ERR Target instance replied with error: ...` (keys acknowledged before the error still move), `-IOERR error or timeout connecting to the client` / `writing to target instance` / `reading to target instance` (a connect timeout is a write timeout before redis 7.4 / valkey 8.0). The source holds its turn while it waits, like a real server blocks. From a script only `+NOKEY` and the argument errors are real: a migration that would contact the target answers `MIGRATE cannot run asynchronously from scripts`. The socketless client mocks (`createIoredisMock`, `createNodeRedisMock`) listen on no TCP port, so nothing can migrate to them (`-IOERR`)
 - [x] `MOVE key db` - Move a key to another database, preserving TTL; returns `0` if the source is missing or the destination already exists; rejected in cluster mode
@@ -379,7 +400,6 @@ with `GT` or `LT`.
 
 #### Not implemented
 
-- [ ] `OBJECT ENCODING|REFCOUNT|IDLETIME|FREQ|HELP`
 - [ ] `WAIT`
 
 ## 4. String Commands
@@ -585,7 +605,7 @@ with `GT` or `LT`.
 
 ## 9. Stream Commands
 
-- [x] `XADD key [NOMKSTREAM] [MAXLEN|MINID [=|~] threshold [LIMIT count]] <ID|*> field value [field value ...]` - Append an entry to a stream
+- [x] `XADD key [NOMKSTREAM] [MAXLEN|MINID [=|~] threshold [LIMIT count]] <ID|*> field value [field value ...]` - Append an entry to a stream; an ID with an automatic sequence (`<ms>-*`) needs a Redis 7.0+ or Valkey profile
 - [x] `XLEN key` - Return the number of entries
 - [x] `XRANGE key start end [COUNT count]` - Return entries in ascending ID order
 - [x] `XREVRANGE key end start [COUNT count]` - Return entries in descending ID order
@@ -674,6 +694,7 @@ flip its session into transaction mode or register a `WATCH`.
 - [x] `EVALSHA_RO sha1 numkeys [key ...] [arg ...]` - Read-only `EVALSHA` variant
 - [x] `SCRIPT LOAD script` - Load a script into the script cache
 - [x] `SCRIPT EXISTS sha1 [sha1 ...]` - Check existence of scripts in the cache
+- [x] `SCRIPT SHOW sha1` - Return a cached script (Valkey 8.0+ profiles)
 - [x] `SCRIPT FLUSH [ASYNC|SYNC]` - Remove all scripts from the cache
 - [x] `SCRIPT KILL` - Report no script running (no script can run long enough to need killing)
 - [x] `SCRIPT DEBUG YES|SYNC|NO` - Validates the mode and returns `OK` (debug mode itself is a no-op)
@@ -748,7 +769,10 @@ Known differences from Redis:
 - [x] `READONLY` - Allow read-only commands against a direct replica connection for slots served by its master
 - [x] `READWRITE` - Disable replica read mode on the current connection
 - [x] `CLUSTER KEYSLOT key` / `COUNTKEYSINSLOT slot` / `GETKEYSINSLOT slot count` - The slot of a key; the node's own keys in a slot (any node answers, owner or not)
-- [x] `CLUSTER SETSLOT slot IMPORTING node-id | MIGRATING node-id | NODE node-id | STABLE` - Reshard a slot by hand, as `redis-cli --cluster reshard` does. IMPORTING / MIGRATING are the node's own state, shown on its own `CLUSTER NODES` line (`[slot-<-id]`, `[slot->-id]`); NODE moves the slot for every node at once (the mock has no gossip), refused while the old owner still holds keys of the slot. Valkey 8.0+ ignores arguments after the action; its `TIMEOUT` is not modeled (#652). A master that gives away its last slot stays a master, where a real one becomes a replica of the new owner
+- [x] `CLUSTER SETSLOT slot IMPORTING node-id | MIGRATING node-id | NODE node-id | STABLE` - Reshard a slot by hand, as `redis-cli --cluster reshard` does. IMPORTING / MIGRATING are the node's own state, shown on its own `CLUSTER NODES` line (`[slot-<-id]`, `[slot->-id]`); NODE moves the slot for every node at once (the mock has no gossip), refused while the old owner still holds keys of the slot. Valkey 8.0+ also takes `TIMEOUT milliseconds` after the action, which is validated and has no effect (a slot moves at once), and ignores other arguments there. A master that gives away its last slot stays a master, where a real one becomes a replica of the new owner
+- [x] `CLUSTER SLOT-STATS SLOTSRANGE start end | ORDERBY metric [LIMIT n] [ASC|DESC]` - Valkey 8.0+. The key count of each slot of the node's shard, and with `CONFIG SET cluster-slot-stats-enabled yes` its `cpu-usec`, `network-bytes-in` and `network-bytes-out`, counted per command as Valkey does (EXEC, scripts, blocked commands and shard messages included). Not counted: the replication stream (a master's bytes out, a replica's bytes in) and the invalidations a tracking client gets for its own write (#846); an inline request counts as its RESP form, and `valkey-8.0` counts the whole reply where 8.0 leaves out the header of one of deferred length (`SMEMBERS`, `ZRANGEBYSCORE`, `XRANGE`, `XREAD`, a script's table)
+- [x] `CLUSTER FLUSHSLOT slot [ASYNC|SYNC]` - Valkey 9.0+. Delete the node's keys of a slot, in every database
+- [x] `CLUSTER REPLICATE NO ONE` - Valkey 9.0+. Turn a replica into an empty master, a shard of its own without slots (`+OK` and no effect on a master). `CLUSTER REPLICATE node-id` is not implemented
 - [x] `ASKING` - The next command may use a slot this node is importing (one command; inside MULTI until EXEC)
 
 While a slot is open, keyed commands follow `getNodeByQuery`: the
@@ -772,12 +796,14 @@ exceptions:
 - `READONLY` and `READWRITE` answer `+OK` from Valkey 8.0.
 
 > The nodes of a cluster are fixed at startup (config-driven); slots move
-> only through `CLUSTER SETSLOT`. The other reconfiguration commands are out
+> only through `CLUSTER SETSLOT`, and a replica leaves its master only through
+> `CLUSTER REPLICATE NO ONE`. The other reconfiguration commands are out
 > of scope by design:
 
-- [ ] `CLUSTER MEET` / `FORGET` / `REPLICATE` / `SAVECONFIG`
+- [ ] `CLUSTER MEET` / `FORGET` / `REPLICATE node-id` / `SAVECONFIG`
 - [ ] `CLUSTER ADDSLOTS` / `DELSLOTS` / `FLUSHSLOTS`
 - [ ] `CLUSTER BUMPEPOCH` / `RESET` / `FAILOVER`
+- [ ] `CLUSTER MIGRATESLOTS` / `GETSLOTMIGRATIONS` / `CANCELSLOTMIGRATIONS` (Valkey 9.0+, #845)
 - [ ] `CLUSTER LINKS` / `REPLICAS` / `SLAVES` / `COUNT-FAILURE-REPORTS` / `SET-CONFIG-EPOCH`
 
 ## 14. Pub/Sub Commands
@@ -846,7 +872,8 @@ Redis 7.0+, so the `redis-6.2` profile rejects it.
       `hexpire`/`hdel`. `SORT ... STORE` → `sortstore`.
 - [x] `keymiss` (class `m`): a read lookup of a missing key, as real Redis'
       `lookupKeyRead` publishes it. Readonly commands read every key they
-      name (`XREAD` twice per stream; not `WATCH`); `GETSET`, `GETDEL`,
+      name (`XREAD` twice per stream, or, like `XREADGROUP`, only up to the
+      first stream whose ID is refused; not `WATCH`); `GETSET`, `GETDEL`,
       `GETEX`, `SET ... GET` and the sources of `BITOP`, `PFMERGE`,
       `GEOSEARCHSTORE` and `GEORADIUS` are read lookups on every profile, the
       sources of the `*STORE` commands, `SORT ... STORE`, `COPY` and a
@@ -871,11 +898,11 @@ Redis 7.0+, so the `redis-6.2` profile rejects it.
 
 ## 15. Persistence Commands
 
-- [ ] `SAVE` - Synchronously save the dataset to disk
-- [ ] `BGSAVE [SCHEDULE]` - Asynchronously save the dataset to disk in the background
-- [ ] `BGREWRITEAOF` - Asynchronously rewrite the append-only file
-- [x] `LASTSAVE` - Return the Unix timestamp of the last successful save (returns process start time, since there is no persistence)
-- [x] `SHUTDOWN [NOSAVE|SAVE] [NOW] [FORCE]` - Close the current connection without a reply; persistence is not implemented
+- [x] `SAVE` - Reply `OK`; the file is kept in memory, for `DEBUG RELOAD NOSAVE` only, since there is no persistence
+- [x] `BGSAVE [SCHEDULE | CANCEL]` - Reply that the background save started (or is scheduled, inside `MULTI` from 7.0); the save is done at once, in memory like `SAVE`'s. `CANCEL` needs Valkey 8.1+
+- [x] `BGREWRITEAOF` - Reply that the rewrite started (or is scheduled, inside `MULTI` from 7.0); there is no append-only file
+- [x] `LASTSAVE` - Return the Unix timestamp of the last successful save (the last `SAVE`, `BGSAVE` or `DEBUG RELOAD`, or the server start time before any)
+- [x] `SHUTDOWN [NOSAVE|SAVE] [NOW] [FORCE] [SAFE]` - Close the current connection without a reply, also inside `MULTI` on 6.2; the server itself and its other connections stay up. `NOW` and `FORCE` need 7.0+, `SAFE` Valkey 9.0+ (refused on a cluster master without `FORCE`)
 - [x] `SHUTDOWN ABORT` - Return Redis' no-shutdown-in-progress error
 
 ## 16. ACL Commands
@@ -927,8 +954,8 @@ or `RESTORE` can be counted, extended and merged.
 - [x] `PFADD key [element ...]` - Add elements to the HyperLogLog
 - [x] `PFCOUNT key [key ...]` - Return the approximated cardinality. With one key, a count computed anew is stored in the value, which dirties `WATCH`
 - [x] `PFMERGE destkey [sourcekey ...]` - Merge multiple HyperLogLogs into one
-- [ ] `PFDEBUG subcommand key` - Internal debug subcommand
-- [ ] `PFSELFTEST` - Run an internal self-test
+- [x] `PFDEBUG GETREG|DECODE|ENCODING|TODENSE key` - Internal debug subcommands: the registers, the sparse opcodes, the encoding, a conversion to the dense one. `PFDEBUG SIMD ON|OFF` (Redis 8.0+ / Valkey 8.1+) only changes its own reply
+- [x] `PFSELFTEST` - Internal self-test; answers `OK` without testing anything
 
 ## 19. Geo Commands
 
@@ -938,8 +965,8 @@ Geo commands are stored in the Sorted Set type (members scored by geohash).
 - [x] `GEOPOS key [member [member ...]]` - Return longitude/latitude of members
 - [x] `GEODIST key member1 member2 [m | km | ft | mi]` - Distance between two members
 - [x] `GEOHASH key [member [member ...]]` - Return Geohash strings for members
-- [x] `GEOSEARCH key <FROMMEMBER member | FROMLONLAT longitude latitude> <BYRADIUS radius unit | BYBOX width height unit> [ASC | DESC] [COUNT count [ANY]] [WITHCOORD] [WITHDIST] [WITHHASH]` - Search within a radius or box
-- [x] `GEOSEARCHSTORE destination source <FROMMEMBER ... | FROMLONLAT ...> <BYRADIUS ... | BYBOX ...> [STOREDIST]` - Store a `GEOSEARCH` result
+- [x] `GEOSEARCH key <<FROMMEMBER member | FROMLONLAT longitude latitude> <BYRADIUS radius unit | BYBOX width height unit> | BYPOLYGON num-vertices longitude latitude [longitude latitude ...]> [ASC | DESC] [COUNT count [ANY]] [WITHCOORD] [WITHDIST] [WITHHASH]` - Search within a radius, a box or a polygon
+- [x] `GEOSEARCHSTORE destination source <<FROMMEMBER ... | FROMLONLAT ...> <BYRADIUS ... | BYBOX ...> | BYPOLYGON ...> [STOREDIST]` - Store a `GEOSEARCH` result
 - [x] `GEORADIUS` / `GEORADIUSBYMEMBER` (and `_RO` variants) - Deprecated radius queries
 
 GEO units fold case from Redis 7.0 (and in every Valkey); the `redis-6.2`
@@ -948,24 +975,46 @@ the unsupported-unit error (`geo.unit-case-folding`).
 
 `GEOSEARCH` and `GEOSEARCHSTORE` take the FROM, BY and option clauses in any
 order, as Redis does; a repeated clause is allowed and the last one wins.
+`BYPOLYGON` is Valkey 9.0+ (`geosearch.bypolygon`), a syntax error elsewhere:
+it replaces both FROM and BY, and distances are in meters from the centroid of
+the vertices.
 
 ## 20. Vector Set Commands (Redis 8.0+)
 
 Vector sets store elements with an associated embedding vector for
-approximate/exact similarity search. Not implemented; gated behind the
-`redis-8.0`+ profiles (Valkey has no vector set type).
+approximate/exact similarity search. Gated behind the `redis-8.0`+ profiles
+(Valkey has no vector set type).
 
-- [ ] `VADD key [REDUCE dim] <FP32 | VALUES num> vector element [CAS] [NOQUANT | Q8 | BIN] [EF build-exploration-factor] [SETATTR attributes] [M numlinks]` - Add an element with its vector
+- [x] `VADD key [REDUCE dim] <FP32 | VALUES num> vector element [CAS] [NOQUANT | Q8 | BIN] [EF build-exploration-factor] [SETATTR attributes] [M numlinks]` - Add an element with its vector
 - [ ] `VSIM key <ELE element | FP32 vector | VALUES num vector> [WITHSCORES] [COUNT num] [EF search-exploration-factor] [FILTER expression] [FILTER-EF max-filtering-effort] [TRUTH] [NOTHREAD]` - Search for similar elements
-- [ ] `VREM key element` - Remove an element
-- [ ] `VCARD key` - Return the number of elements
-- [ ] `VDIM key` - Return the vector dimension
-- [ ] `VEMB key element [RAW]` - Return an element's vector
-- [ ] `VGETATTR key element` - Return an element's JSON attributes
-- [ ] `VSETATTR key element json` - Set an element's JSON attributes
+- [x] `VREM key element` - Remove an element
+- [x] `VCARD key` - Return the number of elements
+- [x] `VDIM key` - Return the vector dimension
+- [x] `VEMB key element [RAW]` - Return an element's vector
+- [x] `VGETATTR key element` - Return an element's JSON attributes
+- [x] `VSETATTR key element json` - Set an element's JSON attributes
 - [ ] `VLINKS key element [WITHSCORES]` - Return an element's HNSW graph neighbors
-- [ ] `VRANDMEMBER key [count]` - Return one or more random elements
-- [ ] `VINFO key` - Return vector set metadata
+- [x] `VRANDMEMBER key [count]` - Return one or more random elements
+- [x] `VINFO key` - Return vector set metadata
+
+**Notes:**
+
+- Vectors are normalized, quantized (`Q8`, `BIN`) and projected (`REDUCE`) with
+  the float32 arithmetic of the vectorset module, so `VEMB` and `VEMB ... RAW`
+  answer the bytes redis-server 8.0.0 does.
+- There is no HNSW graph. `EF`, `CAS` and `M` are checked but build nothing
+  (`M` is still compared with the existing set's), and `VINFO` always reports a
+  `max-level` of 0, which a real server draws at random.
+- `DUMP` writes each element as a node without links, which a real server loads
+  and holds as unconnected elements; `RESTORE` takes a real server's payload and
+  drops its links.
+- As on a real server the commands publish no keyspace events (only `new` for a
+  key they create and `keymiss` for a read that finds none), a write command
+  dirties a `WATCH` on its key even when it changes nothing, `COPY` answers
+  `not supported for this module key`, and replacing the vector of an existing
+  element is not propagated to replicas (8.0.0).
+- `VRANDMEMBER key -9223372036854775808` crashes redis-server 8.0.0; here it is
+  `COUNT value is not an integer`.
 
 ## Implementation Notes
 

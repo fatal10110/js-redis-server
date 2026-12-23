@@ -27,6 +27,7 @@ function createContext(executor?: CommandExecutor): RedisExecutionContext {
       protocolVersion: 2,
       usesSubscribedReplyMode: false,
       clusterReadOnly: false,
+      attributes: { noTouch: false },
       setProtocolVersion: () => {},
       setClusterReadOnly: () => {},
       selectDatabase: () => {},

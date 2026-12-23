@@ -35,7 +35,7 @@ export const brpoplpushCommand = defineCommand({
   flags: ['write', 'denyoom', 'blocking'],
   keys: args => [args.source, args.destination],
   execute: (args, ctx) =>
-    tryListMove(args.source, args.destination, 'right', 'left', ctx.db) ??
+    tryListMove(args.source, args.destination, 'right', 'left', ctx) ??
     blockingListMove(
       args.source,
       args.destination,

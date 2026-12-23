@@ -1,25 +1,41 @@
 import type { Int64 } from '../core/int64'
 
 export type RedisDataTypeName =
-  'string' | 'hash' | 'list' | 'set' | 'zset' | 'stream'
+  'string' | 'hash' | 'list' | 'set' | 'zset' | 'stream' | 'vectorset'
 
 export type RedisStringData = {
   type: 'string'
   value: Buffer
+  /**
+   * How a command that does not store its value like SET left it: `raw` (an
+   * edited string) or `embstr` (text, even if it reads as an integer). Absent
+   * when the value decides; read it through `stringEncoding()`.
+   */
+  encoding?: 'embstr' | 'raw'
+  /** An integer object of the key's own, where SET would share one (COPY). */
+  unshared?: boolean
 }
 
 /** How a real server would hold a hash (`hash-encoding.ts`, #657). */
-export type HashEncoding = 'listpack' | 'hashtable'
+export type HashEncoding = 'listpack' | 'listpackex' | 'hashtable'
 
 export type RedisHashData = {
   type: 'hash'
   fields: Map<string, RedisHashField>
   /**
    * Whether a real server would hold this hash as a listpack (a ziplist on
-   * 6.2) or a hashtable; absent means listpack. Kept by the helpers in
-   * `hash-encoding.ts`.
+   * 6.2), a listpackex (Redis 7.4+, once a field TTL command ran on it) or a
+   * hashtable; absent means listpack. Kept by the helpers in
+   * `hash-encoding.ts`. A listpackex keeps `fields` in its own order: soonest
+   * expiry first, fields without a TTL last (#734).
    */
   encoding?: HashEncoding
+  /**
+   * The earliest field deadline a real server has registered for a listpackex,
+   * which DUMP writes. It can lag behind the fields: read it through
+   * `hashMinExpire()`.
+   */
+  minExpire?: Int64
 }
 
 export type RedisHashField = {
@@ -31,6 +47,24 @@ export type RedisHashField = {
 export type RedisListData = {
   type: 'list'
   values: Buffer[]
+  /**
+   * Whether a real server would hold this list as a quicklist rather than one
+   * listpack. Kept, with `nodes`, by the helpers in `list-encoding.ts`.
+   */
+  quicklist?: boolean
+  /**
+   * The quicklist's nodes in order (a listpack is one), from Redis 7.2 on:
+   * whether a shrinking list becomes a listpack again depends on them.
+   */
+  nodes?: RedisListNode[]
+}
+
+/** One node of a list: how many elements it holds, and its size. */
+export type RedisListNode = {
+  count: number
+  bytes: number
+  /** Holds one large element as it is, outside any listpack. */
+  plain?: boolean
 }
 
 export type RedisSetData = {
@@ -84,6 +118,11 @@ export type RedisStreamConsumer = {
   name: Buffer
   seenAt: number
   activeAt: number | null
+  /**
+   * Created by a read or claim that gave it no entry, which real Redis does
+   * not propagate: the replicas learn of it with its first entry.
+   */
+  unpropagated?: boolean
 }
 
 export type RedisStreamPendingEntry = {
@@ -130,6 +169,39 @@ export type RedisStreamData = {
   groups: Map<string, RedisStreamConsumerGroup>
 }
 
+/** How a vector set stores its vectors, as VINFO names it. */
+export type VectorQuantization = 'f32' | 'int8' | 'bin'
+
+export type RedisVectorSetElement = {
+  element: Buffer
+  /** A new one each time the element is added or its vector replaced. */
+  nodeId: number
+  /** The normalized vector as VEMB RAW replies it: floats, int8 or bits. */
+  vector: Buffer
+  /** The length the vector had, 1 for a zero vector. */
+  l2: number
+  /** int8 only: the magnitude 127 stands for. */
+  range: number
+  /** Kept as given; VSETATTR and VADD never check that it is JSON. */
+  attributes?: Buffer
+}
+
+/** A vector set, the data type of Redis 8's vectorset module (#347). */
+export type RedisVectorSetData = {
+  type: 'vectorset'
+  /** Numbers the vector sets the server created, from 0. */
+  uid: number
+  quantization: VectorQuantization
+  /** The HNSW M; there is no graph, so it is only reported and compared. */
+  m: number
+  dim: number
+  /** The dimension of the vectors VADD takes with REDUCE; 0 without. */
+  inputDim: number
+  lastNodeId: number
+  // The element last added, or whose vector was last replaced, is last.
+  elements: Map<string, RedisVectorSetElement>
+}
+
 export type RedisDataValue =
   | RedisStringData
   | RedisHashData
@@ -137,6 +209,7 @@ export type RedisDataValue =
   | RedisSetData
   | RedisSortedSetData
   | RedisStreamData
+  | RedisVectorSetData
 
 /**
  * A stored value as a reader sees it: every container and property is
@@ -158,7 +231,12 @@ export function cloneRedisDataValue(
 ): RedisDataValue {
   switch (value.type) {
     case 'string':
-      return { type: 'string', value: Buffer.from(value.value) }
+      return {
+        type: 'string',
+        value: Buffer.from(value.value),
+        ...(value.encoding && { encoding: value.encoding }),
+        ...(value.unshared && { unshared: true }),
+      }
     case 'hash':
       return {
         type: 'hash',
@@ -173,11 +251,14 @@ export function cloneRedisDataValue(
           ]),
         ),
         encoding: value.encoding,
+        minExpire: value.minExpire,
       }
     case 'list':
       return {
         type: 'list',
         values: value.values.map(item => Buffer.from(item)),
+        ...(value.quicklist && { quicklist: true }),
+        ...(value.nodes && { nodes: value.nodes.map(node => ({ ...node })) }),
       }
     case 'set':
       return {
@@ -243,6 +324,7 @@ export function cloneRedisDataValue(
                     name: Buffer.from(consumer.name),
                     seenAt: consumer.seenAt,
                     activeAt: consumer.activeAt,
+                    ...(consumer.unpropagated && { unpropagated: true }),
                   },
                 ]),
               ),
@@ -261,11 +343,35 @@ export function cloneRedisDataValue(
           ]),
         ),
       }
+    case 'vectorset':
+      return {
+        ...value,
+        elements: new Map(
+          Array.from(value.elements, ([id, element]) => [
+            id,
+            {
+              ...element,
+              element: Buffer.from(element.element),
+              vector: Buffer.from(element.vector),
+              ...(element.attributes && {
+                attributes: Buffer.from(element.attributes),
+              }),
+            },
+          ]),
+        ),
+      }
   }
 }
 
-export function createStringData(value: Buffer): RedisStringData {
-  return { type: 'string', value: Buffer.from(value) }
+export function createStringData(
+  value: Buffer,
+  encoding?: RedisStringData['encoding'],
+): RedisStringData {
+  return {
+    type: 'string',
+    value: Buffer.from(value),
+    ...(encoding && { encoding }),
+  }
 }
 
 export function createHashData(): RedisHashData {

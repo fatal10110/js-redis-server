@@ -177,11 +177,12 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // 6.2 echoes fewer args (30 one-to-two-digit args: a0..a19 on 6.2, a0..a22
   // on 7.0+). Verified against redis-server 6.2.24, 7.0, 7.2, 8.0.6 and
   // Valkey 7.2 / 8.0, which answer the 7.0 form (#384).
-  // COMMAND DOCS summaries were rewritten for Redis 7.2 / Valkey 7.2 (`Get
-  // information about a stream` became `Returns information about a
-  // stream.`). Only the XINFO / XGROUP entries read it so far. Verified
-  // against redis-server 7.0.15, 7.2, 8.0.6 and Valkey 8.0 / 9.0.
-  'docs.summary-7.2-wording': { redis: '7.2.0', valkey: '7.2.0' },
+  // COMMAND DOCS gives every argument that is not a `oneof` or a `block` a
+  // `display_text` (addReplyCommandArgList: redis@7.2.0:src/server.c:4672,
+  // absent from 7.0.15). What the entries say is per version as well, in
+  // command-docs-data.ts. Verified against redis-server 7.0.15, 7.2.4, 7.4.4,
+  // 8.0.0 and Valkey 8.0.0 / 9.0.0.
+  'docs.argument-display-text': { redis: '7.2.0', valkey: '7.2.0' },
   // XREAD / XREADGROUP's odd STREAMS tail: 6.2 and 7.0 say `Unbalanced XREAD
   // list of streams ... an ID or '$'` for both; 7.2 names the command and
   // gives XREADGROUP its `'>'`. Verified against redis-server 6.2.24, 7.0.15,
@@ -335,7 +336,7 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   'cluster.migrating-mixed-keys-tryagain': { redis: '7.0.3', valkey: '7.2.0' },
   // CLUSTER SETSLOT takes optional arguments after its action from valkey
   // 8.0 (`clusterParseSetSlotCommand`, TIMEOUT), so `SETSLOT 1 STABLE x` is
-  // +OK there; redis wants the exact argument count. TIMEOUT itself is #652.
+  // +OK there; redis wants the exact argument count.
   'cluster.setslot-extra-args-ignored': { valkey: '8.0.0' },
   // SORT BY/GET in cluster mode: compare each pattern's slot against the sort
   // key's slot (`patternHashSlot()`) instead of refusing every pattern, and use
@@ -903,7 +904,7 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // ...` instead of `Library names ...` (valkey@8.1.0 functions.c:1028-1037).
   // Same probes (#693).
   'function.names-checked-after-load': { valkey: '8.1.0' },
-  // EXEC of a queue with a shard pub/sub command is routed as one itself, so a
+  // EXEC of a queue with a pub/sub command is routed as a shard one itself, so a
   // replica serves it and its channels are not looked up as keys of a slot
   // open for resharding: `pubsubshard_included` counts the queue from redis
   // 7.4.0 (cluster.c:1009-1014) and valkey 8.0.0 (cluster.c:1019). Redis 7.0 /
@@ -960,4 +961,196 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
     redis: ['6.2.19', '7.2.10', '7.4.5', '8.0.3'],
     valkey: ['7.2.10', '8.0.4', '8.1.3'],
   },
+  // A push for a connection whose close is pending because CLIENT REPLY dropped
+  // the QUIT (or self CLIENT KILL) reply: the message is lost on every version,
+  // and Redis then closes, its write handler finding nothing to write
+  // (redis@7.2.4 networking.c:2000). Valkey leaves it open. Probed on
+  // redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey-server 8.0.0,
+  // 9.0.0 (#760).
+  'client.pending-close-ignores-pushes': { valkey: '8.0.0' },
+  // XADD takes `<ms>-*`: `streamGenericParseIDOrReply` got `seq_given` in 7.0
+  // (redis@7.0.15 t_stream.c:1864-1929; absent in 6.2.14, where the `*` is an
+  // invalid sequence number). Probed on redis-server 6.2.14, 7.0.15, 7.2.4,
+  // 7.4.4, 8.0.0 and valkey-server 8.0.0, 9.0.0 (#735).
+  'xadd.auto-seq-id': { redis: '7.0.0', valkey: '7.2.0' },
+  // EXEC looks up the keys queued ahead of the first command that publishes or
+  // subscribes, as redis finds it while it walks the queue (redis@8.0.0
+  // cluster.c:1135-1208, 7.4.4: 1009-1027): `GET k; PUBLISH c m` on a migrating
+  // slot is ASK, `PUBLISH c m; GET k` served. Valkey reads the flags of the
+  // whole queue first (valkey@8.0.0 cluster.c:1019). Probed on 3-node clusters
+  // of redis 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey 8.0.0, 9.0.0 (#766).
+  'cluster.exec-pubsub-in-queue-order': { redis: '7.4.0' },
+  // SCRIPT LOAD and SCRIPT FLUSH are not propagated, nor are the scripts part
+  // of a resync, since Redis 7.0 (eval.c has no `forceCommandPropagation`;
+  // redis@6.2.14 scripting.c:1909-1939, rdb.c:1304). This and the next three
+  // were probed on a master and its replica: redis 6.2.14, 7.0.15, 7.2.4,
+  // 7.4.4, 8.0.0 and valkey 8.0.0, 9.0.0 (#763, #752).
+  'script.load-stays-on-node': { redis: '7.0.0', valkey: '7.2.0' },
+  // SPOP with a count is propagated as SREMs of up to 1024 members
+  // (redis@7.2.0 t_set.c:811); before, as one per member (redis@7.0.15
+  // t_set.c:504-581).
+  'spop.srem-batches': { redis: '7.2.0', valkey: '7.2.0' },
+  // Every XREADGROUP that delivers propagates the group's last id, as XGROUP
+  // SETID (redis@7.4.0 t_stream.c:1701, valkey@8.0.0 t_stream.c:1694); before,
+  // only with NOACK (redis@7.2.11 t_stream.c:1730, valkey@7.2.11 :1718).
+  'xreadgroup.propagates-group-id': { redis: '7.4.0', valkey: '8.0.0' },
+  // Hash fields that expire, or get a time already past, are propagated as one
+  // HDEL (valkey@9.0.0 t_hash.c:1258, 1424, 1669), not one per field
+  // (redis@7.4.0 t_hash.c:2865).
+  'hash.expired-fields-one-hdel': { valkey: '9.0.0' },
+  // RESET runs before AUTH: it got the `no-auth` flag in 7.0
+  // (redis@7.0.0 commands.c:7142; absent in redis@6.2.14 server.c:1105, where
+  // it is NOAUTH). Probed on redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0
+  // and valkey-server 8.0.0, 9.0.0 (#778).
+  'reset.no-auth': { redis: '7.0.0', valkey: '7.2.0' },
+  // HPERSIST, the HEXPIRE family and HGETEX check their arguments before the
+  // key's type, with wording and options of their own (valkey@9.0.0
+  // t_hash.c:1376, 1633, 1764); Redis checks the type first (redis@8.0.0
+  // t_hash.c:2788, 3883). Probed on redis-server 7.4.4, 8.0.0 and valkey-server
+  // 9.0.0, like the next one (#780).
+  'hash.field-args-first': { valkey: '9.0.0' },
+  // HSETEX with a time already past replies 1 only when it deleted as many
+  // fields as it was given (valkey@9.0.0 t_hash.c:1320); Redis replies 1.
+  'hsetex.reply-counts-deletions': { valkey: '9.0.0' },
+  // MONITOR never shows a command CLIENT PAUSE postponed, once it runs
+  // (`CMD_CALL_REPROCESSING`, redis@7.2.0 server.c:3837, 4159, 3580; absent in
+  // 7.0.15), until `call()` checks `CLIENT_REEXECUTING_COMMAND` instead, set
+  // only for a command unblocked on its keys (redis@7.4.6 server.c:3540,
+  // 8.0.4: 3650, never in 7.2; valkey@7.2.10 server.c:3489, 8.0.5: 3501,
+  // 8.1.2: 3703). Probed on redis-server 6.2.14, 7.0.15, 7.2.4, 7.2.17, 7.4.4,
+  // 7.4.5, 7.4.6, 8.0.0, 8.0.3, 8.0.4, 8.0.6 and valkey-server 7.2.9, 7.2.10,
+  // 8.0.0, 8.0.4, 8.0.5, 8.1.1, 8.1.2, 9.0.0 (#776).
+  'monitor.skips-postponed': { redis: '7.2.0', valkey: '7.2.0' },
+  'monitor.skips-postponed-fixed': {
+    redis: ['7.4.6', '8.0.4'],
+    valkey: ['7.2.10', '8.0.5', '8.1.2'],
+  },
+  // A key and its expire time are stored in the value's object, so a string is
+  // `embstr` only when it fits 64 bytes with them, and an integer is never a
+  // shared object (valkey@8.1.0 object.c, valkey@9.0.0 object.c:234, 296).
+  // Probed on redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and
+  // valkey-server 8.0.0, 8.1.0, 9.0.0 (#117).
+  'object.embedded-key': { valkey: '8.1.0' },
+  // CLIENT UNBLOCK reads its reason only when it is the last argument and
+  // ignores it, and the rest, otherwise (valkey@9.0.0 networking.c:5232);
+  // before, more than one is a syntax error. Probed on redis-server 6.2.14,
+  // 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey-server 8.0.0, 8.1.0, 9.0.0 (#725).
+  'client.unblock-extra-args': { valkey: '8.1.0' },
+  // DEBUG runs only as `enable-debug-command` allows (redis@7.0.0
+  // server.c:3611; 6.2 has no such option). This and the next two were probed
+  // on redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey-server
+  // 7.2.11, 8.0.0, 9.0.0 (#119).
+  'command.protected-debug': { redis: '7.0.0', valkey: '7.2.0' },
+  // DEBUG RELOAD's load failure ends in `, check server logs.`
+  // (redis@7.2.0 debug.c:576, absent in 7.0.15 debug.c:574).
+  'debug.reload-error-check-logs': { redis: '7.2.0', valkey: '7.2.0' },
+  // DEBUG OBJECT takes a second argument, FAST, and reports the LFU fields
+  // (valkey@8.0.0 debug.c:609-664, absent in valkey@7.2.11 debug.c:612).
+  'debug.object-fast': { valkey: '8.0.0' },
+  // SHUTDOWN SAFE (valkey@9.0.0 db.c:1396); a syntax error before. Probed on
+  // valkey-server 8.0.0, 9.0.0 (#655).
+  'shutdown.safe': { valkey: '9.0.0' },
+  // BGSAVE CANCEL (valkey@8.1.0 rdb.c:3744); a syntax error before. Probed on
+  // valkey-server 8.0.0, 8.1.0, 9.0.0 (#216).
+  'bgsave.cancel': { valkey: '8.1.0' },
+  // BGSAVE and BGREWRITEAOF inside EXEC are scheduled to run after it
+  // (`server.in_exec`, redis@7.0.0 rdb.c:3508, aof.c:2432); 6.2 forks there
+  // and then. Probed on redis-server 6.2.14, 7.0.15 and valkey-server 9.0.0
+  // (#216).
+  'persistence.scheduled-in-exec': { redis: '7.0.0', valkey: '7.2.0' },
+  // CONFIG SET io-threads (valkey@9.0.0 config.c:3306); immutable before, and
+  // on every Redis. Probed, like the two below, on redis-server 6.2.14, 7.0.15,
+  // 7.2.4, 7.4.4, 8.0.0 and valkey-server 8.0.0, 9.0.0 (#648).
+  'config.io-threads-dynamic': { valkey: '9.0.0' },
+  // io-threads-do-reads: `yes` by default (valkey@8.0.0 config.c:3061; `no` in
+  // valkey@7.2.4:3054), then only a deprecated name that CONFIG does not know
+  // (redis@8.0.0 config.c:437, valkey@8.1.0:446).
+  'config.io-threads-do-reads-on': { valkey: '8.0.0' },
+  'config.io-threads-do-reads-removed': { redis: '8.0.0', valkey: '8.1.0' },
+  // availability-zone (valkey@8.0.0 config.c:3145), which HELLO reports from
+  // 8.1 (valkey@8.1.0 networking.c:4357). Probed on valkey-server 8.0.0, 8.1.0,
+  // 9.0.0 (#653).
+  'config.availability-zone': { valkey: '8.0.0' },
+  'hello.availability-zone': { valkey: '8.1.0' },
+  // REPLICAOF takes a port of 0..65535, else `Invalid master port`
+  // (redis@7.0.0 replication.c:3077); any integer before (redis@6.2.14:2786).
+  // This and the next three were probed on redis-server 6.2.14, 7.0.15, 7.2.4,
+  // 7.4.4, 8.0.0 and valkey-server 8.0.0, 9.0.0 (#120, #340).
+  'replicaof.port-range': { redis: '7.0.0', valkey: '7.2.0' },
+  // The offset WAIT waits for moves only with a command that replicated
+  // something (redis@7.2.0 server.c:3683); with every command before
+  // (redis@7.0.15 server.c:4021).
+  'replication.client-offset-of-writes': { redis: '7.2.0', valkey: '7.2.0' },
+  // INFO replication's replicas_waiting_psync, replicas_repl_buffer_* and
+  // `type=replica` (valkey@8.0.0 server.c:5803, 5864, 5875), a 10mb backlog
+  // (config.c:3230), and WAIT's refusal on a replica without `since Redis 4.0`
+  // (replication.c:4321); none of them in valkey@7.2.4.
+  'replication.valkey8': { valkey: '8.0.0' },
+  // INFO replication's replica_full_sync_buffer_* (redis@8.0.0 server.c:6176,
+  // absent in 7.4.4).
+  'info.replica-full-sync-buffer': { redis: '8.0.0' },
+  // MEMORY HELP: 6.2 lacks a comma after `MALLOC-STATS`, so its description is
+  // on the same line, and does not say what SAMPLES 0 means (redis@6.2.24
+  // object.c:1319, redis@7.0.0:1491). Probed, like the MEMORY STATS fields, on
+  // redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey-server 8.0.0,
+  // 8.1.0, 9.0.0 (#336).
+  'help.memory-redis7-text': { redis: '7.0.0', valkey: '7.2.0' },
+  // MEMORY STATS (`memoryCommand()`, object.c). 7.0 added `cluster.links`,
+  // `functions.caches` and, per database, `overhead.hashtable.slot-to-keys`,
+  // which 7.4 and Valkey 8.0 dropped as they added `overhead.db.hashtable.*`,
+  // `db.dict.rehashing.count` and `allocator.muzzy`. Redis 8.0 added
+  // `replica.fullsync.buffer` and `script.VMs`, Valkey 9.0
+  // `cluster.slot_import` and `cluster.slot_export`.
+  'memory.stats-redis7-fields': { redis: '7.0.0', valkey: '7.2.0' },
+  'memory.stats-redis74-fields': { redis: '7.4.0', valkey: '8.0.0' },
+  'memory.stats-redis8-fields': { redis: '8.0.0' },
+  'memory.stats-slot-migration-fields': { valkey: '9.0.0' },
+  // LATENCY HISTOGRAM and its HELP entry (redis@7.0.0 latency.c:743).
+  'latency.histogram': { redis: '7.0.0', valkey: '7.2.0' },
+  // Where LATENCY DOCTOR, which finds monitoring disabled, sends the reader:
+  // Redis 8.0 has a new URL (redis@8.0.0 latency.c:207), Valkey 8.0 names
+  // Valkey and gives none (valkey@8.0.0 latency.c:219; valkey@7.2.4:227 is
+  // still Redis'). Probed, like LOLWUT below, on redis-server 6.2.14, 7.0.15,
+  // 7.2.4, 7.4.4, 8.0.0 and valkey-server 8.0.0, 8.1.0, 9.0.0 (#337).
+  'latency.doctor-redis8-url': { redis: '8.0.0' },
+  'latency.doctor-valkey-text': { valkey: '8.0.0' },
+  // LOLWUT 9, and every LOLWUT says Valkey instead of Redis (valkey@9.0.0
+  // lolwut.c:46-79; valkey@8.1.0 has neither) (#338).
+  'lolwut.valkey9': { valkey: '9.0.0' },
+  // LOLWUT 8, a poem, came in a patch release (redis@8.0.2 lolwut.c:58; 8.0.1
+  // has none, nor has any Valkey). From 8.4 the server version ends it
+  // (redis@8.4.0 lolwut8.c:173). Probed on redis-server 8.0.1, 8.0.6 and
+  // 8.4.0 (#338).
+  'lolwut.redis8': { redis: '8.0.2' },
+  'lolwut.redis8-signature': { redis: '8.4.0' },
+  // SCRIPT SHOW (valkey@8.0.0 eval.c:741); no Redis has it (#644).
+  'script.show': { valkey: '8.0.0' },
+  // The CLIENT LIST / CLIENT KILL filters NAME, IDLE, FLAGS, DB, IP, LIB-NAME,
+  // LIB-VER and CAPA, and the NOT-* forms (valkey@9.0.0 networking.c:4458;
+  // valkey@8.1.0 has none) (#647).
+  'client.valkey90-filters': { valkey: '9.0.0' },
+  // CLUSTER SLOT-STATS and `cluster-slot-stats-enabled` (valkey@8.0.0
+  // cluster_slot_stats.c, config.c). Redis 8.2 has a SLOT-STATS too, not
+  // checked. Probed, like the next two, on valkey 8.0.0 and 9.0.0 clusters of
+  // one and two nodes (#652).
+  'cluster.slot-stats': { valkey: '8.0.0' },
+  // CLUSTER FLUSHSLOT (valkey@9.0.0 cluster.c:1613).
+  'cluster.flushslot': { valkey: '9.0.0' },
+  // CLUSTER REPLICATE NO ONE (valkey@9.0.0 cluster_legacy.c:7691).
+  'cluster.replicate-no-one': { valkey: '9.0.0' },
+  // GEOSEARCH / GEOSEARCHSTORE BYPOLYGON, and its name in the error for a
+  // missing BY clause (valkey@9.0.0 geo.c:645-693; valkey@8.0.0 and every
+  // Redis answer `syntax error`) (#646).
+  'geosearch.bypolygon': { valkey: '9.0.0' },
+  // PFDEBUG SIMD ON | OFF (redis@8.0.0 hyperloglog.c:1761, valkey@8.1.0;
+  // redis@7.4.4 and valkey@8.0.0 take SIMD for an unknown subcommand and its
+  // argument for the key) (#345).
+  'pfdebug.simd': { redis: '8.0.0', valkey: '8.1.0' },
+  // PFDEBUG has arity 3 and documented arguments (redis@7.0.1
+  // commands/pfdebug.json; redis@7.0.0 has -3 and none) (#345).
+  'pfdebug.fixed-arity': { redis: '7.0.1', valkey: '7.2.0' },
+  // DUMP / RESTORE of a vector set, a value of the vectorset module Redis 8.0
+  // is built with; other servers refuse the payload as `Bad data format`
+  // (#347).
+  'rdb.vector-sets': { redis: '8.0.0' },
 }

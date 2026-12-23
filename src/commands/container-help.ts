@@ -69,6 +69,30 @@ export function slowlogHelpLines(profile: CompatibilityProfile): string[] {
   ]
 }
 
+export function latencyHelpLines(profile: CompatibilityProfile): string[] {
+  return [
+    HEADER('LATENCY'),
+    'DOCTOR',
+    '    Return a human readable latency analysis report.',
+    'GRAPH <event>',
+    '    Return an ASCII latency graph for the <event> class.',
+    'HISTORY <event>',
+    '    Return time-latency samples for the <event> class.',
+    'LATEST',
+    '    Return the latest latency samples for all events.',
+    'RESET [<event> ...]',
+    '    Reset latency data of one or more <event> classes.',
+    '    (default: reset all data for all event classes)',
+    ...(profile.has('latency.histogram')
+      ? [
+          'HISTOGRAM [COMMAND ...]',
+          '    Return a cumulative distribution of latencies in the format of a histogram for the specified command names.',
+          '    If no commands are specified then all histograms are replied.',
+        ]
+      : []),
+  ]
+}
+
 export function aclHelpLines(profile: CompatibilityProfile): string[] {
   const rules = profile.has('help.acl-setuser-rules')
   return [
@@ -363,4 +387,45 @@ export function clientHelpLines(profile: CompatibilityProfile): string[] {
     )
   }
   return lines
+}
+
+export function objectHelpLines(): string[] {
+  return [
+    HEADER('OBJECT'),
+    'ENCODING <key>',
+    '    Return the kind of internal representation used in order to store the value',
+    '    associated with a <key>.',
+    'FREQ <key>',
+    '    Return the access frequency index of the <key>. The returned integer is',
+    '    proportional to the logarithm of the recent access frequency of the key.',
+    'IDLETIME <key>',
+    '    Return the idle time of the <key>, that is the approximated number of',
+    '    seconds elapsed since the last access to the key.',
+    'REFCOUNT <key>',
+    '    Return the number of references of the value associated with the specified',
+    '    <key>.',
+  ]
+}
+
+export function memoryHelpLines(profile: CompatibilityProfile): string[] {
+  const redis7 = profile.has('help.memory-redis7-text')
+  const mallocStats =
+    '    Return internal statistics report from the memory allocator.'
+  return [
+    HEADER('MEMORY'),
+    'DOCTOR',
+    '    Return memory problems reports.',
+    ...(redis7
+      ? ['MALLOC-STATS', mallocStats]
+      : [`MALLOC-STATS${mallocStats}`]),
+    'PURGE',
+    '    Attempt to purge dirty pages for reclamation by the allocator.',
+    'STATS',
+    '    Return information about the memory usage of the server.',
+    'USAGE <key> [SAMPLES <count>]',
+    '    Return memory in bytes used by <key> and its value. Nested values are',
+    redis7
+      ? '    sampled up to <count> times (default: 5, 0 means sample all).'
+      : '    sampled up to <count> times (default: 5).',
+  ]
 }

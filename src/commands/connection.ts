@@ -11,7 +11,6 @@ import {
   NoAuthError,
   RedisCommandError,
   UnknownSubcommandError,
-  WrongNumberOfArgumentsError,
   errors,
 } from '../core/redis-error'
 import { RedisResult } from '../core/redis-result'
@@ -27,16 +26,17 @@ import {
   expectSubcommandArgCount,
   helpReply,
   subcommandSyntaxError,
+  verbatimText,
 } from './helpers'
-import { commandDocs, commandSubcommandInfo } from './introspection'
+import { commandSubcommandInfo } from './introspection'
 import {
   aclHelpLines,
   clientHelpLines,
   slowlogHelpLines,
 } from './container-help'
-import { isClientBlocked } from './blocking'
+import { isClientBlocked, unblockClient } from './blocking'
 import { resetClientReplyMode, setClientReplyMode } from '../core/client-reply'
-import { findClientById, getClientId } from '../core/client-id'
+import { findClientById } from '../core/client-id'
 import type { ClientPauseMode } from '../state/client-pause'
 import type { ClientTrackingTable } from '../state/client-tracking'
 import {
@@ -46,17 +46,8 @@ import {
 import type { FeatureId } from '../core/compatibility'
 import { configuredMaxMemory } from './config'
 import { dbIndexSchema } from './db-index'
+import { infoReplicationLines } from './replication'
 
-const MASTER_REPLID = '0000000000000000000000000000000000000000'
-
-// There is no persistence, so LASTSAVE reports the process/server start time.
-const serverStartTimeSeconds = Math.floor(Date.now() / 1000)
-
-const clientNames = new WeakMap<RedisClientSession, Buffer>()
-const clientLibraryNames = new WeakMap<RedisClientSession, Buffer>()
-const clientLibraryVersions = new WeakMap<RedisClientSession, Buffer>()
-const noEvictClients = new WeakSet<RedisClientSession>()
-const noTouchClients = new WeakSet<RedisClientSession>()
 const INVALID_CLIENT_NAME_MESSAGE =
   'Client names cannot contain spaces, newlines or special characters.'
 
@@ -73,12 +64,7 @@ function assertValidClientName(name: Buffer): void {
 function setClientName(session: RedisClientSession, name: Buffer): void {
   assertValidClientName(name)
 
-  if (name.length === 0) {
-    clientNames.delete(session)
-    return
-  }
-
-  clientNames.set(session, name)
+  session.attributes.name = name.length === 0 ? null : name
 }
 
 function redisMode(ctx: RedisExecutionContext): string {
@@ -87,15 +73,6 @@ function redisMode(ctx: RedisExecutionContext): string {
 
 function value(value: string): RedisValue {
   return RedisValue.bulkString(Buffer.from(value))
-}
-
-/**
- * INFO, CLIENT INFO and CLIENT LIST answer with `addReplyVerbatim(..., "txt")`
- * on every version: a RESP3 verbatim string (`=<len>\r\ntxt:...`), which
- * RESP2 sends as a plain bulk string.
- */
-function verbatimText(text: string): RedisResult {
-  return RedisResult.create(RedisValue.verbatim('txt', Buffer.from(text)))
 }
 
 /** One INFO section, in {@link infoSections}' order. */
@@ -198,16 +175,7 @@ function infoSections(ctx: RedisExecutionContext): InfoSection[] {
     },
     {
       names: ['replication'],
-      build: () => [
-        '# Replication',
-        'role:master',
-        'connected_slaves:0',
-        'master_failover_state:no-failover',
-        `master_replid:${MASTER_REPLID}`,
-        'master_repl_offset:0',
-        'second_repl_offset:-1',
-        'repl_backlog_active:0',
-      ],
+      build: () => infoReplicationLines(server),
     },
     {
       names: ['cpu'],
@@ -332,14 +300,14 @@ function formatClientLine(
   profile: CompatibilityProfile,
   tracking: ClientTrackingTable,
 ): string {
-  const name = clientNames.get(session)?.toString() ?? ''
+  const { name, libraryName, libraryVersion } = session.attributes
   const redis7 = profile.has('client.list.redis7-fields')
   const fields = [
-    `id=${getClientId(session)}`,
+    `id=${session.clientId}`,
     `addr=${clientPeerAddress(session)}`,
     `laddr=${clientLocalAddress(session)}`,
     `fd=${session.fd ?? -1}`,
-    `name=${name}`,
+    `name=${name?.toString() ?? ''}`,
     `age=${clientAgeSeconds(session)}`,
     `idle=${clientIdleSeconds(session)}`,
     `flags=${clientFlags(session, tracking)}`,
@@ -378,8 +346,8 @@ function formatClientLine(
   }
   if (profile.has('client.setinfo')) {
     fields.push(
-      `lib-name=${clientLibraryNames.get(session)?.toString() ?? ''}`,
-      `lib-ver=${clientLibraryVersions.get(session)?.toString() ?? ''}`,
+      `lib-name=${libraryName?.toString() ?? ''}`,
+      `lib-ver=${libraryVersion?.toString() ?? ''}`,
     )
   }
   if (profile.has('client.list.io-thread')) {
@@ -395,8 +363,8 @@ function formatClientLine(
 /**
  * The `flags=` letters, in `catClientInfoString`'s order, for the states this
  * server models: `O` MONITOR, `P` subscribed, `x` in MULTI (until its EXEC
- * has run), `b` blocked, `d` a WATCHed key changed, `r` READONLY (cluster),
- * `e` CLIENT NO-EVICT, `T` CLIENT NO-TOUCH; `N` for none.
+ * has run), `b` blocked, `d` a WATCHed key changed, `c` a close still pending
+ * (QUIT under CLIENT REPLY OFF), `r` READONLY (cluster), `e` CLIENT NO-EVICT, `T` CLIENT NO-TOUCH; `N` for none.
  */
 function clientFlags(
   session: RedisClientSession,
@@ -412,9 +380,10 @@ function clientFlags(
   if (tracking.brokenRedirect) flags += 'R'
   if (tracking.bcast) flags += 'B'
   if (session.isWatchDirty()) flags += 'd'
+  if (session.closePending) flags += 'c'
   if (session.clusterReadOnly) flags += 'r'
-  if (noEvictClients.has(session)) flags += 'e'
-  if (noTouchClients.has(session)) flags += 'T'
+  if (session.attributes.noEvict) flags += 'e'
+  if (session.attributes.noTouch) flags += 'T'
   return flags === '' ? 'N' : flags
 }
 
@@ -534,17 +503,31 @@ function clientTrackingInfo(
   )
 }
 
-/**
- * The CLIENT KILL filter, and CLIENT LIST's from Valkey 8.1; an unset field
- * matches every client.
- */
-type ClientFilter = {
-  /** `undefined` matches any id; an empty set (Valkey 8.1 `ID` with no ids) none. */
+/** The filters that Valkey 9.0 also takes as NOT-*; an unset one is no filter. */
+type ClientConditions = {
+  /** An empty set (Valkey 8.1 `ID` with no ids) matches no client. */
   ids?: Set<bigint>
   addr?: string
   laddr?: string
   type?: ClientType
+  user?: string
+  name?: Buffer
+  libraryName?: Buffer
+  libraryVersion?: Buffer
+  flags?: string
+  databaseId?: number
+  capabilities?: string
+  ip?: string
+}
+
+/**
+ * The CLIENT KILL filter, and CLIENT LIST's from Valkey 8.1: a client matches
+ * when every condition set holds and none of the `not` ones does.
+ */
+type ClientFilter = ClientConditions & {
+  not: ClientConditions
   maxAgeSeconds?: bigint
+  idleSeconds?: bigint
   skipMe: boolean
 }
 
@@ -614,6 +597,34 @@ function clientIdleSeconds(session: RedisClientSession): number {
 }
 
 /**
+ * `CLIENT UNBLOCK id [TIMEOUT|ERROR]`: whether the client was blocked. Real
+ * servers check the reason before the id.
+ */
+function clientUnblock(
+  subcommand: Buffer,
+  args: readonly Buffer[],
+  ctx: RedisExecutionContext,
+): RedisResult {
+  const { profile } = ctx.server
+  expectSubcommandArgCount('CLIENT', subcommand, args, { min: 1 }, profile)
+  if (args.length > 2 && !profile.has('client.unblock-extra-args')) {
+    throw subcommandSyntaxError('CLIENT', subcommand, profile)
+  }
+
+  const reason =
+    args.length === 2 ? asciiLowerCase(args[1].toString()) : 'timeout'
+  if (reason !== 'timeout' && reason !== 'error') {
+    throw new RedisCommandError(
+      'CLIENT UNBLOCK reason should be TIMEOUT or ERROR',
+    )
+  }
+
+  const id = Number(parseInt64Token(args[0]))
+  const target = findClientById(ctx.server.getConnectedClients(), id)
+  return integer(target && unblockClient(target, reason) ? 1 : 0)
+}
+
+/**
  * CLIENT PAUSE timeout [WRITE|ALL] (`clientPauseCommand` / the `pause`
  * branch of `clientCommand`): the mode is checked before the timeout
  * (`getTimeoutFromObjectOrReply` in milliseconds), and no mode means ALL.
@@ -678,21 +689,27 @@ function tryParseInt64(token: Buffer): bigint | undefined {
  * without a value is a syntax error, except Valkey 8.1's `ID`, which takes
  * every integer after it (and none) and leaves the first non-integer to be
  * read as the next option. From that release CLIENT LIST takes the same
- * filters, with SKIPME off by default ({@link selectListedClients}). NOT-* and
- * Valkey 9.0's other new filters are not modelled and stay syntax errors.
+ * filters, with SKIPME off by default ({@link selectListedClients}). Valkey
+ * 9.0 added IDLE, the filters of {@link parseValkey90ClientFilter} and the
+ * NOT-* forms.
  */
 function parseClientFilter(
   args: readonly Buffer[],
-  profile: CompatibilityProfile,
+  ctx: RedisExecutionContext,
   { skipMe }: { skipMe: boolean },
 ): ClientFilter {
-  const filter: ClientFilter = { skipMe }
+  const { profile } = ctx.server
+  const valkey90 = profile.has('client.valkey90-filters')
+  const filter: ClientFilter = { skipMe, not: {} }
 
   for (let i = 0; i < args.length; i += 2) {
-    const option = asciiLowerCase(args[i].toString())
+    const token = asciiLowerCase(args[i].toString())
+    const negated = valkey90 && token.startsWith('not-')
+    const option = negated ? token.slice('not-'.length) : token
+    const conditions = negated ? filter.not : filter
 
     if (option === 'id' && profile.has('client.kill.id-list')) {
-      const ids = (filter.ids ??= new Set())
+      const ids = (conditions.ids ??= new Set())
       for (i++; i < args.length; i++) {
         const id = tryParseInt64(args[i])
         if (id === undefined) {
@@ -728,7 +745,7 @@ function parseClientFilter(
       continue
     }
 
-    if (option === 'maxage' && profile.has('client.kill.maxage')) {
+    if (option === 'maxage' && !negated && profile.has('client.kill.maxage')) {
       const maxAge = tryParseInt64(value)
       if (maxAge === undefined) {
         throw new RedisCommandError('maxage is not an integer or out of range')
@@ -741,31 +758,42 @@ function parseClientFilter(
     }
 
     if (option === 'type') {
-      filter.type = parseClientType(value, profile)
+      conditions.type = parseClientType(value, profile)
       continue
     }
 
     if (option === 'addr') {
-      filter.addr = value.toString()
+      conditions.addr = value.toString()
       continue
     }
 
     if (option === 'laddr') {
-      filter.laddr = value.toString()
+      conditions.laddr = value.toString()
       continue
     }
 
     if (option === 'user') {
-      // `default` is the only user (see DEFAULT_ACL_USER), so every client
-      // is logged in as it and the filter matches them all.
       const user = value.toString()
       if (user !== DEFAULT_ACL_USER) {
         throw new RedisCommandError(`No such user '${user}'`)
       }
+      conditions.user = user
       continue
     }
 
-    if (option === 'skipme') {
+    if (option === 'idle' && !negated && valkey90) {
+      const idle = tryParseInt64(value)
+      if (idle === undefined) {
+        throw new RedisCommandError('idle is not an integer or out of range')
+      }
+      if (idle <= 0n) {
+        throw new RedisCommandError('idle should be greater than 0')
+      }
+      filter.idleSeconds = idle
+      continue
+    }
+
+    if (option === 'skipme' && !negated) {
       const skipMe = asciiLowerCase(value.toString())
       if (skipMe === 'yes') {
         filter.skipMe = true
@@ -777,36 +805,99 @@ function parseClientFilter(
       }
     }
 
+    if (
+      valkey90 &&
+      parseValkey90ClientFilter(option, value, conditions, {
+        negated,
+        databaseCount: ctx.server.databases.length,
+      })
+    ) {
+      continue
+    }
+
     throw errors.syntax()
   }
 
   return filter
 }
 
+/** The letters `validateClientFlagFilter` accepts (valkey@9.0.0). */
+const CLIENT_FLAG_FILTER = /^[OSMPxbtRBdcuAUreTIiEN]*$/
+
+/** CLIENT CAPA's only capability, `redirect`. */
+const CLIENT_CAPA_FILTER = /^r*$/
+
+/**
+ * One of the filters Valkey 9.0 added, and has in a NOT-* form too
+ * (valkey@9.0.0:src/networking.c:4582-4699), stored in `conditions`. `false`
+ * for any other option.
+ */
+function parseValkey90ClientFilter(
+  option: string,
+  value: Buffer,
+  conditions: ClientConditions,
+  { negated, databaseCount }: { negated: boolean; databaseCount: number },
+): boolean {
+  switch (option) {
+    case 'name':
+      conditions.name = value
+      return true
+    case 'lib-name':
+      conditions.libraryName = value
+      return true
+    case 'lib-ver':
+      conditions.libraryVersion = value
+      return true
+    case 'ip':
+      conditions.ip = value.toString()
+      return true
+    case 'flags': {
+      const flags = value.toString()
+      if (!CLIENT_FLAG_FILTER.test(flags)) {
+        throw new RedisCommandError(
+          `Unknown flags found in the ${negated ? 'NOT-FLAGS' : 'provided'} filter: ${flags}`,
+        )
+      }
+      conditions.flags = flags
+      return true
+    }
+    case 'capa': {
+      const capabilities = value.toString()
+      if (!CLIENT_CAPA_FILTER.test(capabilities)) {
+        throw new RedisCommandError(
+          `Unknown capa found in the ${negated ? 'NOT-CAPA' : 'provided'} filter: ${capabilities}`,
+        )
+      }
+      conditions.capabilities = capabilities
+      return true
+    }
+    case 'db': {
+      const label = negated ? 'NOT-DB' : 'DB'
+      const id = tryParseInt64(value)
+      if (id === undefined || BigInt.asIntN(32, id) !== id) {
+        throw new RedisCommandError(
+          `${label} is not an integer or out of range`,
+        )
+      }
+      if (id < 0n || id >= BigInt(databaseCount)) {
+        throw new RedisCommandError(
+          `${label} number should be between 0 and ${databaseCount - 1}`,
+        )
+      }
+      conditions.databaseId = Number(id)
+      return true
+    }
+    default:
+      return false
+  }
+}
+
 function matchesClientFilter(
   session: RedisClientSession,
-  currentSession: RedisClientSession,
+  ctx: RedisExecutionContext,
   filter: ClientFilter,
 ): boolean {
-  if (filter.addr !== undefined && clientPeerAddress(session) !== filter.addr) {
-    return false
-  }
-  if (
-    filter.laddr !== undefined &&
-    clientLocalAddress(session) !== filter.laddr
-  ) {
-    return false
-  }
-  if (filter.type !== undefined && clientType(session) !== filter.type) {
-    return false
-  }
-  if (
-    filter.ids !== undefined &&
-    !filter.ids.has(BigInt(getClientId(session)))
-  ) {
-    return false
-  }
-  if (filter.skipMe && session === currentSession) {
+  if (filter.skipMe && session === ctx.session) {
     return false
   }
   if (
@@ -815,7 +906,88 @@ function matchesClientFilter(
   ) {
     return false
   }
-  return true
+  if (
+    filter.idleSeconds !== undefined &&
+    BigInt(clientIdleSeconds(session)) < filter.idleSeconds
+  ) {
+    return false
+  }
+  const tracking = ctx.server.clientTracking
+  return (
+    clientConditionResults(session, tracking, filter).every(Boolean) &&
+    !clientConditionResults(session, tracking, filter.not).some(Boolean)
+  )
+}
+
+/** Whether each condition that is set holds for the client. */
+function clientConditionResults(
+  session: RedisClientSession,
+  tracking: ClientTrackingTable,
+  conditions: ClientConditions,
+): boolean[] {
+  const { ids, addr, laddr, type, user, flags, databaseId, capabilities, ip } =
+    conditions
+  const { name, libraryName, libraryVersion } = session.attributes
+  const results: boolean[] = []
+  if (ids !== undefined) results.push(ids.has(BigInt(session.clientId)))
+  if (addr !== undefined) results.push(clientPeerAddress(session) === addr)
+  if (laddr !== undefined) results.push(clientLocalAddress(session) === laddr)
+  if (type !== undefined) results.push(clientType(session) === type)
+  // The only user there is, so every client is logged in as it.
+  if (user !== undefined) results.push(user === DEFAULT_ACL_USER)
+  if (conditions.name !== undefined) {
+    results.push(clientAttributeEquals(name, conditions.name))
+  }
+  if (conditions.libraryName !== undefined) {
+    results.push(clientAttributeEquals(libraryName, conditions.libraryName))
+  }
+  if (conditions.libraryVersion !== undefined) {
+    results.push(
+      clientAttributeEquals(libraryVersion, conditions.libraryVersion),
+    )
+  }
+  if (flags !== undefined) {
+    results.push(clientHasFlags(session, tracking, flags))
+  }
+  if (databaseId !== undefined) {
+    results.push(session.selectedDatabase === databaseId)
+  }
+  // No client has a capability (CLIENT CAPA is not implemented).
+  if (capabilities !== undefined) results.push(capabilities === '')
+  if (ip !== undefined) results.push(clientHasIp(session, ip))
+  return results
+}
+
+/** Setting an attribute to '' unsets it, and an unset one equals nothing. */
+function clientAttributeEquals(
+  attribute: Buffer | null,
+  value: Buffer,
+): boolean {
+  return attribute !== null && attribute.length > 0 && attribute.equals(value)
+}
+
+/**
+ * `clientMatchesFlagFilter`: every letter is among the client's `flags=`. `S`
+ * (replica) also holds for a MONITOR client, which `flags=` shows as `O` only.
+ */
+function clientHasFlags(
+  session: RedisClientSession,
+  tracking: ClientTrackingTable,
+  letters: string,
+): boolean {
+  const flags = clientFlags(session, tracking)
+  return [...letters].every(letter =>
+    flags.includes(letter === 'S' ? 'O' : letter),
+  )
+}
+
+/**
+ * `clientMatchesIpFilter`: the peer address is `ip:port` or `[ip]:port`, with
+ * a port other than 0.
+ */
+function clientHasIp(session: RedisClientSession, ip: string): boolean {
+  const peer = clientPeerAddress(session).replace(/^\[/, '')
+  return peer.startsWith(ip) && /^\]?:(?!0)/.test(peer.slice(ip.length))
 }
 
 /**
@@ -839,10 +1011,8 @@ function selectListedClients(
   }
 
   if (profile.has('client.list.kill-filters')) {
-    const filter = parseClientFilter(args, profile, { skipMe: false })
-    return clients.filter(session =>
-      matchesClientFilter(session, ctx.session, filter),
-    )
+    const filter = parseClientFilter(args, ctx, { skipMe: false })
+    return clients.filter(session => matchesClientFilter(session, ctx, filter))
   }
 
   const option = asciiLowerCase(args[0].toString())
@@ -939,7 +1109,7 @@ function parseHelloOptions(
 
     if (option === 'auth') {
       if (i + 2 >= args.length) {
-        throw errors.syntax()
+        throw errors.helloOptionSyntax(args[i])
       }
 
       const username = args[i + 1].toString()
@@ -955,7 +1125,7 @@ function parseHelloOptions(
 
     if (option === 'setname') {
       if (i + 1 >= args.length) {
-        throw errors.syntax()
+        throw errors.helloOptionSyntax(args[i])
       }
 
       if (collect) {
@@ -968,7 +1138,7 @@ function parseHelloOptions(
       continue
     }
 
-    throw errors.syntax()
+    throw errors.helloOptionSyntax(args[i])
   }
 
   if (credentials) {
@@ -1038,11 +1208,6 @@ export const echoCommand = defineCommand({
     message: t.bulk(),
   }),
   flags: ['readonly', 'fast'],
-  introspection: {
-    docs: commandDocs('Returns the given string.', 'connection', [
-      { name: 'message', type: 'string' },
-    ]),
-  },
   keys: () => [],
   execute: args => bulk(args.message),
 })
@@ -1147,6 +1312,7 @@ export const clientCommand = defineCommand({
       commandSubcommandInfo('client|no-evict', 3),
       commandSubcommandInfo('client|no-touch', 3),
       commandSubcommandInfo('client|pause', -3),
+      commandSubcommandInfo('client|unblock', -3),
       commandSubcommandInfo('client|unpause', 2),
       commandSubcommandInfo('client|reply', 3),
       commandSubcommandInfo('client|setinfo', 4),
@@ -1181,7 +1347,7 @@ export const clientCommand = defineCommand({
         0,
         ctx.server.profile,
       )
-      return bulk(clientNames.get(ctx.session) ?? null)
+      return bulk(ctx.session.attributes.name)
     }
 
     if (subcommand === 'setinfo') {
@@ -1202,9 +1368,9 @@ export const clientCommand = defineCommand({
       )
       const attribute = asciiLowerCase(args.args[0].toString())
       if (attribute === 'lib-name') {
-        clientLibraryNames.set(ctx.session, args.args[1])
+        ctx.session.attributes.libraryName = args.args[1]
       } else if (attribute === 'lib-ver') {
-        clientLibraryVersions.set(ctx.session, args.args[1])
+        ctx.session.attributes.libraryVersion = args.args[1]
       }
       return ok()
     }
@@ -1227,11 +1393,11 @@ export const clientCommand = defineCommand({
       )
       const mode = asciiLowerCase(args.args[0].toString())
       if (mode === 'on') {
-        noEvictClients.add(ctx.session)
+        ctx.session.attributes.noEvict = true
         return ok()
       }
       if (mode === 'off') {
-        noEvictClients.delete(ctx.session)
+        ctx.session.attributes.noEvict = false
         return ok()
       }
 
@@ -1256,11 +1422,11 @@ export const clientCommand = defineCommand({
       )
       const mode = asciiLowerCase(args.args[0].toString())
       if (mode === 'on') {
-        noTouchClients.add(ctx.session)
+        ctx.session.attributes.noTouch = true
         return ok()
       }
       if (mode === 'off') {
-        noTouchClients.delete(ctx.session)
+        ctx.session.attributes.noTouch = false
         return ok()
       }
 
@@ -1315,11 +1481,11 @@ export const clientCommand = defineCommand({
       // kill the caller and answers +OK or `No such client`.
       const legacy = killArgs.length === 1
       const filter: ClientFilter = legacy
-        ? { addr: killArgs[0].toString(), skipMe: false }
-        : parseClientFilter(killArgs, ctx.server.profile, { skipMe: true })
+        ? { addr: killArgs[0].toString(), skipMe: false, not: {} }
+        : parseClientFilter(killArgs, ctx, { skipMe: true })
       const victims = ctx.server
         .getConnectedClients()
-        .filter(session => matchesClientFilter(session, ctx.session, filter))
+        .filter(session => matchesClientFilter(session, ctx, filter))
 
       if (legacy && victims.length === 0) {
         throw new RedisCommandError('No such client')
@@ -1327,7 +1493,7 @@ export const clientCommand = defineCommand({
 
       for (const victim of victims) {
         if (victim !== ctx.session) {
-          victim.disconnect('client kill')
+          victim.kill('client kill')
         }
       }
 
@@ -1340,10 +1506,11 @@ export const clientCommand = defineCommand({
 
       // `disconnect` keeps what the client had already pipelined from
       // running, also when EXEC runs this and hands it on with its own reply.
-      return RedisResult.create(reply, {
-        disconnect: true,
-        afterReply: () => ctx.session.disconnect('client kill'),
-      })
+      return RedisResult.create(reply, { disconnect: true })
+    }
+
+    if (subcommand === 'unblock') {
+      return clientUnblock(args.subcommand, args.args, ctx)
     }
 
     if (subcommand === 'id') {
@@ -1354,7 +1521,7 @@ export const clientCommand = defineCommand({
         0,
         ctx.server.profile,
       )
-      return integer(getClientId(ctx.session))
+      return integer(ctx.session.clientId)
     }
 
     if (subcommand === 'info') {
@@ -1495,11 +1662,15 @@ export const helloCommand = defineCommand({
       [value('server'), value(ctx.server.profile.flavor)],
       [value('version'), value(ctx.server.profile.version)],
       [value('proto'), RedisValue.integer(version)],
-      [value('id'), RedisValue.integer(getClientId(ctx.session))],
+      [value('id'), RedisValue.integer(ctx.session.clientId)],
       [value('mode'), value(redisMode(ctx))],
       [value('role'), value(ctx.nodeRole ?? 'master')],
       [value('modules'), RedisValue.array([])],
     ]
+    const { availabilityZone, profile } = ctx.server
+    if (availabilityZone !== '' && profile.has('hello.availability-zone')) {
+      fields.push([value('availability_zone'), value(availabilityZone)])
+    }
 
     if (version === 3) {
       return RedisResult.create(RedisValue.map(fields))
@@ -1535,7 +1706,7 @@ export const authCommand = defineCommand({
   execute: (args, ctx) => {
     // The schema guarantees at least one argument.
     if (args.args.length > 2) {
-      throw new WrongNumberOfArgumentsError('auth')
+      throw errors.syntax()
     }
 
     // Single-arg AUTH targets the default user. When no password is configured
@@ -1565,11 +1736,12 @@ export const resetCommand = defineCommand({
   flags: ['admin', 'subscribed', 'transaction', 'noscript'],
   keys: () => [],
   execute: (_args, ctx) => {
-    clientNames.delete(ctx.session)
-    clientLibraryNames.delete(ctx.session)
-    clientLibraryVersions.delete(ctx.session)
-    noEvictClients.delete(ctx.session)
-    noTouchClients.delete(ctx.session)
+    const { attributes } = ctx.session
+    attributes.name = null
+    attributes.libraryName = null
+    attributes.libraryVersion = null
+    attributes.noEvict = false
+    attributes.noTouch = false
     resetClientReplyMode(ctx.session)
     ctx.session.resetPushProducers()
     ctx.session.resetPubSub()
@@ -1604,7 +1776,7 @@ export const lastsaveCommand = defineCommand({
   schema: t.object({}),
   flags: ['readonly', 'fast'],
   keys: () => [],
-  execute: () => integer(serverStartTimeSeconds),
+  execute: (_args, ctx) => integer(ctx.server.persistence.lastSave),
 })
 
 export const aclCommand = defineCommand({
@@ -1778,45 +1950,74 @@ export const shutdownCommand = defineCommand({
   keys: () => [],
   execute: (args, ctx) => {
     const options = parseShutdownOptions(args.args, ctx)
-    if (options.abort) {
+    if (options.has('abort')) {
       throw new RedisCommandError('No shutdown in progress.')
     }
 
-    return RedisResult.create(RedisValue.null(), {
-      close: true,
-      omitReply: true,
-    })
+    // SAFE keeps a voting primary, one that serves slots, up
+    // (`finishShutdown`, valkey@9.0.0 server.c:4706).
+    if (
+      options.has('safe') &&
+      !options.has('force') &&
+      ctx.server.clusterEnabled &&
+      ctx.nodeRole !== 'replica'
+    ) {
+      throw new RedisCommandError('Errors trying to SHUTDOWN. Check logs.')
+    }
+
+    return RedisResult.serverExit()
   },
 })
 
+type ShutdownOption = 'nosave' | 'save' | 'now' | 'force' | 'abort' | 'safe'
+
+/**
+ * Redis 6.2 takes a single SAVE or NOSAVE; from 7.0 the options are flags, in
+ * any order and repeated at will. ABORT goes with no other, nor SAVE with
+ * NOSAVE.
+ */
 function parseShutdownOptions(
   args: readonly Buffer[],
-  ctx: RedisExecutionContext,
-): { abort: boolean } {
-  let abort = false
+  { server: { profile } }: RedisExecutionContext,
+): ReadonlySet<ShutdownOption> {
+  const hasFlags = profile.has('shutdown.now-force-abort')
+  if (!hasFlags && args.length > 1) {
+    throw errors.syntax()
+  }
 
+  const options = new Set<ShutdownOption>()
   for (const arg of args) {
     const option = asciiLowerCase(arg.toString())
-    if (option === 'save' || option === 'nosave') {
-      continue
-    }
-
-    if (option === 'now' || option === 'force' || option === 'abort') {
-      if (!ctx.server.profile.has('shutdown.now-force-abort')) {
+    switch (option) {
+      case 'save':
+      case 'nosave':
+        break
+      case 'now':
+      case 'force':
+      case 'abort':
+        if (!hasFlags) {
+          throw errors.syntax()
+        }
+        break
+      case 'safe':
+        if (!profile.has('shutdown.safe')) {
+          throw errors.syntax()
+        }
+        break
+      default:
         throw errors.syntax()
-      }
-      abort ||= option === 'abort'
-      continue
     }
+    options.add(option)
+  }
 
+  if (
+    (options.has('abort') && options.size > 1) ||
+    (options.has('save') && options.has('nosave'))
+  ) {
     throw errors.syntax()
   }
 
-  if (abort && args.length > 1) {
-    throw errors.syntax()
-  }
-
-  return { abort }
+  return options
 }
 
 export const connectionCommands = [

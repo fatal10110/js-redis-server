@@ -120,6 +120,50 @@ export async function openSocketlessStream(
 }
 
 /**
+ * socketless: the open `createNodeRedisMock({ cluster })` roots, by cluster
+ * shape, for direct node connections as {@link socketlessClusters} is for the
+ * ioredis ones.
+ */
+const socketlessNodeRedisRoots = new Map<string, NodeRedisMockCluster>()
+
+/**
+ * socketless: a fresh node-redis client of its own connection to one node, by
+ * the node's synthetic `host:port`. `undefined` on the TCP backends (dial the
+ * port).
+ */
+export async function openSocketlessNodeRedisClient(
+  host: string,
+  port: number,
+  options: { RESP?: 2 | 3 } = {},
+): Promise<RedisClientType | undefined> {
+  if (process.env.TEST_BACKEND !== 'socketless') {
+    return undefined
+  }
+  const what = `a direct node-redis connection to ${host}:${port}`
+  const [root, ...others] = socketlessNodeRedisRoots.values()
+  if (!root || others.length > 0) {
+    throw new SocketlessUnsupportedError(
+      `${what} with ${socketlessNodeRedisRoots.size} socketless clusters open — it needs exactly one, their synthetic node ports overlap`,
+    )
+  }
+  // A view of the cluster that lists its replicas too.
+  const cluster = root.duplicate({ useReplicas: true })
+  try {
+    const node = cluster.nodeByAddress.get(`${host}:${port}`)
+    if (!node) {
+      throw new SocketlessUnsupportedError(`${what} — no such node`)
+    }
+    const client = (await cluster.nodeClient(node)).duplicate({
+      ...options,
+      readonly: false,
+    })
+    return client as unknown as RedisClientType
+  } finally {
+    cluster.destroy()
+  }
+}
+
+/**
  * A second node-redis connection onto the same server (mock/real) or the same
  * in-memory keyspace (socketless) as `base`, connected and with its `'error'`
  * events swallowed.
@@ -686,6 +730,7 @@ export class TestRunner {
       }
     }
     this.socketlessNodeRedisClusters.clear()
+    socketlessNodeRedisRoots.clear()
     this.socketlessNodeRedisClusterClients = []
     for (const client of this.socketlessNodeRedisStandalone) {
       try {
@@ -761,6 +806,7 @@ export class TestRunner {
         },
       })) as NodeRedisMockCluster
       this.socketlessNodeRedisClusters.set(key, root)
+      socketlessNodeRedisRoots.set(key, root)
     }
     const cluster = root.duplicate()
     this.socketlessNodeRedisClusterClients.push(cluster)

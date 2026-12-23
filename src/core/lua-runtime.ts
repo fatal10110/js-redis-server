@@ -415,7 +415,9 @@ export class RedisLuaRuntime {
 /**
  * Whether a read-only script refuses the command: a write, or a command
  * flagged may-replicate (`CMD_WRITE|CMD_MAY_REPLICATE` in
- * `scriptVerifyWriteCommandAllow`), looked up as `tableName`. Of the
+ * `scriptVerifyWriteCommandAllow`). The flags are those of the real table's
+ * entry `tableName`, so a subcommand's own: CLUSTER FLUSHSLOT writes and XGROUP
+ * HELP does not. A name the table does not have keeps the definition's. Of the
  * may-replicate commands a script reaches only PUBLISH, SPUBLISH and PFCOUNT
  * (and Valkey's CLUSTER SETSLOT / SYNCSLOTS): EVAL, EVALSHA, FCALL and 6.2's
  * SCRIPT are `noscript`, refused before this check.
@@ -425,7 +427,8 @@ function mayWrite(
   tableName: string,
   profile: CompatibilityProfile,
 ): boolean {
-  return definition.flags.includes('write') || mayReplicate(tableName, profile)
+  const flags = commandTableEntry(tableName, profile)?.flags ?? definition.flags
+  return flags.includes('write') || mayReplicate(tableName, profile)
 }
 
 /**
@@ -998,8 +1001,13 @@ export function redisValueToLuaReply(
       return bigNumberBytes(value)
     case 'verbatim':
       return value.value
-    case 'array':
-      return value.items.map(toLua)
+    case 'array': {
+      // Real servers hand the script the array, and nothing raises. The engine
+      // raises for an error at any depth, even from `redis.pcall`, so the
+      // script gets the error itself (#540).
+      const error = value.items.find(item => item.kind === 'error')
+      return error ? toLua(error) : value.items.map(toLua)
+    }
     case 'set':
       return value.items.map(toLua)
     case 'map':

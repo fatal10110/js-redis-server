@@ -38,13 +38,43 @@ describe('redisGlobMatch', () => {
     assert.strictEqual(nocase('[A-Z]ylib', 'mylib'), true)
     assert.strictEqual(nocase('[a-z]ylib', 'Mylib'), true)
     assert.strictEqual(nocase('[M]ylib', 'mylib'), true)
-    assert.strictEqual(nocase('[\\M]ylib', 'mylib'), true)
+    // An escaped class member is compared as sent (#749).
+    assert.strictEqual(nocase('[\\M]ylib', 'mylib'), false)
+    assert.strictEqual(nocase('[\\m]ylib', 'mylib'), true)
+    assert.strictEqual(nocase('[^\\M]ylib', 'mylib'), true)
     assert.strictEqual(nocase('[^M]ylib', 'mylib'), false)
     assert.strictEqual(nocase('\\Mylib', 'mylib'), true)
     assert.strictEqual(nocase('lib', 'mylib'), false)
     // Without nocase the match stays exact.
     assert.strictEqual(matches('MY*', 'mylib'), false)
     assert.strictEqual(matches('[A-Z]ylib', 'mylib'), false)
+  })
+
+  test('class ranges compare signed bytes', () => {
+    const matching = (pattern: string, nocase: boolean) =>
+      ['\x80', '\xfe', '\xff', 'B', 'a', 'b', 't']
+        .filter(value =>
+          redisGlobMatch(
+            Buffer.from(pattern, 'latin1'),
+            Buffer.from(value, 'latin1'),
+            resolveCompatibilityProfile(),
+            { nocase },
+          ),
+        )
+        .join('')
+
+    // 0xff is -1, so the ends are swapped: -1..97.
+    assert.strictEqual(matching('[a-\xff]', false), '\xffBa')
+    assert.strictEqual(matching('[^a-\xff]', false), '\x80\xfebt')
+    assert.strictEqual(matching('[\x80-\xff]', false), '\x80\xfe\xff')
+    assert.strictEqual(matching('[\x80-t]', false), '\x80\xfe\xffBabt')
+
+    // tolower() keeps -1 and turns -128..-2 into 128..254, after the swap.
+    assert.strictEqual(matching('[\xff-a]', true), '\xffa')
+    assert.strictEqual(matching('[\xff-t]', true), '\xffBabt')
+    assert.strictEqual(matching('[\x80-t]', true), '')
+    assert.strictEqual(matching('[\xfe-t]', true), '')
+    assert.strictEqual(matching('[\x80-\xfe]', true), '\x80\xfe')
   })
 
   test('retries only as far as the last star has to grow', () => {

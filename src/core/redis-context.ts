@@ -41,8 +41,58 @@ export type RedisMonitorContext = {
   readonly deferredEvents?: RedisMonitorCommandEvent[]
 }
 
+/**
+ * CLIENT REPLY state of one connection, as real Redis' client flags:
+ * `CLIENT_REPLY_OFF`, `CLIENT_REPLY_SKIP` (this command's reply is dropped)
+ * and `CLIENT_REPLY_SKIP_NEXT` (set by CLIENT REPLY SKIP, armed for the next
+ * command when this one is done).
+ */
+export type ClientReplyState = {
+  off: boolean
+  skip: boolean
+  skipNext: boolean
+}
+
+/** What CLIENT UNBLOCK asks for: the timeout reply, or an UNBLOCKED error. */
+export type UnblockReason = 'timeout' | 'error'
+
+/** A command blocked on keys, as CLIENT UNBLOCK sees it. */
+export type UnblockableCommand = {
+  /** End the wait now: nothing written from here on serves the command. */
+  unblock(reason: UnblockReason): void
+}
+
+/**
+ * What commands record about a client. It lives on the session, not in a
+ * module: the root and `/core` bundles each have their own copy of every
+ * module, and a client of one server must look the same to both (#767).
+ */
+export type ClientAttributes = {
+  /** CLIENT SETNAME; `null` without a name. */
+  name: Buffer | null
+  /** CLIENT SETINFO LIB-NAME / LIB-VER. */
+  libraryName: Buffer | null
+  libraryVersion: Buffer | null
+  noEvict: boolean
+  noTouch: boolean
+  /** The client's commands that are blocked on keys. */
+  readonly blockedCommands: Set<UnblockableCommand>
+  /**
+   * Redis's `client.woff`: the server's replication offset after the client's
+   * last command (from 7.2, its last write), which WAIT waits for.
+   */
+  replicationOffset: number
+  readonly reply: ClientReplyState
+}
+
 export interface RedisClientSession {
   readonly id: string
+  /**
+   * CLIENT ID: a counter of the server's, taken as the client connects and
+   * never reused.
+   */
+  readonly clientId: number
+  readonly attributes: ClientAttributes
   readonly clientAddress?: string
   readonly connectedAtMs: number
   readonly selectedDatabase: number
@@ -87,7 +137,19 @@ export interface RedisClientSession {
   resetPushProducers(): void
   readonly monitoring: boolean
   startMonitor(frame: (event: RedisMonitorCommandEvent) => RedisResult): void
+  /** Close the connection once the output made so far is written. */
   disconnect(reason?: string): void
+  /**
+   * CLIENT KILL by another client (`freeClient`): the connection is gone at
+   * once. Its blocked command is not served any more, and output not written
+   * yet is dropped.
+   */
+  kill(reason?: string): void
+  /**
+   * A command closed the connection but its reply was dropped (CLIENT REPLY),
+   * so it stays open (`flags=c`), with its input ignored.
+   */
+  readonly closePending: boolean
   /**
    * Report an exception that is a bug in this server, not a Redis error: to
    * the connection's logger, else to `console.error`.

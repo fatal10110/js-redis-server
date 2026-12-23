@@ -134,6 +134,7 @@ const SAMPLES: Record<string, string[]> = {
   pfadd: ['k1', 'a'],
   pfcount: ['k1', 'k2'],
   pfmerge: ['k1', 'k2', 'k3'],
+  pfdebug: ['ENCODING', 'k1'],
   del: ['k1', 'k2'],
   unlink: ['k1', 'k2'],
   exists: ['k1', 'k2'],
@@ -275,6 +276,15 @@ const SAMPLES: Record<string, string[]> = {
   xclaim: ['k1', 'g', 'c', '0', '1-1'],
   xautoclaim: ['k1', 'g', 'c', '0', '0'],
   xsetid: ['k1', '1-1'],
+  vadd: ['k1', 'VALUES', '1', '1', 'e'],
+  vrem: ['k1', 'e'],
+  vcard: ['k1'],
+  vdim: ['k1'],
+  vemb: ['k1', 'e'],
+  vgetattr: ['k1', 'e'],
+  vsetattr: ['k1', 'e', '{}'],
+  vrandmember: ['k1'],
+  vinfo: ['k1'],
 }
 
 describe('schema key range agrees with keys(args) (#370)', () => {

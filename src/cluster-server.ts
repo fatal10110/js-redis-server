@@ -121,21 +121,33 @@ export function createRedisCluster(options: RedisClusterOptions): RedisCluster {
   const servers: Resp2Server[] = []
 
   for (const node of nodes) {
+    const handle: RedisClusterNodeHandle = {
+      id: node.id,
+      // A replica may become a master (CLUSTER REPLICATE NO ONE).
+      get role() {
+        return topology.getNode(node.id)?.role ?? node.role
+      },
+      host: node.host,
+      port: node.port,
+      server: node.state,
+    }
     const server = new Resp2Server({
       server: node.state,
       executor: node.executor,
       logger: options.logger,
       nodeRole: node.role,
       host,
+      // As `clusterUpdateMyselfAnnouncedPorts`: redirects follow the node.
+      onPortChange: port => {
+        handle.port = port
+        const announced = topology.getNode(node.id)
+        if (announced) {
+          announced.port = port
+        }
+      },
     })
 
-    handles.push({
-      id: node.id,
-      role: node.role,
-      host: node.host,
-      port: node.port,
-      server: node.state,
-    })
+    handles.push(handle)
     servers.push(server)
   }
 

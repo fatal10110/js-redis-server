@@ -1,6 +1,8 @@
 import type {
   RedisClientSession,
   RedisExecutionContext,
+  UnblockReason,
+  UnblockableCommand,
 } from '../core/redis-context'
 import type { CompatibilityProfile } from '../core/compatibility/profile'
 import { INT64_MAX } from '../core/int64'
@@ -9,42 +11,41 @@ import {
   longDoubleTimesThousand,
   parseLongDoubleMagnitude,
 } from '../core/long-double-token'
-import { errors } from '../core/redis-error'
+import { type RedisCommandError, errors } from '../core/redis-error'
 import type { RedisDataValue } from '../state/data-types'
 import type { RedisMutationEvent } from '../state/mutation-events'
 import type { RedisServerState } from '../state/server-state'
+import { parseInt64Token } from './helpers'
 
 /** `setTimeout` takes at most a signed 32-bit delay. */
 const MAX_TIMER_DELAY_MS = 2 ** 31 - 1
 
 /**
- * Sessions inside {@link blockOnKeys}, with how many of their commands are:
+ * Whether `session` is parked in a blocking command (BLPOP, XREAD BLOCK, ...):
  * the clients real Redis flags `CLIENT_BLOCKED` (`flags=b` in CLIENT LIST,
- * counted by INFO's `blocked_clients`). A client sends one command at a time,
- * so the count is 1 in practice; it is a count so nesting can never clear
- * the flag early.
+ * counted by INFO's `blocked_clients`).
  */
-const blockedSessions = new WeakMap<RedisClientSession, number>()
-
-/** Whether `session` is parked in a blocking command (BLPOP, XREAD BLOCK, ...). */
 export function isClientBlocked(session: RedisClientSession): boolean {
-  return (blockedSessions.get(session) ?? 0) > 0
+  return session.attributes.blockedCommands.size > 0
 }
 
-function markBlocked(session: RedisClientSession): () => void {
-  blockedSessions.set(session, (blockedSessions.get(session) ?? 0) + 1)
-  return () => {
-    const count = (blockedSessions.get(session) ?? 1) - 1
-    if (count > 0) {
-      blockedSessions.set(session, count)
-    } else {
-      blockedSessions.delete(session)
-    }
-  }
+/**
+ * CLIENT UNBLOCK: end the wait of a client blocked on keys, `false` when it is
+ * not. A client CLIENT PAUSE holds back is not blocked on keys, so it is left
+ * alone, as on Valkey 9.0 (blockedClientMayTimeout, valkey@9.0.0
+ * blocked.c:258); redis 6.2.14 - 8.0.0 and valkey 8.0.0 crash there.
+ */
+export function unblockClient(
+  session: RedisClientSession,
+  reason: UnblockReason,
+): boolean {
+  const commands = [...session.attributes.blockedCommands]
+  for (const command of commands) command.unblock(reason)
+  return commands.length > 0
 }
 
 /** A command inside {@link blockOnKeys}, as the ready keys see it. */
-type BlockedCommand = {
+type BlockedCommand = UnblockableCommand & {
   /** Try to serve the command now that `key` is ready. */
   serve(key: Buffer): void
 }
@@ -110,14 +111,15 @@ function readyKeysOf(server: RedisServerState): ReadyKeys {
 export type BlockOnKeysOptions<TResult> = {
   keys: readonly Buffer[]
   /**
-   * Only a write that leaves one of `keys` holding this type wakes the waiter,
-   * as in real Redis: a key overwritten with another type (`SET k foo` on a
-   * key a `BLPOP` waits on) keeps the client blocked instead of waking it into
-   * a WRONGTYPE reply. The key must still hold it when the waiter is served.
+   * Only a write or a SWAPDB that leaves one of `keys` holding this type wakes
+   * the waiter, as in real Redis: a key overwritten with another type (`SET k
+   * foo` on a key a `BLPOP` waits on) keeps the client blocked instead of
+   * waking it into a WRONGTYPE reply. The key must still hold it when the
+   * waiter is served.
    *
-   * Omit it to wake on every change to the keys: any modified-key event
-   * (write, delete, expiry, flush, ...) and any `signalKeyReady` on them.
-   * `XREADGROUP` does, because real Redis unblocks it when its stream is
+   * Omit it to wake on any modified-key event (write, delete, expiry, flush,
+   * ...) that `wakesOn` takes, and on any `signalKeyReady` or SWAPDB, on the
+   * keys. `XREADGROUP` does, because real Redis unblocks it when its stream is
    * overwritten with another type (the re-run replies WRONGTYPE), deleted, or
    * loses its group (the re-run replies NOGROUP). A wake that changed nothing
    * relevant just re-parks.
@@ -125,7 +127,8 @@ export type BlockOnKeysOptions<TResult> = {
   type?: RedisDataValue['type']
   /**
    * Without `type`: which modified-key events count, for a command whose real
-   * counterpart is woken by some of them only. `signalKeyReady` always does.
+   * counterpart is woken by some of them only (all, when omitted).
+   * `signalKeyReady` and SWAPDB always do.
    */
   wakesOn?: (event: RedisMutationEvent) => boolean
   /** `undefined` blocks forever. */
@@ -167,10 +170,13 @@ export async function blockOnKeys<TResult>(
   const db = ctx.db
   const reexecutes = ctx.server.profile.has('blocking.reexecute-on-wake')
   const readyKeys = readyKeysOf(ctx.server)
-  const outcomes: Array<{ result: TResult } | { error: unknown }> = []
+  const { blockedCommands } = ctx.session.attributes
+  // `null` is the timeout.
+  const outcomes: Array<{ result: TResult | null } | { error: unknown }> = []
   const command: BlockedCommand = {
     serve(key) {
-      if (outcomes.length > 0) return
+      // Woken, then killed: a client that is gone takes nothing.
+      if (outcomes.length > 0 || ctx.signal.aborted) return
       if (type !== undefined && db.getType(key) !== type) return
       try {
         const result = attempt(reexecutes ? keys : [key])
@@ -180,6 +186,17 @@ export async function blockOnKeys<TResult>(
         // this command's reply.
         outcomes.push({ error })
       }
+    },
+    unblock(reason) {
+      // Out of the blocked state at once, not when the command resumes: the
+      // rest of an EXEC must not see the client as blocked.
+      blockedCommands.delete(command)
+      outcomes.push(
+        reason === 'timeout'
+          ? { result: null }
+          : { error: errors.clientUnblocked() },
+      )
+      wake?.()
     },
   }
 
@@ -198,6 +215,9 @@ export async function blockOnKeys<TResult>(
         db.subscribeKey(key, event => {
           if (event.type === 'write' && event.valueType === type) signal()
         }),
+        db.subscribeKeySwap(key, swap => {
+          if (swap.valueType === type) signal()
+        }),
       ]
     }
     return [
@@ -205,13 +225,16 @@ export async function blockOnKeys<TResult>(
         if (!wakesOn || wakesOn(event)) signal()
       }),
       db.subscribeKeyReady(key, signal),
+      db.subscribeKeySwap(key, signal),
     ]
   })
 
   // Blocked from here until the command finishes: a wake that finds nothing
   // ready re-parks without the client ever leaving the blocked state, and
   // the flag is cleared before the reply is written.
-  const unmarkBlocked = markBlocked(ctx.session)
+  // A client sends one command at a time, so there is one in practice; it is
+  // a set so nesting can never clear the flag early.
+  blockedCommands.add(command)
   try {
     while (true) {
       const remaining =
@@ -265,7 +288,7 @@ export async function blockOnKeys<TResult>(
       }
     }
   } finally {
-    unmarkBlocked()
+    blockedCommands.delete(command)
     readyKeys.forget(command)
     for (const unsub of unsubs) {
       try {
@@ -298,9 +321,79 @@ export function blockOrTimeOut<TResult>(
   return blockOnKeys(ctx, options).then(result => result ?? timedOut())
 }
 
+/**
+ * Park a command that waits for something else than a key (WAIT, WAITAOF)
+ * until the `wake` given to `arm` is called or `timeoutMs` (`0` = forever) is
+ * over. CLIENT UNBLOCK ends the wait too, with ERROR as an error. `arm`
+ * returns its teardown.
+ */
+export async function parkUntil(
+  ctx: RedisExecutionContext,
+  timeoutMs: number,
+  arm: (wake: () => void) => () => void,
+): Promise<void> {
+  const { blockedCommands } = ctx.session.attributes
+  const deadline = timeoutMs === 0 ? Infinity : Date.now() + timeoutMs
+  let wake!: () => void
+  const waitFor = new Promise<true>(resolve => {
+    wake = () => resolve(true)
+  })
+  let error: RedisCommandError | undefined
+  const command: UnblockableCommand = {
+    unblock(reason) {
+      blockedCommands.delete(command)
+      if (reason !== 'timeout') error = errors.clientUnblocked()
+      wake()
+    },
+  }
+
+  const disarm = arm(wake)
+  blockedCommands.add(command)
+  try {
+    let woken: true | null = null
+    while (woken === null && Date.now() < deadline) {
+      woken = await ctx.park({
+        waitFor,
+        timeoutMs:
+          deadline === Infinity
+            ? undefined
+            : Math.min(deadline - Date.now(), MAX_TIMER_DELAY_MS),
+        signal: ctx.signal,
+      })
+    }
+  } finally {
+    blockedCommands.delete(command)
+    disarm()
+  }
+  if (error) throw error
+}
+
 /** A parsed blocking timeout (`0` = forever) as park milliseconds. */
 export function blockingTimeoutMs(timeoutMs: number): number | undefined {
   return timeoutMs === 0 ? undefined : timeoutMs
+}
+
+/**
+ * `getTimeoutFromObjectOrReply` in milliseconds (XREAD BLOCK, WAIT): any
+ * int64, `0` for no timeout. From 7.2 an end time past LLONG_MAX is out of
+ * range; 6.2 / 7.0 let `tval + now` wrap to an end time that never comes, so
+ * it blocks forever like 0 (see {@link parseBlockingTimeout}).
+ */
+export function parseTimeoutMs(
+  token: Buffer,
+  profile: CompatibilityProfile,
+): number {
+  const ms = parseInt64Token(token, errors.timeoutNotInteger)
+  if (ms < 0n) {
+    throw errors.timeoutNegative()
+  }
+  if (ms > INT64_MAX - BigInt(Date.now())) {
+    if (profile.has('timeout.ms-overflow-check')) {
+      throw errors.timeoutOutOfRange()
+    }
+    return 0
+  }
+  return Number(ms)
 }
 
 /** `value > LLONG_MAX` for a binary float. */

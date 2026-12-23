@@ -15,6 +15,7 @@ const ACL_DRYRUN = FEATURE_GATES['acl.dryrun']
 const CLIENT_NO_EVICT = FEATURE_GATES['client.no-evict']
 const CLIENT_NO_TOUCH = FEATURE_GATES['client.no-touch']
 const CLIENT_SETINFO = FEATURE_GATES['client.setinfo']
+const SCRIPT_SHOW = FEATURE_GATES['script.show']
 const VALKEY_80: VersionGate = { valkey: '8.0.0' }
 const VALKEY_90: VersionGate = { valkey: '9.0.0' }
 // Newer than every preset, so these only matter for a custom
@@ -140,6 +141,30 @@ const CONTAINER_SUBCOMMANDS: Record<
     rewrite: [ALWAYS, 2, 'admin'],
     set: [ALWAYS, -4, 'admin'],
   },
+  latency: {
+    doctor: [ALWAYS, 2, 'admin'],
+    graph: [ALWAYS, 3, 'admin'],
+    help: [ALWAYS, 2],
+    histogram: [ALWAYS, -2, 'admin'],
+    history: [ALWAYS, 3, 'admin'],
+    latest: [ALWAYS, 2, 'admin'],
+    reset: [ALWAYS, -2, 'admin'],
+  },
+  memory: {
+    doctor: [ALWAYS, 2],
+    help: [ALWAYS, 2],
+    'malloc-stats': [ALWAYS, 2],
+    purge: [ALWAYS, 2],
+    stats: [ALWAYS, 2],
+    usage: [ALWAYS, -3],
+  },
+  object: {
+    encoding: [ALWAYS, 3],
+    freq: [ALWAYS, 3],
+    help: [ALWAYS, 2],
+    idletime: [ALWAYS, 3],
+    refcount: [ALWAYS, 3],
+  },
   pubsub: {
     channels: [ALWAYS, -2],
     help: [ALWAYS, 2],
@@ -155,7 +180,7 @@ const CONTAINER_SUBCOMMANDS: Record<
     help: [ALWAYS, 2],
     kill: [ALWAYS, 2],
     load: [ALWAYS, 3],
-    show: [VALKEY_80, 3],
+    show: [SCRIPT_SHOW, 3],
   },
   function: {
     delete: [ALWAYS, 3],

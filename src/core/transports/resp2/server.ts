@@ -18,10 +18,11 @@ export type Resp2ServerOptions = {
   nodeRole?: RedisClusterNodeRole
   /** Address or host name to bind. Defaults to `127.0.0.1` (loopback only). */
   host?: string
+  /** Called with the port (0: none) CONFIG SET port moved the listener to. */
+  onPortChange?: (port: number) => void
 }
 
 export class Resp2Server {
-  readonly server: Server
   /** The host {@link listen} binds, as configured. */
   readonly host: string
 
@@ -29,8 +30,12 @@ export class Resp2Server {
   private readonly executor: CommandExecutor
   private readonly logger?: Pick<Logger, 'error'>
   private readonly nodeRole?: RedisClusterNodeRole
+  private readonly onPortChange?: (port: number) => void
+  private current: Server
+  /** Those {@link movePort} closed whose connections are still open. */
+  private readonly retired = new Set<Server>()
   private readonly sockets = new Set<Socket>()
-  /** The {@link listen} / {@link close} in progress, if any. */
+  /** The {@link listen}, port move or {@link close} in progress, if any. */
   private listening?: Promise<void>
   private closing?: Promise<void>
 
@@ -39,10 +44,20 @@ export class Resp2Server {
     this.executor = options.executor
     this.logger = options.logger
     this.nodeRole = options.nodeRole
+    this.onPortChange = options.onPortChange
     // `||`: Node binds every interface for an empty host.
     this.host = options.host || DEFAULT_HOST
 
-    this.server = createServer({ keepAlive: true })
+    this.current = this.createListener()
+  }
+
+  /** The listening server: another one after a CONFIG SET port. */
+  get server(): Server {
+    return this.current
+  }
+
+  private createListener(): Server {
+    return createServer({ keepAlive: true })
       .on('error', err => {
         // A failed listen() rejects with this error instead.
         if (!this.listening) {
@@ -57,7 +72,11 @@ export class Resp2Server {
    * it starts the server again on the same state, data included.
    */
   listen(port?: number): Promise<void> {
-    const listening = this.bind(port).finally(() => {
+    return this.whileListening(this.bind(port))
+  }
+
+  private whileListening(work: Promise<void>): Promise<void> {
+    const listening = work.finally(() => {
       if (this.listening === listening) {
         this.listening = undefined
       }
@@ -76,22 +95,58 @@ export class Resp2Server {
       await this.closing
     }
 
-    await new Promise<void>((resolve, reject) => {
+    await this.bindServer(this.server, port, () => {
+      const startPort = this.getPort()
+      this.state.reopen()
+      this.state.listenAddress = { host: this.host, port: startPort }
+      this.state.listener = {
+        startPort,
+        move: to => this.whileListening(this.movePort(to)),
+      }
+    })
+  }
+
+  private bindServer(
+    server: Server,
+    port: number,
+    onBound: () => void,
+  ): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
       const onError = (err: Error) => {
-        this.server.removeListener('listening', onListening)
+        server.removeListener('listening', onListening)
         reject(err)
       }
       const onListening = () => {
-        this.server.removeListener('error', onError)
-        this.state.reopen()
-        this.state.listenAddress = { host: this.host, port: this.getPort() }
+        server.removeListener('error', onError)
+        onBound()
         resolve()
       }
 
-      this.server.once('error', onError)
-      this.server.once('listening', onListening)
-      this.server.listen(port, this.host)
+      server.once('error', onError)
+      server.once('listening', onListening)
+      server.listen(port, this.host)
     })
+  }
+
+  /**
+   * CONFIG SET port (`changeListener`, redis@7.2.4:src/server.c:6457): the
+   * old listener closes, its connections stay open. Port 0 listens nowhere.
+   */
+  private async movePort(port: number): Promise<void> {
+    if (this.closing) {
+      throw new Error('Server is closing')
+    }
+
+    const next = this.createListener()
+    if (port !== 0) {
+      await this.bindServer(next, port, () => {})
+    }
+    const old = this.current
+    this.current = next
+    this.retired.add(old)
+    old.close(() => this.retired.delete(old))
+    this.state.listenAddress = { host: this.host, port }
+    this.onPortChange?.(port)
   }
 
   /**
@@ -121,13 +176,16 @@ export class Resp2Server {
       await this.listening.catch(() => {})
     }
 
-    await new Promise<void>(resolve => {
-      // The only error Node reports here is ERR_SERVER_NOT_RUNNING.
-      this.server.close(() => resolve())
-      for (const socket of this.sockets) {
-        socket.destroy()
-      }
-    })
+    this.state.listener = undefined
+    const closed = [this.server, ...this.retired].map(
+      server =>
+        // The only error Node reports here is ERR_SERVER_NOT_RUNNING.
+        new Promise<void>(resolve => server.close(() => resolve())),
+    )
+    for (const socket of this.sockets) {
+      socket.destroy()
+    }
+    await Promise.all(closed)
     this.state.close()
   }
 

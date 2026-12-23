@@ -10,7 +10,7 @@ import {
 import clusterKeySlot from 'cluster-key-slot'
 import {
   directNodeRedisOptions,
-  SocketlessUnsupportedError,
+  openSocketlessNodeRedisClient,
 } from './test-config'
 import { errorWithMessage } from '../tests/shared-test-helpers'
 export {
@@ -273,20 +273,23 @@ export async function connectToNodeRedisEndpoint(
   endpoint: RedisEndpoint,
   options: { RESP?: 2 | 3 } = {},
 ): Promise<RedisClientType> {
-  // The socketless node-redis facade's nodes have no port to dial (their
-  // `slots` / CLUSTER SLOTS report a synthetic one), and node-redis would keep
-  // retrying it until the test timed out. Refuse at once instead.
-  if (process.env.TEST_BACKEND === 'socketless') {
-    throw new SocketlessUnsupportedError(
-      `a direct node-redis connection to ${endpoint.host}:${endpoint.port} — it needs a TCP port`,
-    )
-  }
-  const client = createClient({
-    url: `redis://${endpoint.host}:${endpoint.port}`,
-    ...options,
-  }) as RedisClientType
+  // The socketless facade's nodes have no port to dial: their client comes
+  // from the cluster facade.
+  const socketless = await openSocketlessNodeRedisClient(
+    endpoint.host,
+    endpoint.port,
+    options,
+  )
+  const client =
+    socketless ??
+    (createClient({
+      url: `redis://${endpoint.host}:${endpoint.port}`,
+      ...options,
+    }) as RedisClientType)
   client.on('error', () => {})
-  await client.connect()
+  if (!client.isOpen) {
+    await client.connect()
+  }
   return client
 }
 
@@ -309,11 +312,6 @@ export function findNodeRedisSlotOwner(
   key: string | Buffer,
 ): RedisEndpoint {
   const slot = clusterKeySlot(key)
-  // Name the missing topology outright rather than fail on `undefined[slot]`:
-  // the socketless node-redis facade has no `slots` (see known-gaps.ts).
-  if (!cluster.slots) {
-    throw new Error('cluster.slots is not available on this cluster client')
-  }
   const shard = cluster.slots[slot]
   if (!shard) {
     throw new Error(`No Redis Cluster slot owner found for slot ${slot}`)
@@ -467,6 +465,11 @@ export function scriptCallRejection(script: string, message: string): string {
   return activeProfile === 'redis-6.2'
     ? `ERR Error running script (call to f_${sha}): @user_script:1: @user_script: 1: ${message}`
     : `${message} script: ${sha}, on @user_script:1.`
+}
+
+/** `value` as a pattern that matches exactly it. */
+export function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
 /**

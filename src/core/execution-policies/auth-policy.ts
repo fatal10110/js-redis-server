@@ -7,7 +7,8 @@ import { RedisResult } from '../redis-result'
 /**
  * Commands a client may issue before authenticating on a password-protected
  * server. Mirrors Redis' `no-auth` command flag: AUTH/HELLO let the client
- * authenticate, RESET clears connection state, QUIT closes the connection.
+ * authenticate, RESET clears connection state (from 7.0, `reset.no-auth`: 6.2
+ * refuses it too), QUIT closes the connection.
  * Everything else (including PING) is rejected with NOAUTH until the client
  * authenticates.
  */
@@ -47,7 +48,11 @@ function refuseUnauthenticated(
     return
   }
 
-  if (definition && NO_AUTH_COMMANDS.has(definition.name)) {
+  if (
+    definition &&
+    NO_AUTH_COMMANDS.has(definition.name) &&
+    (definition.name !== 'reset' || ctx.executor.profile.has('reset.no-auth'))
+  ) {
     return
   }
 

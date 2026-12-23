@@ -4,6 +4,18 @@ import type { RedisResult } from '../redis-result'
 
 export type PolicyResult = RedisResult | void
 
+/** What a policy tells the executor about a command it lets run. */
+export type CommandDispatch = {
+  /** CLIENT PAUSE held the command back before it ran. */
+  postponed?: boolean
+  /**
+   * On a cluster node, the slot the command counts for in CLUSTER SLOT-STATS:
+   * its keys', when they share one, or for EXEC its queue's. Set even when the
+   * command is then redirected, and only while the slots are counted.
+   */
+  slot?: number
+}
+
 export interface ExecutionPolicy {
   readonly name: string
 
@@ -39,14 +51,19 @@ export interface ExecutionPolicy {
   beforeExecute?(
     plan: CommandPlan,
     ctx: RedisExecutionContext,
+    dispatch: CommandDispatch,
   ): PolicyResult | Promise<PolicyResult>
 }
 
 export { createTransactionPolicy } from './transaction-policy'
 export { createAuthPolicy } from './auth-policy'
+export { createProtectedCommandPolicy } from './protected-command-policy'
 export { createNoMultiPolicy } from './no-multi-policy'
 export { createSubscribedModePolicy } from './subscribed-policy'
 export { createMonitorClientPolicy } from './monitor-client-policy'
 export { createClientPausePolicy } from './client-pause-policy'
 export type { ClusterPolicyOptions } from './cluster-policy'
-export { createClusterPolicy } from './cluster-policy'
+export {
+  createClusterCommandPolicy,
+  createClusterPolicy,
+} from './cluster-policy'

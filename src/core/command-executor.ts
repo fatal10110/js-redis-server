@@ -5,7 +5,11 @@ import { failsTableArity, lookupTableArity } from './command-arity'
 import { parseCommandArgs } from './command-schema'
 import { rawCommandKeys } from './key-specs'
 import { announceKeyMisses } from './keyspace-read-lookups'
-import type { ExecutionPolicy } from './execution-policies'
+import type { CommandDispatch, ExecutionPolicy } from './execution-policies'
+import {
+  accountSlotStats,
+  type SlotStatsAccount,
+} from './slot-stats-accounting'
 import {
   ExecCommandAbortError,
   RedisCommandError,
@@ -213,7 +217,7 @@ export class CommandExecutor {
 
     return subcommandKnown
       ? `${definition.name}|${asciiLowerCase(rawArgs[0].toString('latin1'))}`
-      : definition.name
+      : (definition.introspection?.name ?? definition.name)
   }
 
   /**
@@ -382,7 +386,9 @@ export class CommandExecutor {
   ): Promise<RedisResult> {
     const monitorCtx = createMonitorDeferredContext(ctx)
     const monitor: MonitorDispatch = {}
+    monitor.slotStats = accountSlotStats(plan, monitorCtx, monitor)
     const result = await this.executePlanInternal(plan, monitorCtx, monitor)
+    monitor.slotStats?.finish(result)
     publishMonitorEvent(plan, monitorCtx, result, monitor)
     flushDeferredMonitorEvents(monitorCtx)
     return result
@@ -395,7 +401,7 @@ export class CommandExecutor {
   ): Promise<RedisResult> {
     try {
       for (const policy of this.policies) {
-        const policyResult = await policy.beforeExecute?.(plan, ctx)
+        const policyResult = await policy.beforeExecute?.(plan, ctx, monitor)
         if (policyResult) {
           monitor.rejected = refusedUnseen(policy, plan)
           return applyPolicyShortCircuit(plan, ctx, policyResult)
@@ -403,17 +409,19 @@ export class CommandExecutor {
       }
 
       this.stampMonitorAtDispatch(plan, ctx, monitor)
+      monitor.slotStats?.called()
 
       if (plan.deferredError) {
         throw plan.deferredError
       }
 
-      announceKeyMisses(plan, ctx)
+      const commandCtx = withMutationOrigin(
+        plan,
+        withMonitorFedAtPark(plan, ctx, monitor),
+      )
+      announceKeyMisses(plan, commandCtx)
       try {
-        return await plan.definition.execute(
-          plan.args,
-          withMutationOrigin(plan, withMonitorFedAtPark(plan, ctx, monitor)),
-        )
+        return await plan.definition.execute(plan.args, commandCtx)
       } finally {
         rememberTrackedKeys(plan, ctx)
       }
@@ -438,7 +446,9 @@ export class CommandExecutor {
   executePlanSync(plan: CommandPlan, ctx: RedisExecutionContext): RedisResult {
     const monitorCtx = createMonitorDeferredContext(ctx)
     const monitor: MonitorDispatch = {}
+    monitor.slotStats = accountSlotStats(plan, monitorCtx, monitor)
     const result = this.executePlanSyncInternal(plan, monitorCtx, monitor)
+    monitor.slotStats?.finish(result)
     publishMonitorEvent(plan, monitorCtx, result, monitor)
     flushDeferredMonitorEvents(monitorCtx)
     return result
@@ -451,7 +461,7 @@ export class CommandExecutor {
   ): RedisResult {
     try {
       for (const policy of this.policies) {
-        const policyResult = policy.beforeExecute?.(plan, ctx)
+        const policyResult = policy.beforeExecute?.(plan, ctx, monitor)
         if (isThenable(policyResult)) {
           throw new RedisCommandError(
             `Execution policy '${policy.name}' beforeExecute hook cannot run asynchronously from scripts`,
@@ -464,18 +474,20 @@ export class CommandExecutor {
       }
 
       this.stampMonitorAtDispatch(plan, ctx, monitor)
+      monitor.slotStats?.called()
 
       if (plan.deferredError) {
         throw plan.deferredError
       }
 
       assertSyncCommandDefinition(plan)
-      announceKeyMisses(plan, ctx)
+      const commandCtx = withMutationOrigin(plan, ctx)
+      announceKeyMisses(plan, commandCtx)
 
       try {
         return assertSyncCommandResult(
           plan,
-          plan.definition.execute(plan.args, withMutationOrigin(plan, ctx)),
+          plan.definition.execute(plan.args, commandCtx),
         )
       } finally {
         rememberTrackedKeys(plan, ctx)
@@ -548,13 +560,16 @@ export class CommandExecutor {
 /**
  * What one command's run tells MONITOR beyond its result: whether a policy
  * refused it the way `processCommand` does (never fed), the line already
- * stamped at dispatch for a command Redis feeds from inside its proc, and
- * whether the command was already offered to the feed (when it blocked).
+ * stamped at dispatch for a command Redis feeds from inside its proc, whether
+ * the command was already offered to the feed (when it blocked), and whether
+ * CLIENT PAUSE postponed it (see {@link hiddenAsPostponed}).
  */
-type MonitorDispatch = {
+type MonitorDispatch = CommandDispatch & {
   rejected?: boolean
   event?: RedisMonitorCommandEvent
   fed?: boolean
+  /** Counts the command for CLUSTER SLOT-STATS, where that is on. */
+  slotStats?: SlotStatsAccount
 }
 
 /** What a monitor line needs of a plan: a refused EXEC never gets a full one. */
@@ -587,9 +602,11 @@ function withMonitorFedAtPark(
   ctx: RedisExecutionContext,
   monitor: MonitorDispatch,
 ): RedisExecutionContext {
+  const ctxPark: ParkHandler = request => ctx.park(request)
+  const wait = monitor.slotStats?.watchPark(ctxPark) ?? ctxPark
   const park: ParkHandler = request => {
     feedMonitor(plan, ctx, monitor)
-    return ctx.park(request)
+    return wait(request)
   }
   return Object.create(ctx, {
     park: { value: park, enumerable: true, writable: true, configurable: true },
@@ -634,7 +651,10 @@ function feedMonitor(
   }
 
   monitor.fed = true
-  if (!monitorFeedActive(plan, ctx)) {
+  if (
+    !monitorFeedActive(plan, ctx) ||
+    hiddenAsPostponed(monitor, ctx.server.profile)
+  ) {
     return
   }
 
@@ -646,6 +666,24 @@ function feedMonitor(
   }
 
   ctx.server.monitorFeed.publish(event)
+}
+
+/**
+ * On some versions `call()` takes a command CLIENT PAUSE postponed for one it
+ * already fed when it blocked, and leaves it out of MONITOR for good
+ * (`CMD_CALL_REPROCESSING`, redis@7.2.4:src/server.c:3837, 4159, 3580; #776).
+ * A script command still shows: it feeds itself, so its line is stamped.
+ */
+function hiddenAsPostponed(
+  monitor: MonitorDispatch,
+  profile: CompatibilityProfile,
+): boolean {
+  return (
+    monitor.postponed === true &&
+    monitor.event === undefined &&
+    profile.has('monitor.skips-postponed') &&
+    !profile.has('monitor.skips-postponed-fixed')
+  )
 }
 
 function createMonitorDeferredContext(
@@ -857,6 +895,15 @@ function rememberTrackedKeys(
 
 const READONLY_SCRIPT_COMMANDS = new Set(['eval_ro', 'evalsha_ro', 'fcall_ro'])
 
+/** Whether a command's lookups count as access; CLIENT NO-TOUCH spares TOUCH. */
+function touchesKeys(
+  { name, noTouch }: CommandPlan['definition'],
+  { session }: RedisExecutionContext,
+): boolean {
+  if (noTouch) return false
+  return !session.attributes.noTouch || name === 'touch'
+}
+
 function withMutationOrigin(
   plan: CommandPlan,
   ctx: RedisExecutionContext,
@@ -870,7 +917,12 @@ function withMutationOrigin(
         const db = ctx.db
         if (db !== base || !view) {
           base = db
-          view = db.withOrigin(definition, ctx.session, ctx.inScript === true)
+          view = db.withOrigin(
+            definition,
+            ctx.session,
+            ctx.inScript === true,
+            touchesKeys(definition, ctx),
+          )
         }
         return view
       },

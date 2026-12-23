@@ -331,11 +331,14 @@ export class ClientTrackingTable {
   /**
    * Call once `session`'s command is done: ends a CLIENT CACHING given for it
    * (except inside MULTI, or for a CLIENT command), and returns the delivery
-   * of the invalidations its own command caused, to run after its reply.
+   * of the invalidations its own command caused, to run after its reply. When
+   * that reply `closes` the connection nothing follows it there: only a
+   * REDIRECT client still gets them.
    */
   afterCommand(
     session: RedisClientSession,
     clientCommand: boolean,
+    closes: boolean,
   ): (() => void) | undefined {
     const state = this.states.get(session)
     if (state?.caching && session.mode !== 'transaction' && !clientCommand) {
@@ -350,7 +353,7 @@ export class ClientTrackingTable {
       for (const payload of pending) {
         // Past the reply: skip the holds that would queue them behind the
         // command's other held pushes.
-        this.send(session, payload === null ? null : [payload], true)
+        this.send(session, payload === null ? null : [payload], true, closes)
       }
     }
   }
@@ -512,12 +515,14 @@ export class ClientTrackingTable {
    * A RESP3 connection gets an `invalidate` push; a RESP2 redirect target
    * subscribed to anything gets it as a `__redis__:invalidate` message; any
    * other RESP2 connection gets nothing. A flush's null is spelled in the
-   * tracker's protocol, whoever receives it.
+   * tracker's protocol, whoever receives it. With `redirectOnly`, `tracker`
+   * itself gets nothing.
    */
   private send(
     tracker: RedisClientSession,
     keys: InvalidationPayload,
     beforeReply = false,
+    redirectOnly = false,
   ): void {
     const state = this.states.get(tracker)
     const trackerProtocol = tracker.protocolVersion
@@ -527,7 +532,7 @@ export class ClientTrackingTable {
       const redirect = findClientById(this.connectedClients(), state.redirect)
       if (!redirect) {
         state.brokenRedirect = true
-        if (trackerProtocol === 3) {
+        if (trackerProtocol === 3 && !redirectOnly) {
           tracker.enqueuePush(
             RedisResult.create(
               RedisValue.push('tracking-redir-broken', [
@@ -540,6 +545,8 @@ export class ClientTrackingTable {
       }
       target = redirect
       redirected = true
+    } else if (redirectOnly) {
+      return
     }
 
     const payload = encodePayload(keys, trackerProtocol)

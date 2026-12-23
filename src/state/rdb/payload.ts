@@ -3,14 +3,14 @@
 //   <RDB type byte> <rdbSaveObject body> <RDB version, 2 bytes LE> <CRC-64, 8 bytes LE>
 //
 // The body is what each profile's rdb.c writes for the encoding a real
-// server would hold the value in. The mock keeps an encoding only for sets
-// (intset) and sorted sets (listpack / skiplist); for lists, hashes and the
-// rest of the set encodings it is derived from the current content and the
-// encoding limits in CONFIG, as a key written by plain appends would be held.
-// A real key whose history converted it (a hash that once grew past
-// hash-max-listpack-entries, a list trimmed back below a node, a stream with
-// XDEL tombstones) may DUMP to other bytes on a real server; RESTORE reads
-// every encoding either way. Reusable by MIGRATE.
+// server would hold the value in. Hashes, sets and sorted sets record that
+// encoding, so one that shrank after a conversion is still written as a
+// hashtable or skiplist (#732), and a listpackex left without field TTLs as a
+// listpackex (#734). For lists and streams it is derived from the current
+// content and the encoding limits in CONFIG, as a key written by plain appends
+// would be held: a list trimmed back below a node or a stream with XDEL
+// tombstones may DUMP to other bytes on a real server. RESTORE reads every
+// encoding either way. Reusable by MIGRATE.
 
 import type { CompatibilityProfile } from '../../core/compatibility'
 import {
@@ -23,6 +23,7 @@ import type {
   RedisHashData,
   RedisHashField,
   RedisListData,
+  RedisListNode,
   RedisSetData,
   RedisSortedSetData,
   RedisSortedSetMember,
@@ -36,7 +37,13 @@ import type {
   StreamId,
 } from '../data-types'
 import { createSetData } from '../data-types'
-import { addSetMember, intsetValue } from '../set-encoding'
+import {
+  firstHashFieldExpiry,
+  hashEncoding,
+  hashMinExpire,
+  placeHashField,
+} from '../hash-encoding'
+import { addSetMember, intsetValue, setEncoding } from '../set-encoding'
 import {
   streamEstimateEntriesRead,
   type StreamLagRules,
@@ -51,6 +58,16 @@ import {
   streamFieldNames,
   streamMasterElements,
 } from '../stream-nodes'
+import { readVectorSet, writeVectorSet } from './vector-set'
+import {
+  builtList,
+  builtQuicklist,
+  isLargeListElement,
+  nodeExceedsLimit,
+  packedListNode,
+  plainListNode,
+  type ListEncodingRules,
+} from '../list-encoding'
 import { zsetEncoding } from '../zset-encoding'
 import { crc64 } from './crc64'
 import { RdbFormatError } from './format-error'
@@ -80,6 +97,8 @@ export const RDB_TYPE = Object.freeze({
   ZSET: 3,
   HASH: 4,
   ZSET_2: 5,
+  /** A module's value; the vector set is the only one there is. */
+  MODULE_2: 7,
   HASH_ZIPMAP: 9,
   LIST_ZIPLIST: 10,
   SET_INTSET: 11,
@@ -113,6 +132,8 @@ export type RdbFormat = {
   readonly plainLargeListElements: boolean
   /** Hash field TTLs: Redis 7.4's types 24 / 25, Valkey 9.0's type 22. */
   readonly hashFieldExpiry: 'redis' | 'valkey' | null
+  /** Redis 8.0's vectorset module. */
+  readonly vectorSets: boolean
   /**
    * Valkey 9.0 `rdbIsVersionAccepted()`: versions 1-11 and its own 80 only;
    * every other server accepts any version up to its own.
@@ -136,6 +157,7 @@ export function rdbFormatFor(profile: CompatibilityProfile): RdbFormat {
     listpackSets: v11,
     plainLargeListElements: profile.has('list.large-element-plain-node'),
     hashFieldExpiry: v80 ? 'valkey' : v12 ? 'redis' : null,
+    vectorSets: profile.has('rdb.vector-sets'),
     foreignVersionRange: v80,
     doubles: profile,
     streamLag: {
@@ -237,6 +259,7 @@ export function deserializeValue(
 
 function typeKnown(type: number, format: RdbFormat): boolean {
   if ((type >= 0 && type <= 5) || (type >= 9 && type <= 15)) return true
+  if (type === RDB_TYPE.MODULE_2) return format.vectorSets
   if (type >= 16 && type <= 19) return format.listpacks
   if (type === 20 || type === 21) return format.listpackSets
   if (type === RDB_TYPE.VALKEY_HASH_2)
@@ -266,32 +289,50 @@ export function serializeValue(
       writeList(w, value, format, limits)
       break
     case 'set':
-      writeSet(w, value, format, limits)
+      writeSet(w, value, format)
       break
     case 'zset':
       writeZset(w, value, format)
       break
     case 'hash':
-      writeHash(w, value, format, limits)
+      writeHash(w, value, format)
       break
     case 'stream':
       writeStream(w, value, format, limits)
+      break
+    case 'vectorset':
+      writeVectorSet(w.byte(RDB_TYPE.MODULE_2), value)
       break
   }
   return w.toBuffer()
 }
 
-const OPTIMIZATION_LEVEL = [4096, 8192, 16384, 32768, 65536]
-const SIZE_SAFETY_LIMIT = 8192
-const SIZE_ESTIMATE_OVERHEAD = 8
-
-/** `quicklistNodeExceedsLimit()` for `list-max-listpack-size` `fill`. */
-function nodeExceedsLimit(fill: number, size: number, count: number): boolean {
-  if (fill < 0) {
-    return size > OPTIMIZATION_LEVEL[Math.min(-fill - 1, 4)]
+/**
+ * `rdbSavedObjectLen()`: the length of a serialized value as the real servers
+ * count it, without the type byte. They also leave out the deadlines of a hash
+ * with field TTLs: the one ahead of Redis's types 24 / 25, and the one of each
+ * field in Valkey's type 22.
+ */
+export function savedObjectLength(
+  value: StoredView<RedisDataValue>,
+  format: RdbFormat,
+  limits: EncodingLimits = DEFAULT_ENCODING_LIMITS,
+): number {
+  const payload = serializeValue(value, format, limits)
+  const length = payload.length - 1
+  if (value.type !== 'hash') return length
+  switch (payload[0]) {
+    case RDB_TYPE.HASH_METADATA:
+    case RDB_TYPE.HASH_LISTPACK_EX:
+      return length - 8
+    case RDB_TYPE.VALKEY_HASH_2:
+      return length - 8 * value.fields.size
+    default:
+      return length
   }
-  return size > SIZE_SAFETY_LIMIT || count > fill
 }
+
+const SIZE_ESTIMATE_OVERHEAD = 8
 
 /**
  * The quicklist nodes RPUSH builds for `values`: an element joins the tail
@@ -326,11 +367,7 @@ function quicklistNodes(
     } else if (listpackPhase && nodeExceedsLimit(fill, emptyBytes + len, 1)) {
       listpackPhase = false
     }
-    const large =
-      format.plainLargeListElements &&
-      (fill < 0
-        ? len > OPTIMIZATION_LEVEL[Math.min(-fill - 1, 4)]
-        : len > SIZE_SAFETY_LIMIT)
+    const large = format.plainLargeListElements && isLargeListElement(fill, len)
     if (large) {
       nodes.push({ plain: true, values: [value] })
       node = null
@@ -358,6 +395,21 @@ function quicklistNodes(
     }
   }
   return nodes
+}
+
+/** The nodes RPUSH builds for `values`, as their lengths and sizes. */
+export function quicklistNodeSizes(
+  values: readonly Buffer[],
+  format: RdbFormat,
+  limits: EncodingLimits,
+): RedisListNode[] {
+  const pack = format.listpacks ? encodeListpack : encodeZiplist
+  return quicklistNodes(values, format, limits.listMaxListpackSize).map(
+    node => ({
+      count: node.values.length,
+      bytes: node.plain ? node.values[0].length : pack(node.values).length,
+    }),
+  )
 }
 
 function ziplistEntryLength(value: Buffer, prevEntry: number): number {
@@ -391,20 +443,17 @@ function writeSet(
   w: RdbWriter,
   set: StoredView<RedisSetData>,
   format: RdbFormat,
-  limits: EncodingLimits,
 ): void {
   const members = Array.from(set.members.values())
-  if (set.intset) {
+  const encoding = setEncoding(set)
+  if (encoding === 'intset') {
     const values = members.map(member => intsetValue(member) ?? 0n)
     values.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
     w.byte(RDB_TYPE.SET_INTSET).string(encodeIntset(values))
     return
   }
-  if (
-    format.listpackSets &&
-    members.length <= limits.setMaxListpackEntries &&
-    members.every(member => member.length <= limits.setMaxListpackValue)
-  ) {
+  // Before 7.2 every set that is not an intset is a hashtable.
+  if (format.listpackSets && encoding === 'listpack') {
     w.byte(RDB_TYPE.SET_LISTPACK).string(encodeListpack(members))
     return
   }
@@ -475,36 +524,28 @@ function writeHash(
   w: RdbWriter,
   hash: StoredView<RedisHashData>,
   format: RdbFormat,
-  limits: EncodingLimits,
 ): void {
   const fields = Array.from(hash.fields.values())
-  const fitsListpack =
-    fields.length <= limits.hashMaxListpackEntries &&
-    fields.every(
-      f =>
-        f.field.length <= limits.hashMaxListpackValue &&
-        f.value.length <= limits.hashMaxListpackValue,
-    )
-  const withTtl = fields.some(f => f.expiresAt !== undefined)
+  const encoding = hashEncoding(hash)
+
+  if (encoding === 'listpackex') {
+    const elements = fields.flatMap((f): PackedElement[] => [
+      f.field,
+      f.value,
+      BigInt(f.expiresAt ?? 0),
+    ])
+    w.byte(RDB_TYPE.HASH_LISTPACK_EX).millis(hashMinExpire(hash) ?? 0)
+    w.string(encodeListpack(elements))
+    return
+  }
+
+  const deadlines = fields.flatMap(f =>
+    f.expiresAt === undefined ? [] : [BigInt(f.expiresAt)],
+  )
+  const withTtl = deadlines.length > 0
 
   if (withTtl && format.hashFieldExpiry === 'redis') {
-    const timed = fields
-      .flatMap(f =>
-        f.expiresAt === undefined ? [] : [{ ...f, at: BigInt(f.expiresAt) }],
-      )
-      .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
-    const minExpire = timed[0].at
-    if (fitsListpack) {
-      // A listpackEx keeps fields ordered by expiry, those without one last.
-      const untimed = fields.filter(f => f.expiresAt === undefined)
-      const elements: PackedElement[] = []
-      for (const f of [...timed, ...untimed]) {
-        elements.push(f.field, f.value, BigInt(f.expiresAt ?? 0))
-      }
-      w.byte(RDB_TYPE.HASH_LISTPACK_EX).millis(minExpire)
-      w.string(encodeListpack(elements))
-      return
-    }
+    const minExpire = deadlines.reduce((a, b) => (b < a ? b : a))
     w.byte(RDB_TYPE.HASH_METADATA).millis(minExpire).len(fields.length)
     for (const f of fields) {
       w.len(
@@ -525,7 +566,7 @@ function writeHash(
     return
   }
 
-  if (fitsListpack) {
+  if (encoding === 'listpack') {
     const elements = fields.flatMap(f => [f.field, f.value])
     if (format.listpacks) {
       w.byte(RDB_TYPE.HASH_LISTPACK).string(encodeListpack(elements))
@@ -689,33 +730,48 @@ function loadObject(
     case RDB_TYPE.STRING:
       return { type: 'string', value: r.string() }
 
+    case RDB_TYPE.MODULE_2:
+      return readVectorSet(r)
+
     case RDB_TYPE.LIST: {
       const n = r.len()
       const values: Buffer[] = []
       for (let i = 0; i < n; i++) values.push(r.string())
-      return buildList(values)
+      return buildList(values, listRules(format, limits))
     }
-    case RDB_TYPE.LIST_ZIPLIST:
-      return buildList(decodeZiplist(r.string()).map(elementBytes))
+    case RDB_TYPE.LIST_ZIPLIST: {
+      const values = decodeZiplist(r.string()).map(elementBytes)
+      if (values.length === 0) throw new RdbFormatError()
+      // The one list type rdbLoadObject() never turns into a listpack.
+      return builtQuicklist(values, listRules(format, limits))
+    }
     case RDB_TYPE.LIST_QUICKLIST:
     case RDB_TYPE.LIST_QUICKLIST_2: {
       const n = r.len()
       const values: Buffer[] = []
+      const nodes: RedisListNode[] = []
+      const addPacked = (elements: Buffer[]) => {
+        if (elements.length === 0) return
+        nodes.push(packedListNode(elements))
+        values.push(...elements)
+      }
       for (let i = 0; i < n; i++) {
         if (type === RDB_TYPE.LIST_QUICKLIST) {
-          values.push(...decodeZiplist(r.string()).map(elementBytes))
+          addPacked(decodeZiplist(r.string()).map(elementBytes))
           continue
         }
         const container = r.len()
         if (container === 1) {
-          values.push(r.string()) // QUICKLIST_NODE_CONTAINER_PLAIN
+          const value = r.string() // QUICKLIST_NODE_CONTAINER_PLAIN
+          nodes.push(plainListNode(value))
+          values.push(value)
         } else if (container === 2) {
-          values.push(...decodeListpack(r.string()).map(elementBytes))
+          addPacked(decodeListpack(r.string()).map(elementBytes))
         } else {
           throw new RdbFormatError()
         }
       }
-      return buildList(values)
+      return buildList(values, listRules(format, limits), nodes)
     }
 
     case RDB_TYPE.SET: {
@@ -804,7 +860,7 @@ function loadObject(
         true,
       )
     case RDB_TYPE.HASH_LISTPACK_EX: {
-      r.millis() // the minimum expiry, recomputed from the fields
+      r.millis() // the registered deadline: real servers read the first field's
       const elements = decodeListpack(r.string())
       if (elements.length % 3 !== 0) throw new RdbFormatError()
       const fields: RedisHashField[] = []
@@ -817,7 +873,7 @@ function loadObject(
           expiresAt: ttl === 0n ? undefined : exactInt64(ttl),
         })
       }
-      return buildHash(fields, limits, true)
+      return asListpackex(buildHash(fields, limits, true))
     }
     case RDB_TYPE.HASH_METADATA: {
       const minExpire = r.millis()
@@ -833,7 +889,15 @@ function loadObject(
           expiresAt: ttl === 0n ? undefined : exactInt64(minExpire + ttl - 1n),
         })
       }
-      return buildHash(fields, limits)
+      const hash = buildHash(fields, limits)
+      if (hash.encoding === 'hashtable') return hash
+      const ordered: RedisHashData = {
+        type: 'hash',
+        fields: new Map(),
+        encoding: 'listpackex',
+      }
+      for (const field of fields) placeHashField(ordered, field)
+      return asListpackex(ordered)
     }
     case RDB_TYPE.VALKEY_HASH_2: {
       const n = r.len()
@@ -880,9 +944,24 @@ function pairsOf(elements: readonly Buffer[]): RedisHashField[] {
   return fields
 }
 
-function buildList(values: Buffer[]): RedisListData {
+function buildList(
+  values: Buffer[],
+  rules: ListEncodingRules,
+  nodes?: RedisListNode[],
+): RedisListData {
   if (values.length === 0) throw new RdbFormatError()
-  return { type: 'list', values }
+  return builtList(values, rules, nodes)
+}
+
+function listRules(
+  format: RdbFormat,
+  limits: EncodingLimits,
+): ListEncodingRules {
+  return {
+    listpack: format.listpackSets,
+    maxListpackSize: limits.listMaxListpackSize,
+    plainLargeElements: format.plainLargeListElements,
+  }
 }
 
 function buildSet(members: readonly Buffer[]): RedisSetData {
@@ -954,6 +1033,19 @@ function buildHash(
     type: 'hash',
     fields: map,
     encoding: converts ? 'hashtable' : 'listpack',
+  }
+}
+
+/**
+ * A small hash loaded from a type with field TTLs is a listpackex, with or
+ * without any, and RESTORE registers the deadline of its first field.
+ */
+function asListpackex(hash: RedisHashData): RedisHashData {
+  if (hash.encoding === 'hashtable') return hash
+  return {
+    ...hash,
+    encoding: 'listpackex',
+    minExpire: firstHashFieldExpiry(hash),
   }
 }
 

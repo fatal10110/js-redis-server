@@ -3,7 +3,12 @@ import assert from 'node:assert'
 import { Cluster } from 'ioredis'
 import { TestRunner } from '../test-config'
 import { commandFrame, errorWithMessage } from '../utils'
-import { legacy, subcommandArity, unknownSubcommand } from '../profile-wording'
+import {
+  DOCS,
+  legacy,
+  subcommandArity,
+  unknownSubcommand,
+} from '../profile-wording'
 import {
   RawRedisConnection,
   respMapGet,
@@ -106,17 +111,18 @@ describe(`COMMAND integration (${testRunner.getBackendName()})`, () => {
       assert.strictEqual(docs[0], 'echo')
 
       const echoDocs = docs[1] as unknown[]
-      assertMapEntry(echoDocs, 'summary', 'Returns the given string.')
+      assertMapEntry(echoDocs, 'summary', DOCS.echo)
       assertMapEntry(echoDocs, 'since', '1.0.0')
       assertMapEntry(echoDocs, 'group', 'connection')
       assertMapEntry(echoDocs, 'complexity', 'O(1)')
 
       const args = resp2MapGet(echoDocs, 'arguments') as unknown[][]
-      assert.strictEqual(args.length, 1)
-      // `display_text` is not asserted: real 7.2+ sends it, but no command in
-      // this repo emits it yet (tracked as a follow-up).
-      assertMapEntry(args[0], 'name', 'message')
-      assertMapEntry(args[0], 'type', 'string')
+      assert.deepStrictEqual(args, [
+        [
+          ...['name', 'message', 'type', 'string'],
+          ...(DOCS.displayText ? ['display_text', 'message'] : []),
+        ],
+      ])
     },
   )
 
@@ -177,7 +183,7 @@ describe(`COMMAND integration (${testRunner.getBackendName()})`, () => {
       assert.strictEqual(docs[0], 'get')
 
       const getDocs = docs[1] as unknown[]
-      assertMapEntry(getDocs, 'summary', 'Returns the string value of a key.')
+      assertMapEntry(getDocs, 'summary', DOCS.get)
       assertMapEntry(getDocs, 'group', 'string')
 
       const unknownDocs = (await redisClient?.command(
@@ -206,10 +212,7 @@ describe(`COMMAND integration (${testRunner.getBackendName()})`, () => {
 
         const getDocs = respMapGet(reply, 'get')
         assert.ok(getDocs instanceof Map)
-        assert.strictEqual(
-          respText(respMapGet(getDocs, 'summary')),
-          'Returns the string value of a key.',
-        )
+        assert.strictEqual(respText(respMapGet(getDocs, 'summary')), DOCS.get)
         assert.strictEqual(respText(respMapGet(getDocs, 'group')), 'string')
 
         const args = respMapGet(getDocs, 'arguments')

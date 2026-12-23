@@ -75,8 +75,28 @@ export class RedisClusterTopology {
   private readonly migratingSlots = new Map<string, Map<number, string>>()
   private readonly importingSlots = new Map<string, Map<number, string>>()
 
+  /** Each master's own `configEpoch`: at first 1, 2, ... in their order. */
+  private readonly configEpochs = new Map<string, number>()
+  /** The cluster's `currentEpoch`, the greatest epoch seen so far. */
+  private latestEpoch = 0
+
   constructor(public readonly nodes: readonly RedisClusterNode[] = []) {
     validateTopology(nodes)
+    for (const node of nodes) {
+      if (node.role === 'master') {
+        this.configEpochs.set(node.id, ++this.latestEpoch)
+      }
+    }
+  }
+
+  get currentEpoch(): number {
+    return this.latestEpoch
+  }
+
+  /** The config epoch a node reports: on a replica, its master's. */
+  configEpoch(node: RedisClusterNode | undefined): number {
+    const masterId = node?.role === 'replica' ? node.masterId : node?.id
+    return this.configEpochs.get(masterId ?? '') ?? 0
   }
 
   calculateSlot(key: Buffer): number {
@@ -202,6 +222,35 @@ export class RedisClusterTopology {
     }
     if (!nodeOwnsSlot(target, slot)) {
       replaceRanges(target.slots, addSlot(target.slots, slot))
+    }
+  }
+
+  /**
+   * Makes a replica a master without slots, a shard of its own. It had no
+   * config epoch assigned, so its own is 0. When another master is still at 0,
+   * the one with the smaller id moves to a new epoch
+   * (`clusterHandleConfigEpochCollision`, valkey@9.0.0 cluster_legacy.c:2302).
+   */
+  promoteReplica(nodeId: string): void {
+    const node = this.getNode(nodeId)
+    if (node?.role !== 'replica') {
+      throw new Error(`Cannot promote ${nodeId}: not a replica`)
+    }
+    node.role = 'master'
+    delete node.masterId
+    // Not emptied in place: the array may be its former master's.
+    node.slots = []
+
+    const rival = this.nodes.find(
+      other =>
+        other !== node &&
+        other.role === 'master' &&
+        this.configEpoch(other) === 0,
+    )
+    this.configEpochs.set(node.id, 0)
+    if (rival) {
+      const mover = rival.id < node.id ? rival : node
+      this.configEpochs.set(mover.id, ++this.latestEpoch)
     }
   }
 

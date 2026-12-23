@@ -152,7 +152,7 @@ function encodeResp2(
     case 'verbatim':
       return encodeBulkString(value.value)
     case 'array':
-      return encodeArray(value.items, profile)
+      return encodeArray(value.items, profile, value.length)
     case 'set':
       return encodeArray(value.items, profile)
     case 'map':
@@ -211,7 +211,7 @@ function encodeResp3(
     case 'verbatim':
       return encodeResp3VerbatimString(verbatimFormatBytes(value), value.value)
     case 'array':
-      return encodeResp3Array(value.items, profile)
+      return encodeResp3Array(value.items, profile, value.length)
     case 'set':
       return encodeResp3Set(value.items, profile)
     case 'map':
@@ -238,9 +238,10 @@ function encodeResp3(
 function encodeArray(
   items: readonly RedisValue[],
   profile: DoubleFormatProfile | undefined,
+  length = items.length,
 ): Buffer {
   return Buffer.concat([
-    Buffer.from(`*${items.length}\r\n`),
+    Buffer.from(`*${length}\r\n`),
     ...items.map(item => encodeResp2(item, profile)),
   ])
 }
@@ -248,9 +249,10 @@ function encodeArray(
 function encodeResp3Array(
   items: readonly RedisValue[],
   profile: DoubleFormatProfile | undefined,
+  length = items.length,
 ): Buffer {
   return Buffer.concat([
-    Buffer.from(`*${items.length}\r\n`),
+    Buffer.from(`*${length}\r\n`),
     ...items.map(item => encodeResp3(item, profile)),
   ])
 }

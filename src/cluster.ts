@@ -6,10 +6,14 @@ import {
   RedisDatabase,
   RedisClusterTopology,
   RedisServerState,
+  type EnableDebugCommand,
   type RedisClusterNode,
   type RedisClusterNodeRole,
   type RedisFunctionLibrary,
   type RedisMutationEvent,
+  type RedisScriptCache,
+  type ReplicationState,
+  type ScriptCacheChange,
   type Unsubscribe,
 } from './state'
 import type { CommandExecutor } from './core/command-executor'
@@ -31,7 +35,10 @@ export type RedisClusterOptions = {
   host?: string
   databasesPerNode?: number
   replicaUpdateDelayMs?: number
+  enableDebugCommand?: EnableDebugCommand
   compatibility?: CompatibilitySpec
+  /** Valkey's `availability-zone` of every node (8.0+ profiles). */
+  availabilityZone?: string
   logger?: Pick<Logger, 'error'>
 }
 
@@ -118,8 +125,10 @@ export function buildClusterNodes(options: RedisClusterOptions): ClusterNodes {
     topology,
     options.databasesPerNode ?? 1,
     options.replicaUpdateDelayMs ?? 0,
+    options.enableDebugCommand,
     profile,
     replicationLinks,
+    options.availabilityZone,
   )
 
   const nodes = topologyNodes.map<ClusterNodePipeline>(node => {
@@ -216,6 +225,8 @@ export type ReplicationLink = {
   close(): void
   /** Undo {@link close}: resync the replica, then follow its master again. */
   reopen(): void
+  /** Close for good: {@link reopen} does nothing any more. */
+  detach(): void
 }
 
 function createClusterNodeStates(
@@ -223,10 +234,13 @@ function createClusterNodeStates(
   topology: RedisClusterTopology,
   databaseCount: number,
   replicaUpdateDelayMs: number,
+  enableDebugCommand: EnableDebugCommand | undefined,
   profile: CompatibilityProfile,
   replicationLinks: ReplicationLink[],
+  availabilityZone?: string,
 ): Map<string, RedisServerState> {
   const states = new Map<string, RedisServerState>()
+  const followedMasters = new Set<RedisServerState>()
 
   for (const node of nodes) {
     states.set(
@@ -234,8 +248,11 @@ function createClusterNodeStates(
       new RedisServerState({
         databaseCount,
         clusterTopology: topology,
+        enableDebugCommand,
         compatibility: profile,
+        availabilityZone,
         activeExpiryIntervalMs: node.role === 'replica' ? false : undefined,
+        replica: node.role === 'replica',
       }),
     )
   }
@@ -251,13 +268,47 @@ function createClusterNodeStates(
       throw new Error(`Replica ${node.id} references missing master state`)
     }
 
-    replicationLinks.push(
-      ...createReplicationLinks(master, replica, replicaUpdateDelayMs),
-    )
+    // Ahead of the first link, so a change is counted before it is sent.
+    if (!followedMasters.has(master)) {
+      followedMasters.add(master)
+      countReplicatedChanges(master)
+    }
+    const links = createReplicationLinks(master, replica, replicaUpdateDelayMs)
+    replicationLinks.push(...links)
+    // For CLUSTER REPLICATE NO ONE.
+    replica.following = {
+      stop: () => links.forEach(link => link.detach()),
+      countOwnChanges: () => countReplicatedChanges(replica),
+    }
   }
 
   RedisServerState.connectClusterNodes(states)
   return states
+}
+
+/** Moves a master's replication offset with each change its replicas get. */
+function countReplicatedChanges(master: RedisServerState): void {
+  const { replication } = master
+  const count = () => replication.moveTo(replication.offset + 1)
+  for (const database of master.databases) {
+    database.subscribe(event => {
+      if (isPropagated(event)) count()
+    })
+  }
+  master.functionRegistry.subscribe(count)
+  if (!master.profile.has('script.load-stays-on-node')) {
+    master.scriptCache.subscribe(count)
+  }
+}
+
+/** Whether real Redis sends its replicas a command for `event`. */
+function isPropagated(event: RedisMutationEvent): boolean {
+  return (
+    !event.unpropagated &&
+    event.type !== 'notify' &&
+    event.type !== 'new' &&
+    event.type !== 'keymiss'
+  )
 }
 
 function createReplicationLinks(
@@ -266,14 +317,16 @@ function createReplicationLinks(
   delayMs: number,
 ): ReplicationLink[] {
   const functions = master.functionRegistry
+  const offsets = { master: master.replication, replica: replica.replication }
   return [
     ...master.databases.map((masterDb, index) => {
       const replicaDb = replica.getDatabase(index)
       return new StateReplicationLink<RedisMutationEvent>(
         () => syncDatabase(masterDb, replicaDb),
         listener => masterDb.subscribe(listener),
-        event => applyReplicationEvent(replicaDb, event),
+        event => replicaDb.applyReplicated(event),
         delayMs,
+        offsets,
       )
     }),
     // FUNCTION LOAD / DELETE / RESTORE / FLUSH replicate like any write.
@@ -283,21 +336,65 @@ function createReplicationLinks(
         functions.subscribe(() => listener({ libraries: functions.list() })),
       ({ libraries }) => replica.functionRegistry.replaceAll(libraries),
       delayMs,
+      offsets,
     ),
+    ...(master.profile.has('script.load-stays-on-node')
+      ? []
+      : [
+          createScriptLink(
+            master.scriptCache,
+            replica.scriptCache,
+            delayMs,
+            offsets,
+          ),
+        ]),
   ]
 }
 
+/**
+ * Redis 6.2: SCRIPT LOAD and SCRIPT FLUSH replicate (an EVAL's script does
+ * not), and a resync brings every script of the master, next to those the
+ * replica has (redis@6.2.14 rdb.c:1304, 2543).
+ */
+function createScriptLink(
+  master: RedisScriptCache,
+  replica: RedisScriptCache,
+  delayMs: number,
+  offsets: ReplicationOffsets,
+): ReplicationLink {
+  return new StateReplicationLink<ScriptCacheChange>(
+    () => master.list().forEach(script => replica.load(script)),
+    listener => master.subscribe(listener),
+    change => {
+      if (change.type === 'load') replica.load(change.script)
+      else replica.flush()
+    },
+    delayMs,
+    offsets,
+  )
+}
+
+/** A full resync; like the RDB load of real Redis, it publishes no event. */
 function syncDatabase(master: RedisDatabase, replica: RedisDatabase): void {
   replica.flush()
   for (const entry of master.entriesSnapshot()) {
-    replica.set(entry.key, entry.value, { expiresAt: entry.expiresAt })
+    replica.set(entry.key, entry.value, {
+      expiresAt: entry.expiresAt,
+      announceNew: false,
+    })
   }
+}
+
+type ReplicationOffsets = {
+  readonly master: ReplicationState
+  readonly replica: ReplicationState
 }
 
 /** Applies every change of a master's state to a replica, `delayMs` later. */
 class StateReplicationLink<TEvent extends object> implements ReplicationLink {
   private unsubscribe?: Unsubscribe
   private readonly timers = new Set<ReturnType<typeof setTimeout>>()
+  private detached = false
 
   constructor(
     private readonly sync: () => void,
@@ -306,16 +403,23 @@ class StateReplicationLink<TEvent extends object> implements ReplicationLink {
     ) => Unsubscribe,
     private readonly apply: (event: TEvent) => void,
     private readonly delayMs: number,
+    private readonly offsets: ReplicationOffsets,
   ) {
     this.reopen()
   }
 
   reopen(): void {
-    if (this.unsubscribe) {
+    if (this.unsubscribe || this.detached) {
       return
     }
     this.sync()
+    this.offsets.replica.moveTo(this.offsets.master.offset)
     this.unsubscribe = this.subscribe(event => this.replicate(event))
+  }
+
+  detach(): void {
+    this.detached = true
+    this.close()
   }
 
   close(): void {
@@ -328,8 +432,11 @@ class StateReplicationLink<TEvent extends object> implements ReplicationLink {
   }
 
   private replicate(event: TEvent): void {
+    const { master, replica } = this.offsets
+    const { offset } = master
     if (this.delayMs === 0) {
       this.apply(event)
+      replica.moveTo(offset)
       return
     }
 
@@ -340,37 +447,8 @@ class StateReplicationLink<TEvent extends object> implements ReplicationLink {
     const timer = setTimeout(() => {
       this.timers.delete(timer)
       this.apply(snapshot)
+      replica.moveTo(offset)
     }, this.delayMs)
     this.timers.add(timer)
-  }
-}
-
-function applyReplicationEvent(
-  replica: RedisDatabase,
-  event: RedisMutationEvent,
-): void {
-  switch (event.type) {
-    case 'write':
-    case 'propagate':
-      replica.set(event.key, event.value, { expiresAt: event.expiresAt })
-      return
-    case 'delete':
-    case 'evict':
-      replica.delete(event.key)
-      return
-    case 'expire':
-      replica.expire(event.key, event.expiresAt)
-      return
-    case 'persist':
-      replica.persist(event.key)
-      return
-    case 'flush':
-      replica.flush()
-      return
-    case 'notify':
-    case 'new':
-    case 'keymiss':
-      // Notification-only: carries no value to replicate.
-      return
   }
 }

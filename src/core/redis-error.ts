@@ -292,6 +292,17 @@ export const errors = Object.freeze({
   /** `HELLO <version>` where version is not a valid integer at all. */
   helloProtocolNotInteger: () =>
     new RedisCommandError('Protocol version is not an integer or out of range'),
+  /** An unknown or incomplete option of HELLO, named as the client sent it. */
+  helloOptionSyntax: (option: Buffer) =>
+    new RedisCommandError(
+      textOrBytes(
+        Buffer.concat([
+          Buffer.from("Syntax error in HELLO option '"),
+          echoed(option),
+          Buffer.from("'"),
+        ]),
+      ),
+    ),
   /**
    * A keyspace command (readonly, write or may_replicate) sent on a MONITOR
    * connection, which Redis treats as a replica. 6.2 misspells it; see
@@ -365,6 +376,8 @@ export const errors = Object.freeze({
   lposMaxlenNegative: () => new RedisCommandError("MAXLEN can't be negative"),
   timeoutNotFloat: () =>
     new RedisCommandError('timeout is not a float or out of range'),
+  timeoutNotInteger: () =>
+    new RedisCommandError('timeout is not an integer or out of range'),
   timeoutNegative: () => new RedisCommandError('timeout is negative'),
   timeoutOutOfRange: () => new RedisCommandError('timeout is out of range'),
   /** `getRangeLongFromObjectOrReply(-LONG_MAX, LONG_MAX)` on LONG_MIN. */
@@ -392,8 +405,12 @@ export const errors = Object.freeze({
     new RedisCommandError(
       'GT and LT options at the same time are not compatible',
     ),
-  unsupportedOption: (option: string) =>
-    new RedisCommandError(`Unsupported option ${option}`),
+  unsupportedOption: (option: Buffer) =>
+    new RedisCommandError(
+      textOrBytes(
+        Buffer.concat([Buffer.from('Unsupported option '), echoed(option)]),
+      ),
+    ),
   zaddIncrPair: () =>
     new RedisCommandError(
       'INCR option supports a single increment-element pair',
@@ -458,7 +475,7 @@ export const errors = Object.freeze({
     ),
   // GEOSEARCH / GEOSEARCHSTORE without a FROM* or a BY* clause, naming the
   // command as sent (`%s` of argv[0], redis@8.0.0 geo.c:678-690). Valkey 9.0
-  // adds BYPOLYGON to the BY wording, which comes with BYPOLYGON itself.
+  // adds BYPOLYGON to the BY wording (valkey@9.0.0 geo.c:693).
   geoSearchNoFrom: (command: Buffer | string) =>
     new RedisCommandError(
       Buffer.concat([
@@ -468,13 +485,22 @@ export const errors = Object.freeze({
         Buffer.from(command),
       ]),
     ),
-  geoSearchNoBy: (command: Buffer | string) =>
+  geoSearchNoBy: (command: Buffer | string, profile: CompatibilityProfile) =>
     new RedisCommandError(
       Buffer.concat([
-        Buffer.from('exactly one of BYRADIUS and BYBOX can be specified for '),
+        Buffer.from(
+          profile.has('geosearch.bypolygon')
+            ? 'exactly one of BYRADIUS, BYBOX and BYPOLYGON can be specified for '
+            : 'exactly one of BYRADIUS and BYBOX can be specified for ',
+        ),
         Buffer.from(command),
       ]),
     ),
+  // Names GEOSEARCH for GEOSEARCHSTORE too (valkey@9.0.0 geo.c:647-655).
+  geoPolygonTooFewVertices: () =>
+    new RedisCommandError('GEOSEARCH BYPOLYGON must have at least 3 vertices'),
+  geoPolygonVertexCount: () =>
+    new RedisCommandError('invalid number of vertices'),
 
   // Strings / bits
   /**
@@ -747,6 +773,14 @@ export const errors = Object.freeze({
     new RedisCommandError('Invalid IDLETIME value, must be >= 0'),
   restoreInvalidFreq: () =>
     new RedisCommandError('Invalid FREQ value, must be >= 0 and <= 255'),
+  lfuPolicySelected: () =>
+    new RedisCommandError(
+      'An LFU maxmemory policy is selected, idle time not tracked. Please note that when switching between policies at runtime LRU and LFU data will take some time to adjust.',
+    ),
+  lfuPolicyNotSelected: () =>
+    new RedisCommandError(
+      'An LFU maxmemory policy is not selected, access frequency not tracked. Please note that when switching between policies at runtime LRU and LFU data will take some time to adjust.',
+    ),
   dumpPayloadInvalid: () =>
     new RedisCommandError('DUMP payload version or checksum are wrong'),
   badDataFormat: () => new RedisCommandError('Bad data format'),
@@ -816,6 +850,9 @@ export const errors = Object.freeze({
     new RedisCommandError(
       'Please specify two strings: STRINGS or KEYS options are mandatory',
     ),
+  /** The reply of a blocked command that CLIENT UNBLOCK ... ERROR ended. */
+  clientUnblocked: () =>
+    new RedisCommandError('client unblocked via CLIENT UNBLOCK', 'UNBLOCKED'),
   /** A write sent to a replica (`shared.roslaveerr`). */
   readOnlyReplica: () =>
     new RedisCommandError(

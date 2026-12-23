@@ -15,13 +15,31 @@ import {
 import { compareStreamId, MAX_ID, parseExactId } from './ids'
 import { bulkString, deletedEntryToReply, entryToReply } from './replies'
 import { blockOrTimeOut } from '../blocking'
-import { blockOnReadyStreams } from './ready-streams'
-import { parseXreadOptions } from './xread-options'
+import { blockOnReadyStreams, signalsReadyStream } from './ready-streams'
+import { idOrRefusal, parseXreadOptions } from './xread-options'
 
-type XreadGroupStream = { key: Buffer; id: StreamId | '>' }
-// The id as given: real Redis parses it only after the stream's type and
-// group checks, so a bad id behind a missing group is a NOGROUP.
-type XreadGroupArgStream = { key: Buffer; rawId: string }
+type XreadGroupId = StreamId | '>'
+type XreadGroupStream = { key: Buffer; id: XreadGroupId }
+type XreadGroupArgStream = {
+  key: Buffer
+  id: XreadGroupId | RedisCommandError
+}
+
+/**
+ * `$` (and, where `XREAD ... +` exists, `+`) is refused for XREADGROUP with its
+ * own error. The highest id is how real Redis stores `>`, so given explicitly
+ * it means the same.
+ */
+function parseXreadGroupId(token: string, ctx: ParseContext): XreadGroupId {
+  if (token === '>') return '>'
+  if (token === '$' || (token === '+' && ctx.profile.has('xread.plus-id'))) {
+    throw new RedisCommandError(
+      `The ${token} ID is meaningless in the context of XREADGROUP: you want to read the history of this consumer by specifying a proper ID, or use the > ID to get new messages. The ${token} ID would just return an empty result set.`,
+    )
+  }
+  const id = parseExactId(token)
+  return compareStreamId(id, MAX_ID) === 0 ? '>' : id
+}
 
 function createXreadGroupSchema() {
   return t.custom<{
@@ -41,8 +59,12 @@ function createXreadGroupSchema() {
     const half = options.streamCount
     const streams: XreadGroupArgStream[] = []
     for (let i = 0; i < half; i++) {
-      const key = input[cursor + i]
-      streams.push({ key, rawId: input[cursor + half + i].toString() })
+      streams.push({
+        key: input[cursor + i],
+        id: idOrRefusal(() =>
+          parseXreadGroupId(input[cursor + half + i].toString(), ctx),
+        ),
+      })
     }
 
     return {
@@ -54,28 +76,17 @@ function createXreadGroupSchema() {
 
 /**
  * Each stream's type and group checks, then its id, stream by stream as real
- * Redis does. `$` (and, where `XREAD ... +` exists, `+`) is refused for
- * XREADGROUP with its own error. The highest id is how real Redis stores `>`,
- * so given explicitly it means the same.
+ * Redis does: a bad id behind a missing group is a NOGROUP.
  */
 function resolveGroupStreams(
   groupName: Buffer,
   streams: XreadGroupArgStream[],
   ctx: RedisExecutionContext,
 ): XreadGroupStream[] {
-  return streams.map(({ key, rawId }) => {
+  return streams.map(({ key, id }) => {
     requireStreamGroup(ctx.db.readStream(key), key, groupName, 'XREADGROUP')
-    if (rawId === '>') return { key, id: '>' }
-    if (
-      rawId === '$' ||
-      (rawId === '+' && ctx.server.profile.has('xread.plus-id'))
-    ) {
-      throw new RedisCommandError(
-        `The ${rawId} ID is meaningless in the context of XREADGROUP: you want to read the history of this consumer by specifying a proper ID, or use the > ID to get new messages. The ${rawId} ID would just return an empty result set.`,
-      )
-    }
-    const id = parseExactId(rawId)
-    return { key, id: compareStreamId(id, MAX_ID) === 0 ? '>' : id }
+    if (id instanceof RedisCommandError) throw id
+    return { key, id }
   })
 }
 
@@ -89,13 +100,15 @@ function deliverEntries(
   now: number,
   ctx: RedisExecutionContext,
 ): RedisValue[] {
+  const { profile } = ctx.server
   createConsumerIfMissing(
     ctx.db,
     key,
     groupName,
     consumerName,
     now,
-    ctx.server.profile,
+    profile,
+    noack ? 'xgroup' : null,
   )
   const delivered = ctx.db.updateStream(key, stream => {
     const group = requireStreamGroup(stream.value, key, groupName, 'XREADGROUP')
@@ -103,7 +116,14 @@ function deliverEntries(
       group,
       consumerName,
       id,
-      { count, noack, lagRules: streamLagRules(ctx.server.profile) },
+      {
+        count,
+        noack,
+        lagRules: streamLagRules(profile),
+        propagatesGroupId:
+          noack || profile.has('xreadgroup.propagates-group-id'),
+        announcesConsumer: profile.has('stream.implicit-consumer-event'),
+      },
       now,
     )
   })
@@ -244,11 +264,12 @@ function blockingXreadGroup(
     ctx,
     {
       keys,
-      // No `type`: every change to the keys wakes XREADGROUP, as in real
-      // Redis 7.2+, which then re-executes the command.
+      // No `type`: every signal that a key is ready makes real Redis 7.2+
+      // re-execute XREADGROUP, whatever the key now holds.
       // A stream overwritten with another type unblocks it with WRONGTYPE; one
       // deleted (DEL, expiry, RENAME, FLUSHDB) or whose group is destroyed
       // unblocks it with NOGROUP.
+      wakesOn: signalsReadyStream,
       timeoutMs,
       attempt: () =>
         readGroupEntries(groupName, consumerName, streams, count, noack, ctx),

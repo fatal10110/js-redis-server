@@ -1,12 +1,12 @@
 /**
- * sin / cos / asin rounded like the C library Redis runs on (glibc).
+ * sin / cos / asin / atan2 rounded like the C library Redis runs on (glibc).
  *
  * V8's Math.sin / cos / asin are off by one unit in the last place for 2-4% of
- * the arguments where glibc's are nearly always correctly rounded, and
- * STOREDIST stores every digit of the distance. These compute the value in
- * double-double arithmetic (about 106 bits) and round once: they agree with
- * glibc for 99.9% of the arguments (glibc itself rounds the rest the other
- * way, #746).
+ * the arguments, and Math.atan2 for 17%, where glibc's are nearly always
+ * correctly rounded, and STOREDIST stores every digit of the distance. These
+ * compute the value in double-double arithmetic (about 106 bits) and round
+ * once: they agree with glibc for 99.9% of the arguments (glibc itself rounds
+ * the rest the other way, #746).
  */
 
 /** An unevaluated sum `hi + lo`, with `lo` below half a unit of `hi`. */
@@ -102,4 +102,19 @@ export function asin(x: number): number {
   const estimate = Math.asin(x)
   const error = add([x, 0], negate(sine(estimate, 0)))
   return estimate + error[0] / sine(estimate, 1)[0]
+}
+
+export function atan2(y: number, x: number): number {
+  const estimate = Math.atan2(y, x)
+  // On an axis the angle is a constant.
+  if (x === 0 || y === 0 || !Number.isFinite(x) || !Number.isFinite(y)) {
+    return estimate
+  }
+  // One Newton step, as in asin(): (x, y) turned back by the estimate is the
+  // error left, times the length.
+  const error = add(
+    multiply([y, 0], sine(estimate, 1)),
+    negate(multiply([x, 0], sine(estimate, 0))),
+  )
+  return estimate + error[0] / Math.hypot(x, y)
 }

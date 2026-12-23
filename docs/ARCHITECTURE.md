@@ -145,7 +145,7 @@ graph TD
 | Layer         | Responsibility                                                                                                     | Key types                                                                                                                                                                                                                                                                                                                          |
 | :------------ | :----------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Transport** | Frames bytes on/off the wire; decouples the core from `net.Socket`                                                 | [`ConnectionTransport`](../src/core/transports/connection-transport.ts), [`SocketConnectionTransport`](../src/core/transports/socket-connection-transport.ts), [`createVirtualConnection`](../src/core/transports/virtual-connection.ts), [`Resp2SessionAdapter`](../src/core/transports/resp2/session-adapter.ts) |
-| **Session**   | Per-connection state: selected DB, RESP version, transaction queue, `WATCH`ed keys, abort signal, turn acquisition | [`ClientSession`](../src/core/client-session.ts)                                                                                                                                                                                                                                                                                   |
+| **Session**   | Per-connection state: selected DB, RESP version, transaction queue, `WATCH`ed keys, client id and attributes (`CLIENT SETNAME`, ...), abort signal, turn acquisition | [`ClientSession`](../src/core/client-session.ts)                                                                                                                                                                                                                                                                                   |
 | **Execution** | Looks up commands, parses args, extracts keys, and runs composable policies around `execute`                       | [`CommandExecutor`](../src/core/command-executor.ts), [`CommandRegistry`](../src/core/command-registry.ts), [`ExecutionPolicy`](../src/core/execution-policies/index.ts)                                                                                                                                                           |
 | **Command**   | Pure `(args, ctx) → RedisResult` implementations grouped by data type                                              | [`src/commands/`](../src/commands/)                                                                                                                                                                                                                                                                                                |
 | **State**     | In-memory keyspace, mutation events, cluster topology, script cache, connected clients, pub/sub, monitor feed      | [`RedisServerState`](../src/state/server-state.ts), [`RedisDatabase`](../src/state/database.ts)                                                                                                                                                                                                                                    |
@@ -175,7 +175,7 @@ sequenceDiagram
     CS->>CS: turnQueue.waitTurn()
     CS->>CE: executeRaw(command, args, ctx)
     CE->>CE: plan(): registry lookup, schema parse, keys()
-    CE->>EP: beforeExecute(plan, ctx)
+    CE->>EP: beforeExecute(plan, ctx, dispatch)
     alt policy short-circuits (QUEUED / MOVED / CROSSSLOT / ...)
         EP-->>CE: RedisResult
         CE-->>CS: short-circuited result
@@ -219,7 +219,7 @@ An [`ExecutionPolicy`](../src/core/execution-policies/index.ts) guards every
 command with two optional hooks:
 
 ```ts
-beforeExecute(plan, ctx) // can short-circuit with a RedisResult (queue, redirect, reject)
+beforeExecute(plan, ctx, dispatch) // can short-circuit with a RedisResult (queue, redirect, reject)
 onLookupError(definition, ctx) // can answer its own refusal instead of the lookup error
 ```
 
@@ -227,16 +227,23 @@ onLookupError(definition, ctx) // can answer its own refusal instead of the look
 or subcommand, wrong arity), so there is no plan for `beforeExecute`;
 `definition` is `undefined` for an unknown command.
 
-[`createRedisCommandExecutor`](../src/commands/index.ts) always prepends
-[`AuthPolicy`](../src/core/execution-policies/auth-policy.ts) first and appends
+`dispatch` is the executor's record of this one command, where a policy that
+lets it run notes what the executor must know: the `CLIENT PAUSE` policy sets
+`dispatch.postponed`, and some versions then leave the command out of `MONITOR`.
+
+[`createRedisCommandExecutor`](../src/commands/index.ts) always puts
+[`ProtectedCommandPolicy`](../src/core/execution-policies/protected-command-policy.ts)
+and [`AuthPolicy`](../src/core/execution-policies/auth-policy.ts) first and appends
 [`TransactionPolicy`](../src/core/execution-policies/transaction-policy.ts)
 last; the [`createClusterPolicy`](../src/core/execution-policies/cluster-policy.ts) policy is
 inserted between them only for cluster nodes (see [`createRedisCluster`](../src/cluster-server.ts)).
-Order matters: `AuthPolicy` rejects unauthenticated clients with `NOAUTH`
+Order matters: `ProtectedCommandPolicy` refuses `DEBUG` unless
+`enable-debug-command` allows it, even before the password check (after it on
+Valkey 9.0), and `AuthPolicy` rejects unauthenticated clients with `NOAUTH`
 before any routing or queueing happens (only `AUTH`/`HELLO`/`RESET`/`QUIT` pass
-when `requirepass` is set and the session is unauthenticated; on Valkey 9.0 also
-ahead of the lookup's unknown-command and arity errors, through the policy's
-`onLookupError` hook), then
+when `requirepass` is set and the session is unauthenticated, `RESET` only from
+7.0; on Valkey 9.0 also ahead of the lookup's unknown-command and arity errors,
+through the policy's `onLookupError` hook), then
 [`NoMultiPolicy`](../src/core/execution-policies/no-multi-policy.ts) refuses,
 inside MULTI, a command the profile's command table flags `no_multi` (the
 entry it resolves to, `container|subcommand` from 7.0, such as Valkey 9.0's
@@ -247,6 +254,14 @@ key, or a command whose own keys span slots, at queue time. Queued commands
 in different slots are each `+QUEUED`; `EXEC` refuses the queue as a whole
 with a bare `-CROSSSLOT` and discards the transaction, as Redis's
 `getNodeByQuery` does for `EXEC`.
+
+The other checks follow the order of `processCommand` too: routing and a
+replica's `READONLY`, then
+[`SubscribedModePolicy`](../src/core/execution-policies/subscribed-policy.ts)
+(what a subscribed RESP2 client may send, and Valkey 8.0's `NOSUB`), the MONITOR
+client's check and `CLIENT PAUSE`. `createClusterCommandPolicy` comes after them:
+the refusals of cluster mode that real Redis has in the command's own proc
+(`MOVE`, `SELECT 1`), so a subscribed client gets `Can't execute 'move'` first.
 
 ### Transactions — MULTI / EXEC / WATCH
 
@@ -300,7 +315,8 @@ a pre-encoded outer array so earlier replies are not retroactively re-encoded.
 
 `WATCH` subscribes to per-key mutation events on the database
 ([`ClientSession.watch`](../src/core/client-session.ts)); any write,
-delete, or lazy-eviction on a watched key marks the session dirty. Before
+delete, or lazy-eviction on a watched key marks the session dirty and drops its
+watches, and a dirty session registers no more; a flush only marks it. Before
 running the queue `EXEC` checks `isTransactionDirty()` first — a bad queued
 command aborts with `EXECABORT` regardless of WATCH state — then
 `isWatchDirty()`, which replies `*-1` only when the queue is otherwise clean
@@ -309,7 +325,10 @@ see [State & data model](#state--data-model) for how mutation events propagate).
 `hasExpiredWatch()` gives the same `*-1` for a watched key past its deadline that
 nothing has removed yet. From 7.0 a registration also remembers that its key had
 already expired when `WATCH` ran, and ignores that key's removal
-(`watch.ignores-expired-key`).
+(`watch.ignores-expired-key`). A `SWAPDB` is no mutation event: it marks the
+session dirty through its own signal (`RedisDatabase.subscribeKeySwap`) when
+either database holds the key, except, from 7.0, where the key is logically
+missing before and after.
 
 ### Cluster routing
 
@@ -347,7 +366,8 @@ any write a script on a replica makes, is refused with `-READONLY`; whether a
 call is a write is
 [`isWriteCommand`](../src/core/write-command.ts), which reads the real command
 table and the flags a script or function declares. Function libraries replicate
-to the replicas like the keyspace does ([`src/cluster.ts`](../src/cluster.ts)). Inside
+to the replicas like the keyspace does ([`src/cluster.ts`](../src/cluster.ts)), and
+on 6.2 so do `SCRIPT LOAD` and `SCRIPT FLUSH`. Inside
 a transaction, the slot of the _first_ keyed command is pinned per-session in a
 `WeakMap` so every subsequent queued command must hash to the same slot.
 
@@ -362,6 +382,11 @@ command unless that leaves the client in MULTI) or for an `asking`-flagged
 command (RESTORE-ASKING). EXEC routes its whole queue again before running
 it; the queued commands themselves are not routed a second time.
 
+While `cluster-slot-stats-enabled` is on (Valkey 8.0+), the policy also tells
+the executor the slot a command counts for (`CommandDispatch.slot`), and
+[`accountSlotStats`](../src/core/slot-stats-accounting.ts) adds its time and
+bytes to the node's `ClusterSlotStats`, which `CLUSTER SLOT-STATS` reads.
+
 A client's command is always planned the way MULTI queues one
 (`CommandExecutor.planForQueue` from `executeRaw`): Redis's `processCommand`
 refuses only an unknown command or a bad argument count before `call()`, and
@@ -371,7 +396,8 @@ command (`EVAL s -1 a`). On a cluster node a script's `redis.call` is planned
 that way too: Redis routes a command after the arity check and before the
 command checks its own arguments, so `EVAL s 1x k` with `k` on another node is
 `MOVED`. MOVE's "not allowed in cluster
-mode" refusal comes after routing too, as it lives in Redis's `moveCommand`.
+mode" refusal comes after routing too, as it lives in Redis's `moveCommand`
+(`createClusterCommandPolicy`).
 
 ## State & data model
 
@@ -442,15 +468,39 @@ Its `ZsetEncodingRules` come from `zsetEncodingRules()` in
 values carry an `encoding` too, `listpack` or `hashtable`, kept by
 [`src/state/hash-encoding.ts`](../src/state/hash-encoding.ts) with the rules
 `hashEncodingRules()` in [`src/commands/hashes.ts`](../src/commands/hashes.ts)
-builds. The keyed scans read these encodings: a compact value is answered
+builds. List values record their quicklist nodes (length and size) and a
+`quicklist` flag, kept by
+[`src/state/list-encoding.ts`](../src/state/list-encoding.ts) the way
+`t_list.c` and `quicklist.c` change them: from 7.2 a small list is one
+listpack, and whether it still is depends on the writes it has seen, not on
+its elements alone. `listEncodingRules()` in
+[`src/commands/lists/helpers.ts`](../src/commands/lists/helpers.ts) builds its
+rules. String values carry an `encoding` only when the command that wrote them
+decides it (`APPEND` leaves `raw`);
+[`src/state/string-encoding.ts`](../src/state/string-encoding.ts) derives
+`int`, `embstr` or `raw` from the value otherwise, and holds the 64-byte rule
+of Valkey 8.1+, where a string shares its object with its key
+(`object.embedded-key`). `OBJECT ENCODING` reports all of these. The keyed
+scans read the hash, set and sorted-set encodings: a compact value is answered
 whole, any other is paged by a hash of each element
 ([`src/commands/scan.ts`](../src/commands/scan.ts)), so a cursor stays valid
 while the value changes. Stream values store ordered entries plus consumer groups, per-group
-pending-entry lists, and consumer idle metadata. Key (and hash-field) expiration is handled by
+pending-entry lists, and consumer idle metadata.
+
+Each stored entry also has its last access and LFU counter
+([`src/state/key-access.ts`](../src/state/key-access.ts)), for `OBJECT
+IDLETIME` / `FREQ`. The view `withOrigin()` gives a command counts its lookups
+in `accessedKeys`, so a command is one access to a key however often it reads
+it. The view of a command defined with `noTouch: true` (`OBJECT`, `TTL`,
+`TYPE`, `EXISTS`), or run under `CLIENT NO-TOUCH` (except `TOUCH` itself), has
+no such set, and its lookups are no access.
+
+Key (and hash-field) expiration is handled by
 both an active sweep and a lazy fallback. `RedisServerState` runs a
 background active-expiry pass that sweeps every database under one turn of
-the server's `SerialTurnQueue`; cluster replicas disable their own active sweep and rely on
-the master's replicated deletion. `getLiveEntry` still calls
+the server's `SerialTurnQueue`; a cluster replica's databases (`replica: true`)
+expire nothing: a key or field past its deadline reads as missing there, and
+stays until the master's deletion arrives. On a master, `getLiveEntry` still calls
 [`evictIfExpired`](../src/state/database.ts) on reads that encounter an
 expired key before the next sweep. Either path deletes the entry and emits an
 `evict` mutation event so `WATCH` observes expiry exactly like a real delete.
@@ -470,7 +520,10 @@ flows through [`RedisMutationBus.emit`](../src/state/mutation-events.ts),
 which gives each subscriber its own copy of the event — a `write`'s value is
 cloned on the subscriber's first read of it (most never read it; each write
 also carries `valueType`), so subscribers can never mutate shared state and an
-unread value costs nothing.
+unread value costs nothing. `SWAPDB` is the exception: it bypasses the bus,
+because real Redis neither notifies nor invalidates for it, and reaches watchers
+and blocked clients through
+[`RedisDatabase.subscribeKeySwap`](../src/state/key-signals.ts).
 `notify` is the odd one out: it is the keyspace-notification signal on its own
 (real Redis' `notifyKeyspaceEvent` without `signalModifiedKey`), so the bus
 delivers it only to global listeners, never to the per-key listeners `WATCH`
@@ -478,7 +531,15 @@ and blocked clients use (#379). `propagate` is its replication counterpart
 (real Redis' `alsoPropagate` without `signalModifiedKey` or a notification):
 it carries the key's whole new value, cloned lazily like a `write`'s, goes to
 global listeners only, publishes nothing, and the cluster replication link
-stores it on the replica like a `write` (#495). The
+stores it on the replica like a `write` (#495). A replica applies each event of
+its master with `RedisDatabase.applyReplicated`, which emits it again on the
+replica's own bus, so the replica publishes it under its own
+`notify-keyspace-events` (#752). Real Redis names it after the command the
+master propagated, so where that is another one (`INCRBYFLOAT` as `SET`, `SPOP`
+as `SREM`s) the event carries `replicaEvents` (`announceOnReplica` in an
+`update*` mutator); an expiry becomes a `del`. The first event of a command
+that is propagated as it is carries `missedKeys`, the read lookups the replica
+misses too (`keymiss`). An `unpropagated` event is not replicated at all. The
 [`KeyspaceNotifier`](../src/state/keyspace-notifier.ts) subscribes to this
 bus and republishes mutations as Redis keyspace/keyevent notifications through
 the `RedisPubSubBroker` when `notify-keyspace-events` is enabled. Lifecycle
@@ -540,9 +601,24 @@ any `XREADGROUP` history read (the `stream.consumer-active-time` gate).
 the RDB object DUMP returns and back (RESTORE, and MIGRATE after it): CRC-64,
 LZF, listpack / ziplist / intset codecs and `createDumpPayload` /
 `verifyDumpPayload` / `deserializeValue`, parameterized by an `RdbFormat`
-derived from the profile's `rdb.version-*` gates. Encodings the data model
-does not keep (list nodes, listpack vs hashtable hashes and sets) are derived
-from the content and the CONFIG encoding limits.
+derived from the profile's `rdb.version-*` gates. DUMP derives a list's
+nodes from its content and the CONFIG encoding limits, not from the nodes the
+list records, so a list may be restored with other nodes than it had. RESTORE
+records the nodes of the payload.
+
+[`src/state/rdb/file.ts`](../src/state/rdb/file.ts) saves and loads the whole
+server that way for `SAVE`, `BGSAVE` and `DEBUG RELOAD`. The result is an object
+on `RedisServerState` (`persistence.rdbFile`), never a file on disk.
+
+A vector set (Redis 8.0's vectorset module) is a map of elements to normalized,
+quantized vectors ([`src/state/vector-set.ts`](../src/state/vector-set.ts) has
+the float32 math) with no HNSW graph, so
+[`src/state/rdb/vector-set.ts`](../src/state/rdb/vector-set.ts) writes nodes
+without links and drops those it reads. Its commands
+([`src/commands/vectors.ts`](../src/commands/vectors.ts)) are module commands:
+`COMMAND` spells them in upper case (`introspection.name`), their arity is
+checked by the command itself, and their definitions are `unannounced`, so
+their writes are signalled without a keyspace event.
 
 A stream value keeps the layout of its listpack nodes next to its entries
 ([`src/state/stream-nodes.ts`](../src/state/stream-nodes.ts)): `~` trimming
@@ -577,8 +653,9 @@ woken to find nothing ready re-parks at its original place. Woken waiters are
 served as in real Redis' `handleClientsBlockedOnKeys`: the first one to resume
 walks the server's ready keys in the order they became ready, and each key's
 waiters in the order they blocked; the others find their reply when their turn
-comes. Only a write that leaves a key holding the waiter's type wakes it, and
-the key must still hold that type when the waiter is served. `XREADGROUP` is the
+comes. Only a write or a `SWAPDB` (`RedisDatabase.subscribeKeySwap`) that leaves
+a key holding the waiter's type wakes it, and the key must still hold that type
+when the waiter is served. `XREADGROUP` is the
 exception: it wakes on every change to its keys, so a stream overwritten with
 another type unblocks it with WRONGTYPE, and one deleted unblocks it with
 NOGROUP, as in real Redis. `XGROUP DESTROY` wakes it too, through
@@ -615,7 +692,11 @@ command handler sees it, exactly as Redis does. While a command is parked
 (`BLPOP`, `XREAD BLOCK`, ...) the adapter keeps reading the socket and
 buffers what arrives without parsing it, as Redis keeps reading a blocked
 client, so a client that hangs up while blocked is seen at once:
-`ClientSession.endInput()` aborts the park and the session closes. The adapter also hands the
+`ClientSession.endInput()` aborts the park and the session closes. After a
+`QUIT` whose reply `CLIENT REPLY` dropped (`ClientSession.closePending`) it
+reads on in the same way, only to see the hang-up, and drops the input. A
+`CLIENT KILL` by another client goes through `ClientSession.kill()`, which ends
+the session at once and drops the output not written yet. The adapter also hands the
 decoder the server's compatibility profile, which picks the multibulk
 element-count bound (`1024*1024` on 6.2, `INT_MAX` on 7.0+) and the few other
 framing rules that differ by version. Like Redis, the decoder refuses a request
@@ -650,6 +731,9 @@ on accepted sockets. It tracks them, so `close()` destroys every connection and
 settles without waiting for clients to leave. `listen()` after `close()` starts
 the server again on the same state (`RedisServerState.reopen()`); a
 `RedisCluster` resyncs its replicas and follows the masters again.
+`CONFIG SET port` moves the listener through `RedisServerState.listener`: a new
+`net.Server` replaces the old one, whose connections stay open; a cluster node
+announces the new port, and `reset()` moves it back.
 
 A command that throws anything but a `RedisCommandError` has hit a bug in this
 server. [`handleInternalError`](../src/core/internal-error.ts) logs it (the
@@ -879,6 +963,11 @@ so each `FCALL` runs the library again and its state is lost (#694).
    [`src/core/compatibility/command-table.ts`](../src/core/compatibility/command-table.ts)):
    regenerate it with `scripts/capture-command-table.ts` against one real
    server per preset profile, or `tests/core/command-table.test.ts` fails.
+   `COMMAND DOCS` needs nothing: the documentation of every real command is
+   already in
+   [`src/core/compatibility/command-docs.ts`](../src/core/compatibility/command-docs.ts)
+   (`commandDocsEntry`), generated from the servers' `src/commands/*.json` by
+   `scripts/generate-command-docs.ts`.
    Those key specs drive `COMMAND GETKEYS` and the legacy key range, so a
    spec the command cannot answer from (`variable_flags`, `unknown`) needs a
    getkeys procedure (`rawKeys`), as in Redis.

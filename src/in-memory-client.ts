@@ -26,7 +26,7 @@ import {
 import type { RedisValue } from './core/redis-value'
 import { RedisResult } from './core/redis-result'
 import { seedStandalone, type SeedEntry } from './seed'
-import { RedisServerState } from './state'
+import { RedisServerState, type EnableDebugCommand } from './state'
 
 const DEFAULT_DATABASE_COUNT = 16
 
@@ -162,7 +162,11 @@ export class InMemoryRedisClient {
    * REPLY OFF` / `SKIP`). Rejects once the connection is closed, whether by
    * {@link close}, `QUIT` or `CLIENT KILL`, and then also for a command that
    * was still waiting; one that had not started does not run. A command the
-   * server drops the connection for (`POST`, `Host:`) rejects the same way.
+   * server drops the connection for (`POST`, `Host:`) rejects the same way, as
+   * does an `EXEC` that ran a `CLIENT KILL` of this connection before its last
+   * command. A `QUIT` or `CLIENT KILL` of itself whose reply is dropped leaves
+   * the connection open, and what follows resolves to `undefined` without
+   * running.
    *
    * Push-mode commands (MONITOR / SUBSCRIBE / …) resolve to their *immediate*
    * reply (MONITOR's `OK`, the subscribe confirmation); their server-initiated
@@ -200,16 +204,21 @@ export class InMemoryRedisClient {
     }
     result.options?.afterReply?.()
 
-    const { close, disconnect, omitReply, dropOutput } = result.options ?? {}
+    const { close, disconnect, omitReply, dropOutput, exit, incomplete } =
+      result.options ?? {}
     if (close || disconnect) {
       this.closeSession()
     }
-    if (dropOutput) {
+    if (dropOutput && !exit) {
       // Dropped without a word (`POST`, `Host:`), not answered.
       throw closedError()
     }
     if (omitReply) {
       return undefined
+    }
+    if (incomplete) {
+      // The connection closed in the middle of the reply.
+      throw closedError()
     }
     return this.decode(result.value)
   }
@@ -283,6 +292,8 @@ export type CreateInMemoryRedisOptions = {
   databaseCount?: number
   /** Pre-populate the keyspace before any connection is opened. */
   seed?: readonly SeedEntry[]
+  /** Allow DEBUG (Redis' `enable-debug-command`); defaults to `no`. */
+  enableDebugCommand?: EnableDebugCommand
   /** Redis/Valkey version to emulate (defaults to `redis-8.0`). */
   compatibility?: CompatibilitySpec
 }
@@ -333,6 +344,7 @@ export async function createInMemoryRedis(
 ): Promise<InMemoryRedis> {
   const state = new RedisServerState({
     databaseCount: options.databaseCount ?? DEFAULT_DATABASE_COUNT,
+    enableDebugCommand: options.enableDebugCommand,
     compatibility: options.compatibility,
   })
   const executor = createRedisCommandExecutor({

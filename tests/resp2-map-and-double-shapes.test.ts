@@ -233,16 +233,34 @@ describe('map and double shapes follow the negotiated RESP version', () => {
     })
 
     test('curated hGetAll() stays an object on both protocols', async () => {
-      // node-redis' own `hGetAll` transformReply builds the object itself, so
-      // the curated method is protocol-independent where `sendCommand` is not.
-      // Letting the protocol switch reach it would break the curated API.
-      const resp2 = await seeded(2)
-      assert.deepStrictEqual(await resp2.hGetAll('h'), { f1: 'v1', f2: 'v2' })
-      assert.deepStrictEqual(await resp2.hGetAll('missing'), {})
+      // node-redis' own `hGetAll` transformReply builds the object from the
+      // RESP2 array, so the method is protocol-independent where
+      // `sendCommand` is not.
+      for (const RESP of [2, 3] as const) {
+        const c = await createNodeRedisMock({ RESP })
+        openClients.push(c)
+        await c.hSet('h', { f1: 'v1', f2: 'v2' })
+        assert.deepStrictEqual(
+          { ...(await c.hGetAll('h')) },
+          { f1: 'v1', f2: 'v2' },
+        )
+        assert.deepStrictEqual({ ...(await c.hGetAll('missing')) }, {})
+      }
+    })
 
-      const resp3 = await seeded(3)
-      assert.deepStrictEqual(await resp3.hGetAll('h'), { f1: 'v1', f2: 'v2' })
-      assert.deepStrictEqual(await resp3.hGetAll('missing'), {})
+    test('curated hGetAll() keeps the transform of the configured RESP after a HELLO', async () => {
+      // node-redis picks the transformReply when it builds the client, so a
+      // HELLO behind its back feeds it the other protocol's reply. Observed
+      // with node-redis 6.0.0 on Redis 8.0.0.
+      const upgraded = await seeded(3)
+      assert.deepStrictEqual({ ...(await upgraded.hGetAll('h')) }, {})
+
+      const downgraded = await createNodeRedisMock({ RESP: 3 })
+      openClients.push(downgraded)
+      await downgraded.hSet('h', { f1: 'v1', f2: 'v2' })
+      await downgraded.sendCommand(['HELLO', '2'])
+      const flat: unknown = await downgraded.hGetAll('h')
+      assert.deepStrictEqual(flat, ['f1', 'v1', 'f2', 'v2'])
     })
 
     test('curated hGetAll() still throws on a wrong-type key', async () => {
@@ -317,13 +335,23 @@ describe('map and double shapes follow the negotiated RESP version', () => {
       assert.strictEqual(replies[3], 2.5)
     })
 
-    test('curated hGetAll() fails loudly on a reply that is not a map', async () => {
-      // After a raw MULTI the reply is `+QUEUED`. It must not resolve to a
-      // string typed as an object.
-      const c = await seeded(2)
-      await c.sendCommand(['MULTI'])
-      await assert.rejects(() => c.hGetAll('h'), /expected a map reply/)
-      await c.sendCommand(['DISCARD'])
+    test('curated hGetAll() after a raw MULTI reads the +QUEUED as node-redis does', async () => {
+      // Its RESP2 transformReply takes the text for a flat field list, its
+      // RESP3 one passes it through. Observed as above.
+      for (const [RESP, reply] of [
+        [2, { Q: 'U', E: 'D' }],
+        [3, 'QUEUED'],
+      ] as const) {
+        const c = await createNodeRedisMock({ RESP })
+        openClients.push(c)
+        await c.sendCommand(['MULTI'])
+        const queued: unknown = await c.hGetAll('h')
+        assert.deepStrictEqual(
+          typeof queued === 'string' ? queued : { ...(queued as object) },
+          reply,
+        )
+        await c.sendCommand(['DISCARD'])
+      }
     })
   })
 })

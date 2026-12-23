@@ -1,4 +1,4 @@
-import type { ExecutionPolicy } from './index'
+import type { CommandDispatch, ExecutionPolicy } from './index'
 import type { CommandPlan } from '../command-definition'
 import { lookupSubcommandEntry } from '../command-arity'
 import type { CompatibilityProfile } from '../compatibility'
@@ -25,12 +25,12 @@ const queuedWrites = new WeakSet<RedisClientSession>()
  * MONITOR checks (so their refusals, like unknown commands and wrong arity,
  * are answered at once) and before MULTI queues the command. Scripts and
  * EXEC's replay never reach it. The wait parks the command, which hands the
- * server turn to the other clients.
+ * server turn to the other clients; `dispatch.postponed` records it for MONITOR.
  */
 export function createClientPausePolicy(): ExecutionPolicy {
   return {
     name: 'client-pause',
-    beforeExecute(plan, ctx) {
+    beforeExecute(plan, ctx, dispatch) {
       if (
         ctx.inScript ||
         ctx.transactionReplay ||
@@ -45,7 +45,7 @@ export function createClientPausePolicy(): ExecutionPolicy {
         return
       }
 
-      return waitForUnpause(plan, ctx)
+      return waitForUnpause(plan, ctx, dispatch)
     },
   }
 }
@@ -66,7 +66,9 @@ function answeredBeforePause(
 async function waitForUnpause(
   plan: CommandPlan,
   ctx: RedisExecutionContext,
+  dispatch: CommandDispatch,
 ): Promise<void> {
+  dispatch.postponed = true
   const pause = ctx.server.clientPause
   do {
     await ctx.park({

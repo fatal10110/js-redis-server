@@ -6,6 +6,7 @@ import { TestRunner } from '../test-config'
 import {
   activeProfile,
   commandFrame,
+  escapeRegExp,
   randomKey,
   type ProfileName,
 } from '../utils'
@@ -1679,10 +1680,6 @@ function bulkStringFrame(value: string): RegExp {
   return new RegExp(
     `\\$${Buffer.byteLength(value)}\\r\\n${escapeRegExp(value)}\\r\\n`,
   )
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
 function normalizeFrame(value: RespWireValue): RespWireValue {

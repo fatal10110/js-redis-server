@@ -11,7 +11,9 @@ import {
 import type { ExecutionPolicy } from '../core/execution-policies'
 import {
   createAuthPolicy,
+  createClusterCommandPolicy,
   createNoMultiPolicy,
+  createProtectedCommandPolicy,
   createMonitorClientPolicy,
   createClientPausePolicy,
   createSubscribedModePolicy,
@@ -21,14 +23,21 @@ import { bitmapsCommands } from './bitmaps'
 import { standaloneClusterCommands } from './cluster'
 import { commandCommand } from './command'
 import { configCommands } from './config'
+import { debugCommand } from './debug'
 import { connectionCommands } from './connection'
 import { geoCommands } from './geo'
 import { hashesCommands } from './hashes'
 import { hyperloglogCommands } from './hyperloglog'
 import { keysCommands } from './keys'
+import { latencyCommand } from './latency'
 import { listsCommands } from './lists'
+import { lolwutCommand } from './lolwut'
+import { memoryCommand } from './memory'
 import { monitorCommands } from './monitor'
+import { objectCommand } from './object'
+import { persistenceCommands } from './persistence'
 import { pubsubCommands } from './pubsub'
+import { replicationCommands } from './replication'
 import { scanCommands } from './scan'
 import { scriptsCommands } from './scripts'
 import { setsCommands } from './sets'
@@ -36,6 +45,7 @@ import { streamsCommands } from './streams'
 import { stringsCommands } from './strings'
 import { lcsCommands } from './lcs'
 import { transactionCommands } from './transactions'
+import { vectorsCommands } from './vectors'
 import { zsetsCommands } from './zsets'
 import { dumpRestoreCommands } from './dump-restore'
 import { migrateCommands } from './migrate'
@@ -46,11 +56,18 @@ export const redisCommandDefinitions: readonly CommandDefinition[] = [
   ...configCommands,
   ...transactionCommands,
   ...monitorCommands,
+  ...persistenceCommands,
+  ...replicationCommands,
   ...stringsCommands,
   ...lcsCommands,
   ...bitmapsCommands,
   ...hyperloglogCommands,
   ...keysCommands,
+  objectCommand,
+  memoryCommand,
+  latencyCommand,
+  lolwutCommand,
+  debugCommand,
   ...dumpRestoreCommands,
   ...migrateCommands,
   ...scanCommands,
@@ -62,6 +79,7 @@ export const redisCommandDefinitions: readonly CommandDefinition[] = [
   ...pubsubCommands,
   ...streamsCommands,
   ...scriptsCommands,
+  ...vectorsCommands,
 ]
 
 /**
@@ -104,12 +122,16 @@ export function createRedisCommandExecutor(options?: {
     registry: createRedisCommandRegistry(options?.extraCommands, profile),
     profile,
     policies: [
-      createAuthPolicy(),
+      // Valkey 9.0 wants the password before anything else.
+      ...(profile.has('auth.before-command-lookup')
+        ? [createAuthPolicy(), createProtectedCommandPolicy()]
+        : [createProtectedCommandPolicy(), createAuthPolicy()]),
       createNoMultiPolicy(),
-      createSubscribedModePolicy(),
       ...(options?.policies ?? []),
+      createSubscribedModePolicy(),
       createMonitorClientPolicy(),
       createClientPausePolicy(),
+      createClusterCommandPolicy(),
       createTransactionPolicy(),
     ],
   })
@@ -186,7 +208,9 @@ export {
   hyperloglogCommands,
   pfaddCommand,
   pfcountCommand,
+  pfdebugCommand,
   pfmergeCommand,
+  pfselftestCommand,
 } from './hyperloglog'
 export {
   discardCommand,

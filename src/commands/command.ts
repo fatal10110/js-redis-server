@@ -14,6 +14,7 @@ import {
   lookupSubcommandEntry,
 } from '../core/command-arity'
 import { t, type CommandSchema } from '../core/command-schema'
+import { redisGlobMatch } from '../core/glob'
 import {
   keysFromKeySpecs,
   legacyKeyRange,
@@ -30,13 +31,14 @@ import type { RedisExecutionContext } from '../core/redis-context'
 import { RedisResult } from '../core/redis-result'
 import { RedisValue } from '../core/redis-value'
 import type { CompatibilityProfile, FeatureId } from '../core/compatibility'
+import { commandDocsEntry } from '../core/compatibility/command-docs'
 import { containerSubcommandExists } from '../core/compatibility/subcommand-gates'
 import {
   helpReply,
   subcommandSyntaxError,
   unknownSubcommandError,
 } from './helpers'
-import { commandDocs, commandSubcommandInfo } from './introspection'
+import { commandSubcommandInfo } from './introspection'
 
 type CommandArgs = {
   subcommand?: Buffer
@@ -54,7 +56,7 @@ type CommandInfo = {
   tips: readonly string[]
   keySpecs: readonly CommandKeySpec[]
   subcommands: readonly CommandInfo[]
-  docs?: CommandDocumentation
+  docs: CommandDocumentation
 }
 
 const SUBCOMMAND_FEATURES: Record<string, FeatureId> = {
@@ -66,6 +68,10 @@ const SUBCOMMAND_FEATURES: Record<string, FeatureId> = {
   'client|setinfo': 'client.setinfo',
   'pubsub|shardchannels': 'pubsub.sharded',
   'pubsub|shardnumsub': 'pubsub.sharded',
+  'script|show': 'script.show',
+  'cluster|slot-stats': 'cluster.slot-stats',
+  'cluster|flushslot': 'cluster.flushslot',
+  'cluster|replicate': 'cluster.replicate-no-one',
 }
 
 // Tokens GETKEYS / GETKEYSANDFLAGS need after the subcommand. Only 7.0 wants
@@ -92,10 +98,6 @@ const commandIntrospection: CommandIntrospection = {
     commandSubcommandInfo('command|list', -2),
     commandSubcommandInfo('command|help', 2),
   ],
-  docs: commandDocs('Return details about Redis commands', 'connection', [], {
-    since: '2.8.13',
-    complexity: 'O(N) where N is the total number of Redis commands',
-  }),
 }
 
 export const commandCommand = defineCommand({
@@ -207,14 +209,18 @@ function commandList(
 
     const [, filter, value] = args.args
     if (equalsAscii(filter, 'module')) {
-      infos = []
+      const module = asciiLowerCase(value.toString('latin1'))
+      infos = infos.filter(info => info.docs.module === module)
     } else if (equalsAscii(filter, 'aclcat')) {
       // Named without the `@`; an unknown category matches nothing.
       const category = `@${asciiLowerCase(value.toString('latin1'))}`
       infos = infos.filter(info => info.categories.includes(category))
     } else if (equalsAscii(filter, 'pattern')) {
-      const pattern = value.toString()
-      infos = infos.filter(info => globMatches(pattern, info.name))
+      infos = infos.filter(info =>
+        redisGlobMatch(value, Buffer.from(info.name), ctx.server.profile, {
+          nocase: true,
+        }),
+      )
     } else {
       throw errors.syntax()
     }
@@ -248,23 +254,15 @@ function commandDocsSubcommand(
   args: CommandArgs,
   ctx: RedisExecutionContext,
 ): RedisResult {
+  // The subcommands are nested in the entries of their containers.
   const infos =
     args.args.length === 0
-      ? allCommandInfos(ctx)
+      ? allRootCommandInfos(ctx)
       : args.args
           .map(name => findCommandInfo(ctx, name.toString()))
           .filter((info): info is CommandInfo => info !== null)
 
-  const entries: [RedisValue, RedisValue][] = []
-  for (const info of infos) {
-    if (!info.docs) {
-      continue
-    }
-
-    entries.push([bulkString(info.name), formatDocs(info.docs)])
-  }
-
-  return RedisResult.create(RedisValue.map(entries))
+  return RedisResult.create(formatDocs(infos, ctx.server.profile))
 }
 
 function commandGetKeys(
@@ -384,7 +382,12 @@ function commandKeys(
     ? introspectionFor(subcommand.introspection, profile, subcommand.name)
     : introspectionFor(definition.introspection, profile, definition.name)
   const specs = entry?.keySpecs ?? []
-  const proc = subcommand ? undefined : definition.rawKeys
+  // From 7.0 a container has none itself: its subcommands' entries know the
+  // keys (MEMORY, whose 6.2 entry has `memoryGetKeys`).
+  const container =
+    definition.introspection?.subcommands !== undefined &&
+    profile.has('error.unknown-subcommand-dispatch-timing')
+  const proc = container ? undefined : definition.rawKeys
   const range = legacyKeyRange(
     entry,
     subcommand ? undefined : definition.schema,
@@ -501,7 +504,7 @@ function findCommandInfo(
 ): CommandInfo | null {
   const target = asciiLowerCase(name)
   for (const info of allCommandInfos(ctx)) {
-    if (info.name === target) {
+    if (asciiLowerCase(info.name) === target) {
       return info
     }
   }
@@ -535,7 +538,7 @@ function createCommandInfoFromIntrospection(
   const flags = introspection?.flags ?? fallbackFlags
 
   return {
-    name,
+    name: introspection?.name ?? name,
     arity: commandArity(introspection, ctx, schema),
     flags,
     ...legacyKeyRange(introspection, schema),
@@ -561,9 +564,13 @@ function createCommandInfoFromIntrospection(
           ctx,
         )
       }),
-    docs:
-      introspection?.docs ??
-      commandDocs(`${name.toUpperCase()} command`, 'generic'),
+    docs: introspection?.docs ??
+      commandDocsEntry(name, ctx.server.profile) ?? {
+        summary: `${name.toUpperCase()} command`,
+        since: '1.0.0',
+        group: 'generic',
+        complexity: 'O(1)',
+      },
   }
 }
 
@@ -720,60 +727,100 @@ function searchType(
   ])
 }
 
-function formatDocs(docs: CommandDocumentation): RedisValue {
-  const entries: [RedisValue, RedisValue][] = [
-    [bulkString('summary'), bulkString(docs.summary)],
-  ]
+type Fields = [RedisValue, RedisValue][]
 
-  if (docs.since) {
-    entries.push([bulkString('since'), bulkString(docs.since)])
+function pushText(fields: Fields, name: string, text: string | undefined) {
+  if (text !== undefined) {
+    fields.push([bulkString(name), bulkString(text)])
   }
-
-  entries.push([bulkString('group'), bulkString(docs.group)])
-
-  if (docs.complexity) {
-    entries.push([bulkString('complexity'), bulkString(docs.complexity)])
-  }
-
-  if (docs.arguments) {
-    entries.push([
-      bulkString('arguments'),
-      RedisValue.array(docs.arguments.map(formatDocsArgument)),
-    ])
-  }
-
-  return RedisValue.map(entries)
 }
 
-function formatDocsArgument(arg: CommandDocumentationArgument): RedisValue {
-  const entries: [RedisValue, RedisValue][] = [
-    [bulkString('name'), bulkString(arg.name)],
-    [bulkString('type'), bulkString(arg.type)],
-  ]
-
-  if (arg.displayText !== undefined) {
-    entries.push([bulkString('display_text'), bulkString(arg.displayText)])
+function pushItems<T>(
+  fields: Fields,
+  name: string,
+  items: readonly T[] | undefined,
+  format: (items: readonly T[]) => RedisValue,
+) {
+  if (items && items.length > 0) {
+    fields.push([bulkString(name), format(items)])
   }
+}
 
-  if (arg.keySpecIndex !== undefined) {
-    entries.push([
-      bulkString('key_spec_index'),
-      RedisValue.integer(arg.keySpecIndex),
-    ])
-  }
+function formatDocs(
+  infos: readonly CommandInfo[],
+  profile: CompatibilityProfile,
+): RedisValue {
+  return RedisValue.map(
+    infos.map(info => [
+      bulkString(info.name),
+      formatCommandDocs(info, profile),
+    ]),
+  )
+}
 
-  if (arg.token) {
-    entries.push([bulkString('token'), bulkString(arg.token)])
-  }
+// The fields and their order are addReplyCommandDocs()'s
+// (redis@8.0.0:src/server.c:5160); one the command does not have is left out.
+function formatCommandDocs(
+  { docs, subcommands }: CommandInfo,
+  profile: CompatibilityProfile,
+): RedisValue {
+  const fields: Fields = []
+  pushText(fields, 'summary', docs.summary)
+  pushText(fields, 'since', docs.since)
+  pushText(fields, 'group', docs.group)
+  pushText(fields, 'complexity', docs.complexity)
+  pushText(fields, 'module', docs.module)
+  pushItems(fields, 'doc_flags', docs.docFlags, statusSet)
+  pushText(fields, 'deprecated_since', docs.deprecatedSince)
+  pushText(fields, 'replaced_by', docs.replacedBy)
+  pushItems(fields, 'history', docs.history, history =>
+    RedisValue.set(
+      history.map(entry => RedisValue.array(entry.map(bulkString))),
+    ),
+  )
+  pushItems(fields, 'arguments', docs.arguments, args =>
+    formatDocsArguments(args, profile),
+  )
+  pushItems(fields, 'subcommands', subcommands, infos =>
+    formatDocs(infos, profile),
+  )
+  return RedisValue.map(fields)
+}
 
-  if (arg.flags) {
-    entries.push([
-      bulkString('flags'),
-      RedisValue.array(arg.flags.map(simpleString)),
-    ])
-  }
-
-  return RedisValue.map(entries)
+// addReplyCommandArgList() (redis@8.0.0:src/server.c:4901).
+function formatDocsArguments(
+  args: readonly CommandDocumentationArgument[],
+  profile: CompatibilityProfile,
+): RedisValue {
+  return RedisValue.array(
+    args.map(arg => {
+      const nested = arg.type === 'oneof' || arg.type === 'block'
+      const fields: Fields = []
+      pushText(fields, 'name', arg.name)
+      pushText(fields, 'type', arg.type)
+      if (!nested && profile.has('docs.argument-display-text')) {
+        pushText(fields, 'display_text', arg.displayText ?? arg.name)
+      }
+      if (arg.keySpecIndex !== undefined) {
+        fields.push([
+          bulkString('key_spec_index'),
+          RedisValue.integer(arg.keySpecIndex),
+        ])
+      }
+      pushText(fields, 'token', arg.token)
+      pushText(fields, 'summary', arg.summary)
+      pushText(fields, 'since', arg.since)
+      pushText(fields, 'deprecated_since', arg.deprecatedSince)
+      pushItems(fields, 'flags', arg.flags, statusSet)
+      if (nested) {
+        fields.push([
+          bulkString('arguments'),
+          formatDocsArguments(arg.arguments ?? [], profile),
+        ])
+      }
+      return RedisValue.map(fields)
+    }),
+  )
 }
 
 function fallbackKeyAccessFlags(flags: readonly string[]): readonly string[] {
@@ -820,24 +867,4 @@ function simpleString(value: string): RedisValue {
 
 function bulk(value: Buffer | null): RedisValue {
   return RedisValue.bulkString(value)
-}
-
-function globMatches(pattern: string, value: string): boolean {
-  let source = '^'
-  for (let i = 0; i < pattern.length; i++) {
-    const char = pattern[i]
-    if (char === '*') {
-      source += '.*'
-    } else if (char === '?') {
-      source += '.'
-    } else {
-      source += escapeRegExp(char)
-    }
-  }
-  source += '$'
-  return new RegExp(source, 'i').test(value)
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')
 }

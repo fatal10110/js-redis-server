@@ -2,11 +2,9 @@ import { defineCommand } from '../../core/command-definition'
 import { t } from '../../core/command-schema'
 import { RedisValue } from '../../core/redis-value'
 import { array, integer } from '../helpers'
-import { getSortedMembers } from './helpers'
 import {
-  applyLexLimit,
   createLexRangeSchema,
-  lexMemberWithinBounds,
+  membersInLexRange,
   parseLexBoundArg,
 } from './lex'
 
@@ -20,11 +18,8 @@ export const zrangebylexCommand = defineCommand({
     const max = parseLexBoundArg(args.second)
     const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return array([])
-    const matched = getSortedMembers(zset).filter(m =>
-      lexMemberWithinBounds(m.member, min, max),
-    )
-    const limited = applyLexLimit(matched, args.limit)
-    return array(limited.map(m => RedisValue.bulkString(m.member)))
+    const matched = membersInLexRange(zset, min, max, { limit: args.limit })
+    return array(matched.map(m => RedisValue.bulkString(m.member)))
   },
 })
 
@@ -39,11 +34,11 @@ export const zrevrangebylexCommand = defineCommand({
     const min = parseLexBoundArg(args.second)
     const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return array([])
-    const matched = getSortedMembers(zset)
-      .filter(m => lexMemberWithinBounds(m.member, min, max))
-      .reverse()
-    const limited = applyLexLimit(matched, args.limit)
-    return array(limited.map(m => RedisValue.bulkString(m.member)))
+    const matched = membersInLexRange(zset, min, max, {
+      rev: true,
+      limit: args.limit,
+    })
+    return array(matched.map(m => RedisValue.bulkString(m.member)))
   },
 })
 
@@ -57,11 +52,7 @@ export const zlexcountCommand = defineCommand({
     const max = parseLexBoundArg(args.max)
     const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return integer(0)
-    let count = 0
-    for (const entry of zset.members.values()) {
-      if (lexMemberWithinBounds(entry.member, min, max)) count++
-    }
-    return integer(count)
+    return integer(membersInLexRange(zset, min, max).length)
   },
 })
 
@@ -73,15 +64,12 @@ export const zremrangebylexCommand = defineCommand({
   execute: (args, ctx) => {
     const min = parseLexBoundArg(args.min)
     const max = parseLexBoundArg(args.max)
-    let removed = 0
-    ctx.db.updateSortedSet(args.key, zset => {
-      for (const [hex, entry] of zset.entries()) {
-        if (lexMemberWithinBounds(entry.member, min, max)) {
-          zset.deleteMemberId(hex)
-          removed++
-        }
-      }
+    const zset = ctx.db.readSortedSet(args.key)
+    if (!zset) return integer(0)
+    const toRemove = membersInLexRange(zset, min, max)
+    ctx.db.updateSortedSet(args.key, set => {
+      for (const { member } of toRemove) set.deleteMember(member)
     })
-    return integer(removed)
+    return integer(toRemove.length)
   },
 })

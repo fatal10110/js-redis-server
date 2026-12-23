@@ -10,15 +10,30 @@ import type {
   RedisStreamConsumerGroup,
   RedisStreamData,
   RedisStreamEntry,
+  RedisVectorSetData,
   StreamId,
 } from './data-types'
 import type { KeyspaceMutationTracker } from './keyspace'
 import {
   DEFAULT_HASH_ENCODING_RULES,
+  firstHashFieldExpiry,
+  placeHashField,
   prepareHashForAdd,
+  prepareHashForFieldTtl,
+  settleHashMinExpire,
   writeHashField,
   type HashEncodingRules,
 } from './hash-encoding'
+import {
+  DEFAULT_LIST_ENCODING_RULES,
+  prepareListForAdd,
+  recordListInsert,
+  recordListPush,
+  recordListRemoval,
+  recordListReplace,
+  shrinkList,
+  type ListEncodingRules,
+} from './list-encoding'
 import {
   addSetMember,
   convertToIntsetIfPossible,
@@ -51,6 +66,7 @@ import {
   streamIdKey,
 } from './stream-ids'
 import { appendToNodes, deleteFromNodes, streamNodes } from './stream-nodes'
+import type { EncodedVector } from './vector-set'
 import { deleteZsetMember } from './zset-order'
 
 // Dirty tracking is operation-based, not a final-value diff. An effective
@@ -65,6 +81,9 @@ import { deleteZsetMember } from './zset-order'
 // real Redis still propagates them to its replicas.
 
 export class TrackedHashData {
+  /** Set while {@link updateFieldTtls} runs. */
+  private ttlUpdate?: { touched?: Int64 }
+
   /**
    * @param onFieldExpiry told every field deadline this write sets, so the
    *   database can schedule active field expiry without rescanning the hash.
@@ -77,6 +96,11 @@ export class TrackedHashData {
     private readonly onFieldExpiry: (expiresAt: Int64) => void = () => {},
     private readonly mayHaveExpired: () => boolean = () => true,
   ) {}
+
+  /** See {@link KeyspaceMutationTracker.announceOnReplica}. */
+  announceOnReplica(...events: string[]): void {
+    this.tracker.announceOnReplica(...events)
+  }
 
   get size(): number {
     this.deleteExpiredFields()
@@ -125,7 +149,9 @@ export class TrackedHashData {
     const expiresAt = options.keepTtl ? existing?.expiresAt : undefined
     const ttlChanged = existing?.expiresAt !== expiresAt
 
-    writeHashField(this.hash, { field, value, expiresAt }, rules)
+    const entry = { field, value, expiresAt }
+    writeHashField(this.hash, entry, rules)
+    if (ttlChanged) placeHashField(this.hash, entry)
     if (expiresAt !== undefined) this.onFieldExpiry(expiresAt)
     if (options.forceDirty || valueChanged || ttlChanged) {
       this.tracker.markChanged()
@@ -154,27 +180,72 @@ export class TrackedHashData {
 
     const deleted = this.hash.fields.delete(field.toString('hex'))
     if (deleted) {
+      if (existing.expiresAt !== undefined) {
+        if (this.ttlUpdate) {
+          this.touchDeadline(existing.expiresAt)
+        } else if (firstHashFieldExpiry(this.hash) === undefined) {
+          // HDEL and HGETDEL unregister a listpackex with its last field TTL.
+          delete this.hash.minExpire
+        }
+      }
       this.tracker.markChanged()
     }
     return deleted
   }
 
+  /**
+   * Runs `update`, the part of a command that sets, clears or expires field
+   * TTLs, between what `hashTypeSetExInit()` and `hashTypeSetExDone()` do to a
+   * Redis 7.4+ hash. The first makes a listpack a listpackex even when `update`
+   * then changes nothing, which is neither announced nor seen by WATCH (#734).
+   */
+  updateFieldTtls<TResult>(
+    rules: HashEncodingRules,
+    update: () => TResult,
+  ): TResult {
+    prepareHashForFieldTtl(this.hash, rules)
+    const ttlUpdate: { touched?: Int64 } = {}
+    this.ttlUpdate = ttlUpdate
+    try {
+      return update()
+    } finally {
+      this.ttlUpdate = undefined
+      settleHashMinExpire(this.hash, ttlUpdate.touched)
+    }
+  }
+
+  private touchDeadline(expiresAt: Int64): void {
+    const { ttlUpdate } = this
+    if (!ttlUpdate) return
+    if (ttlUpdate.touched === undefined || expiresAt < ttlUpdate.touched) {
+      ttlUpdate.touched = expiresAt
+    }
+  }
+
+  /** A deadline equal to the one the field has is a write as well. */
   setFieldExpiration(
     field: Buffer,
     expiresAt: Int64,
     rules: HashEncodingRules = DEFAULT_HASH_ENCODING_RULES,
   ): boolean {
+    if (!this.ttlUpdate) {
+      return this.updateFieldTtls(rules, () =>
+        this.setFieldExpiration(field, expiresAt, rules),
+      )
+    }
+
     const entry = this.getField(field)
     if (!entry) {
       return false
     }
 
     if (rules.fieldTtlHashtable) this.hash.encoding = 'hashtable'
-    if (entry.expiresAt !== expiresAt) {
-      entry.expiresAt = expiresAt
-      this.onFieldExpiry(expiresAt)
-      this.tracker.markChanged()
-    }
+    if (entry.expiresAt !== undefined) this.touchDeadline(entry.expiresAt)
+    this.touchDeadline(expiresAt)
+    entry.expiresAt = expiresAt
+    placeHashField(this.hash, entry)
+    this.onFieldExpiry(expiresAt)
+    this.tracker.markChanged()
     return true
   }
 
@@ -185,6 +256,7 @@ export class TrackedHashData {
     }
 
     delete entry.expiresAt
+    placeHashField(this.hash, entry)
     this.tracker.markChanged()
     return true
   }
@@ -227,81 +299,142 @@ export class TrackedListData {
     return this.list.values.length
   }
 
-  pushLeft(values: readonly Buffer[]): number {
+  pushLeft(
+    values: readonly Buffer[],
+    rules: ListEncodingRules = DEFAULT_LIST_ENCODING_RULES,
+  ): number {
+    prepareListForAdd(this.list, values, rules)
     for (const value of values) {
+      recordListPush(this.list, value, 'left', rules)
       this.list.values.unshift(value)
     }
     this.tracker.markChanged()
     return this.list.values.length
   }
 
-  pushRight(values: readonly Buffer[]): number {
+  pushRight(
+    values: readonly Buffer[],
+    rules: ListEncodingRules = DEFAULT_LIST_ENCODING_RULES,
+  ): number {
+    prepareListForAdd(this.list, values, rules)
     for (const value of values) {
+      recordListPush(this.list, value, 'right', rules)
       this.list.values.push(value)
     }
     this.tracker.markChanged()
     return this.list.values.length
   }
 
-  pop(side: 'left' | 'right'): Buffer | null {
-    const value =
-      side === 'left' ? this.list.values.shift() : this.list.values.pop()
-    if (value !== undefined) {
-      this.tracker.markChanged()
-    }
-    return value ?? null
+  pop(
+    side: 'left' | 'right',
+    rules: ListEncodingRules = DEFAULT_LIST_ENCODING_RULES,
+  ): Buffer | null {
+    return this.popMany(side, 1, rules)[0] ?? null
   }
 
-  popMany(side: 'left' | 'right', count: number): Buffer[] {
-    const values =
-      side === 'left'
-        ? this.list.values.splice(0, count)
-        : this.list.values.splice(Math.max(0, this.list.values.length - count))
+  popMany(
+    side: 'left' | 'right',
+    count: number,
+    rules: ListEncodingRules = DEFAULT_LIST_ENCODING_RULES,
+  ): Buffer[] {
+    const { length } = this.list.values
+    const start = side === 'left' ? 0 : Math.max(0, length - count)
+    const values = this.removeRange(start, Math.min(count, length), rules)
     if (side === 'right') {
       values.reverse()
     }
     if (values.length > 0) {
+      shrinkList(this.list, rules)
       this.tracker.markChanged()
     }
     return values
   }
 
-  setAt(index: number, value: Buffer): void {
-    this.list.values[index] = value
+  /**
+   * LMOVE onto the list itself: the element is popped, then pushed, and only
+   * then may a quicklist turn back into a listpack.
+   */
+  rotate(
+    from: 'left' | 'right',
+    to: 'left' | 'right',
+    rules: ListEncodingRules = DEFAULT_LIST_ENCODING_RULES,
+  ): void {
+    const at = from === 'left' ? 0 : this.list.values.length - 1
+    const moved = this.removeRange(at, 1, rules)
+    if (to === 'left') this.pushLeft(moved, rules)
+    else this.pushRight(moved, rules)
+    shrinkList(this.list, rules)
+  }
+
+  /** Announces a change made already, as another command's event. */
+  markChanged(): void {
     this.tracker.markChanged()
+  }
+
+  private removeRange(
+    start: number,
+    count: number,
+    rules: ListEncodingRules,
+  ): Buffer[] {
+    recordListRemoval(this.list, start, count, rules)
+    return this.list.values.splice(start, count)
+  }
+
+  /** Replaces an element; false if there is none at `index`. */
+  setAt(
+    index: number,
+    value: Buffer,
+    rules: ListEncodingRules = DEFAULT_LIST_ENCODING_RULES,
+  ): boolean {
+    prepareListForAdd(this.list, [value], rules)
+    if (index < 0 || index >= this.list.values.length) return false
+
+    recordListReplace(this.list, index, value, rules)
+    this.list.values[index] = value
+    shrinkList(this.list, rules)
+    this.tracker.markChanged()
+    return true
   }
 
   insertRelativeTo(
     pivot: Buffer,
     element: Buffer,
     position: 'before' | 'after',
+    rules: ListEncodingRules = DEFAULT_LIST_ENCODING_RULES,
   ): number {
+    prepareListForAdd(this.list, [element], rules)
     const pivotIndex = this.list.values.findIndex(value => value.equals(pivot))
     if (pivotIndex === -1) {
       return -1
     }
 
-    const insertIndex = position === 'before' ? pivotIndex : pivotIndex + 1
+    const after = position === 'after'
+    recordListInsert(this.list, pivotIndex, element, after, rules)
+    const insertIndex = after ? pivotIndex + 1 : pivotIndex
     this.list.values.splice(insertIndex, 0, element)
     this.tracker.markChanged()
     return this.list.values.length
   }
 
-  removeMatching(count: number, element: Buffer): number {
+  removeMatching(
+    count: number,
+    element: Buffer,
+    rules: ListEncodingRules = DEFAULT_LIST_ENCODING_RULES,
+  ): number {
     const target = element.toString('binary')
     let removed = 0
 
     if (count === 0) {
       for (let i = this.list.values.length - 1; i >= 0; i--) {
         if (this.list.values[i].toString('binary') === target) {
-          this.list.values.splice(i, 1)
+          this.removeRange(i, 1, rules)
           removed++
         }
       }
     } else if (count > 0) {
       for (let i = 0; i < this.list.values.length && removed < count; i++) {
         if (this.list.values[i].toString('binary') === target) {
-          this.list.values.splice(i, 1)
+          this.removeRange(i, 1, rules)
           removed++
           i--
         }
@@ -314,27 +447,35 @@ export class TrackedListData {
         i--
       ) {
         if (this.list.values[i].toString('binary') === target) {
-          this.list.values.splice(i, 1)
+          this.removeRange(i, 1, rules)
           removed++
         }
       }
     }
 
     if (removed > 0) {
+      shrinkList(this.list, rules)
       this.tracker.markChanged()
     }
     return removed
   }
 
-  trim(start: number, stop: number, options: { forceDirty?: boolean } = {}) {
+  trim(
+    start: number,
+    stop: number,
+    options: { forceDirty?: boolean } = {},
+    rules: ListEncodingRules = DEFAULT_LIST_ENCODING_RULES,
+  ) {
     const originalLength = this.list.values.length
     const changed = start > stop || start > 0 || stop < originalLength - 1
 
     if (start > stop) {
-      this.list.values.length = 0
+      this.removeRange(0, originalLength, rules)
     } else {
-      this.list.values.splice(0, start)
-      this.list.values.splice(stop - start + 1)
+      const kept = Math.min(stop + 1, originalLength)
+      this.removeRange(kept, originalLength - kept, rules)
+      this.removeRange(0, start, rules)
+      shrinkList(this.list, rules)
     }
     if (options.forceDirty || changed) {
       this.tracker.markChanged()
@@ -348,6 +489,11 @@ export class TrackedSetData {
     private readonly set: RedisSetData,
     private readonly tracker: KeyspaceMutationTracker,
   ) {}
+
+  /** See {@link KeyspaceMutationTracker.announceOnReplica}. */
+  announceOnReplica(...events: string[]): void {
+    this.tracker.announceOnReplica(...events)
+  }
 
   get size(): number {
     return this.set.members.size
@@ -536,6 +682,11 @@ export class TrackedStreamData {
     private readonly tracker: KeyspaceMutationTracker,
   ) {}
 
+  /** See {@link KeyspaceMutationTracker.announceOnReplica}. */
+  announceOnReplica(...events: string[]): void {
+    this.tracker.announceOnReplica(...events)
+  }
+
   get value(): RedisStreamData {
     return this.stream
   }
@@ -648,6 +799,10 @@ export class TrackedStreamData {
       count: number | null
       noack: boolean
       lagRules: StreamLagRules
+      // Whether a delivery propagates the group's last id as XGROUP SETID.
+      propagatesGroupId: boolean
+      // Whether a replica announces a consumer the delivery creates on it.
+      announcesConsumer: boolean
     },
     now: number,
   ): StreamDelivery[] {
@@ -689,6 +844,10 @@ export class TrackedStreamData {
       if (delivered.length > 0) {
         consumer.activeAt = now
         this.tracker.markPropagated()
+        this.propagateConsumer(consumer, options.announcesConsumer)
+        if (options.propagatesGroupId) {
+          this.announceOnReplica('xgroup-setid')
+        }
       }
       return delivered
     }
@@ -735,6 +894,8 @@ export class TrackedStreamData {
       // 7.0+: a pending entry whose stream entry is gone is dropped from the
       // PEL; 6.2 claims it like any other.
       dropDeleted: boolean
+      // See readGroup().
+      announcesConsumer: boolean
     },
     now: number,
   ): ClaimedEntry[] {
@@ -745,13 +906,16 @@ export class TrackedStreamData {
     let consumer = options.eagerConsumer
       ? ensureConsumer(group, consumerName, now)
       : null
-    // A LASTID behind the group's last-delivered id is ignored.
+    // A LASTID behind the group's last-delivered id is ignored. It goes to the
+    // replicas with an entry's XCLAIM, else as XGROUP SETID.
+    let propagatesLastId = false
     if (
       options.lastId &&
       compareStreamId(options.lastId, group.lastDeliveredId) > 0
     ) {
       group.lastDeliveredId = cloneStreamId(options.lastId)
       this.tracker.markPropagated()
+      propagatesLastId = true
     }
 
     const claimed: ClaimedEntry[] = []
@@ -761,7 +925,10 @@ export class TrackedStreamData {
       let pending = group.pending.get(pendingId)
 
       if (!entry && options.dropDeleted) {
-        if (group.pending.delete(pendingId)) this.tracker.markPropagated()
+        if (group.pending.delete(pendingId)) {
+          this.tracker.markPropagated()
+          propagatesLastId = false
+        }
         continue
       }
 
@@ -799,8 +966,13 @@ export class TrackedStreamData {
       claimed.push({ id: cloneStreamId(id), fields: entry?.fields ?? null })
     }
     if (claimed.length > 0) {
-      if (consumer) consumer.activeAt = now
       this.tracker.markPropagated()
+      if (consumer) {
+        consumer.activeAt = now
+        this.propagateConsumer(consumer, options.announcesConsumer)
+      }
+    } else if (propagatesLastId) {
+      this.announceOnReplica('xgroup-setid')
     }
     return claimed
   }
@@ -827,6 +999,7 @@ export class TrackedStreamData {
       cleanDeletedEntries: boolean
       // See claim().
       eagerConsumer: boolean
+      announcesConsumer: boolean
     },
     now: number,
   ): AutoClaimResult {
@@ -875,11 +1048,25 @@ export class TrackedStreamData {
 
     const next = candidates[index]
     const nextStartId = next ? cloneStreamId(next.id) : MIN_ID
-    if (claimed.length > 0 && consumer) consumer.activeAt = now
+    if (claimed.length > 0 && consumer) {
+      consumer.activeAt = now
+      this.propagateConsumer(consumer, options.announcesConsumer)
+    }
     if (claimed.length > 0 || deleted.length > 0) {
       this.tracker.markPropagated()
     }
     return { nextStartId, claimed, deleted }
+  }
+
+  // An entry went to the consumer, so the replicas learn of one that was not
+  // propagated when it was created.
+  private propagateConsumer(
+    consumer: RedisStreamConsumer,
+    announced: boolean,
+  ): void {
+    if (!consumer.unpropagated) return
+    delete consumer.unpropagated
+    if (announced) this.announceOnReplica('xgroup-createconsumer')
   }
 
   // XGROUP CREATE. Adding a group does not dirty a WATCH on an existing stream
@@ -937,12 +1124,21 @@ export class TrackedStreamData {
   }
 
   // XGROUP DELCONSUMER. In-place change to an existing stream key; real Redis
-  // announces it without dirtying a WATCH, so markCommitted().
-  deleteConsumer(group: RedisStreamConsumerGroup, consumerId: string): number {
-    if (!group.consumers.delete(consumerId)) {
+  // announces it without dirtying a WATCH, so markCommitted(). The replicas
+  // have no consumer that was not propagated, so they announce nothing for it,
+  // unless `announcesMissing`: 6.2 publishes the event for any name.
+  deleteConsumer(
+    group: RedisStreamConsumerGroup,
+    consumerId: string,
+    announcesMissing: boolean,
+  ): number {
+    const consumer = group.consumers.get(consumerId)
+    if (!consumer) {
       return 0
     }
+    group.consumers.delete(consumerId)
     this.tracker.markCommitted()
+    if (consumer.unpropagated && !announcesMissing) this.announceOnReplica()
 
     let removedPending = 0
     for (const [pendingId, pending] of Array.from(group.pending)) {
@@ -951,5 +1147,47 @@ export class TrackedStreamData {
       removedPending++
     }
     return removedPending
+  }
+}
+
+export class TrackedVectorSetData {
+  constructor(
+    private readonly set: RedisVectorSetData,
+    private readonly tracker: KeyspaceMutationTracker,
+  ) {}
+
+  /**
+   * Adds `element`, or replaces its vector, and says whether it is new. As in
+   * `vectorSetInsert()`, an existing one keeps its attributes when none are
+   * given and loses them to empty ones, which a new one is given as they are.
+   */
+  put(element: Buffer, vector: EncodedVector, attributes?: Buffer): boolean {
+    const id = element.toString('hex')
+    const existing = this.set.elements.get(id)
+    const kept = attributes ?? existing?.attributes
+    // Replacing a vector makes a new node, which joins the list as the newest.
+    this.set.elements.delete(id)
+    this.set.elements.set(id, {
+      element,
+      nodeId: ++this.set.lastNodeId,
+      ...vector,
+      ...(kept && (!existing || kept.length > 0) && { attributes: kept }),
+    })
+    this.tracker.markChanged()
+    return !existing
+  }
+
+  delete(element: Buffer): void {
+    this.set.elements.delete(element.toString('hex'))
+    this.tracker.markChanged()
+  }
+
+  /** Empty `attributes` remove what the element has. */
+  setAttributes(element: Buffer, attributes: Buffer): void {
+    const entry = this.set.elements.get(element.toString('hex'))
+    if (!entry) return
+    if (attributes.length > 0) entry.attributes = attributes
+    else delete entry.attributes
+    this.tracker.markChanged()
   }
 }

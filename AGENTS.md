@@ -83,7 +83,7 @@ Redis-compatible server (standalone + cluster modes) built as a layered pipeline
 - `CommandExecutor.plan()` resolves a `CommandDefinition` from the `CommandRegistry`, parses raw `Buffer` args through the command's `schema`, and extracts routing keys via `definition.keys(args)` — producing a shared `CommandPlan`
 - `executePlan` is the normal async path (supports async commands); `executePlanSync` is a synchronous path used only by the Lua runtime for `redis.call`/`redis.pcall` — same registry/policies, and rejects anything that tries to go async
 - An `ExecutionPolicy` guards every command with a single optional `beforeExecute` hook, which can short-circuit execution (queue/redirect/reject)
-- `TransactionPolicy` ([src/core/execution-policies/transaction-policy.ts](src/core/execution-policies/transaction-policy.ts)) is always appended last; `ClusterPolicy` ([src/core/execution-policies/cluster-policy.ts](src/core/execution-policies/cluster-policy.ts)) is prepended only for cluster nodes — order matters because cluster routing must validate (and possibly redirect/reject) **before** a command is queued into a transaction
+- `TransactionPolicy` ([src/core/execution-policies/transaction-policy.ts](src/core/execution-policies/transaction-policy.ts)) is always appended last; `ClusterPolicy` ([src/core/execution-policies/cluster-policy.ts](src/core/execution-policies/cluster-policy.ts)) is inserted only for cluster nodes, ahead of the subscribed-context check — order matters because cluster routing must validate (and possibly redirect/reject) **before** a command is queued into a transaction
 - There is no separate "cluster commander" type — cluster mode is the same `Resp2Server` + `CommandExecutor`, configured with one extra `CLUSTER` command and a `ClusterPolicy` bound to that node's id ([src/cluster.ts](src/cluster.ts))
 
 #### 3. Command Architecture ([src/commands/](src/commands/))
@@ -107,7 +107,7 @@ Commands are pure `(args, ctx) → RedisResult` — they never touch the transpo
 
 #### 4. Data Structures ([src/state/data-types.ts](src/state/data-types.ts))
 
-`RedisDataValue` is a typed union: `string`, `hash`, `list`, `set`, `zset`, `stream` (stream values store entries, generated/deleted ID metadata, consumer groups, pending-entry lists, and consumer idle metadata).
+`RedisDataValue` is a typed union: `string`, `hash`, `list`, `set`, `zset`, `stream` (stream values store entries, generated/deleted ID metadata, consumer groups, pending-entry lists, and consumer idle metadata), `vectorset` (Redis 8.0: normalized, quantized vectors with attributes, and no HNSW graph).
 
 #### 5. Transaction Support (MULTI/EXEC/WATCH)
 
@@ -265,6 +265,7 @@ A client integration test exists to prove the **client behaves identically again
 1. Implement a `CommandDefinition` — `name`, `schema` (via `t` from [src/core/command-schema.ts](src/core/command-schema.ts)), `flags`, `keys(args)`, and `execute(args, ctx)` — using `defineCommand` ([src/core/command-definition.ts](src/core/command-definition.ts)) in the matching [src/commands/<type>.ts](src/commands/) file
    - `COMMAND`/`COMMAND INFO` arity and legacy key positions are derived from `schema`, not hand-written: use `t.key()` only for actual key arguments (never for members/fields/values — use `t.bulk()` there), and give a hand-written `t.custom()` parser a `layout` (or attach one with `t.withLayout()`) so its arity/key reporting is accurate
    - Flags, ACL categories, tips and key specs come from the real command table ([src/core/compatibility/command-table-data.ts](src/core/compatibility/command-table-data.ts)), captured from real servers with `scripts/capture-command-table.ts` (one server per preset profile); rerun it when you add a command, or `tests/core/command-table.test.ts` fails. Declare them in `introspection` only for commands the real table does not have
+   - `COMMAND DOCS` text is generated for every real command, registered or not ([src/core/compatibility/command-docs-data.ts](src/core/compatibility/command-docs-data.ts), by `scripts/generate-command-docs.ts` from the servers' `src/commands/*.json`): declare no `docs` for one
 2. Register it in [src/commands/index.ts](src/commands/index.ts) (and re-export it if other modules need direct access)
 3. Add unit tests in [tests/](tests/); add integration coverage under [tests-integration/](tests-integration/) if it has client-visible wire behavior worth checking against a real client
 4. Set `flags` correctly — `'readonly'` marks it safe for replicas, `'noscript'` excludes it from Lua, `'transaction'` controls MULTI/EXEC eligibility

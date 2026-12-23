@@ -1,11 +1,8 @@
 import { asciiUpperCase } from '../../core/ascii-case'
+import { defineCommand } from '../../core/command-definition'
 import {
-  defineCommand,
-  type CommandIntrospection,
-} from '../../core/command-definition'
-import {
-  streamContainerIntrospection,
-  streamSubcommandInfo,
+  commandSubcommandInfo,
+  keyedContainerIntrospection,
 } from '../introspection'
 import { t, type ParseContext } from '../../core/command-schema'
 import {
@@ -225,54 +222,14 @@ function createXgroupSchema() {
 
 // The real subcommand entries (#518): lookup checks a call against their
 // arity, and COMMAND INFO lists them.
-const xgroupIntrospection: CommandIntrospection = streamContainerIntrospection({
-  summaries: {
-    before72: 'A container for consumer groups commands',
-    from72: 'A container for consumer groups commands.',
-  },
-  subcommands: [
-    streamSubcommandInfo('xgroup|help', 2, {
-      summaries: {
-        before72: 'Show helpful text about the different subcommands',
-        from72: 'Returns helpful text about the different subcommands.',
-      },
-    }),
-    streamSubcommandInfo('xgroup|destroy', 4, {
-      complexity:
-        "O(N) where N is the number of entries in the group's pending entries list (PEL).",
-      summaries: {
-        before72: 'Destroy a consumer group.',
-        from72: 'Destroys a consumer group.',
-      },
-    }),
-    streamSubcommandInfo('xgroup|setid', -5, {
-      summaries: {
-        before72:
-          'Set a consumer group to an arbitrary last delivered ID value.',
-        from72: 'Sets the last-delivered ID of a consumer group.',
-      },
-    }),
-    streamSubcommandInfo('xgroup|createconsumer', 5, {
-      since: '6.2.0',
-      summaries: {
-        before72: 'Create a consumer in a consumer group.',
-        from72: 'Creates a consumer in a consumer group.',
-      },
-    }),
-    streamSubcommandInfo('xgroup|delconsumer', 5, {
-      summaries: {
-        before72: 'Delete a consumer from a consumer group.',
-        from72: 'Deletes a consumer from a consumer group.',
-      },
-    }),
-    streamSubcommandInfo('xgroup|create', -5, {
-      summaries: {
-        before72: 'Create a consumer group.',
-        from72: 'Creates a consumer group.',
-      },
-    }),
-  ],
-})
+const xgroupIntrospection = keyedContainerIntrospection([
+  commandSubcommandInfo('xgroup|help', 2),
+  commandSubcommandInfo('xgroup|destroy', 4),
+  commandSubcommandInfo('xgroup|setid', -5),
+  commandSubcommandInfo('xgroup|createconsumer', 5),
+  commandSubcommandInfo('xgroup|delconsumer', 5),
+  commandSubcommandInfo('xgroup|create', -5),
+])
 
 export const xgroupCommand = defineCommand({
   name: 'xgroup',
@@ -358,7 +315,12 @@ export const xgroupCommand = defineCommand({
         command.group,
       )
       const consumerId = bufferId(command.consumer)
-      return writable.deleteConsumer(group, consumerId)
+      return writable.deleteConsumer(
+        group,
+        consumerId,
+        // 6.2 (redis@6.2.14 t_stream.c, #813).
+        !ctx.server.profile.has('stream.implicit-consumer-event'),
+      )
     })
     return integer(deleted)
   },

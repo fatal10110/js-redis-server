@@ -5,7 +5,7 @@ import {
   createVirtualConnection,
   type VirtualConnection,
 } from '../core/transports/virtual-connection'
-import { RedisServerState } from '../state'
+import { RedisServerState, type EnableDebugCommand } from '../state'
 import { seedStandalone, seedCluster, type SeedEntry } from '../seed'
 import { InMemoryNodeRegistry, type NodePipeline } from './node-registry'
 import type {
@@ -22,6 +22,8 @@ const DEFAULT_CLUSTER_BASE_PORT = 7000
 type IoredisMockServerOptions = {
   /** Redis/Valkey version to emulate (defaults to `redis-8.0`). */
   compatibility?: CompatibilitySpec
+  /** Allow DEBUG (Redis' `enable-debug-command`); defaults to `no`. */
+  enableDebugCommand?: EnableDebugCommand
   /** Pre-populate the keyspace before the client connects. */
   seed?: readonly SeedEntry[]
 }
@@ -86,8 +88,15 @@ type IoredisModule = {
 
 async function loadIoredis(): Promise<IoredisModule> {
   try {
-    const mod = (await import('ioredis')) as unknown as IoredisModule
-    return mod
+    const mod = (await import('ioredis')) as unknown as IoredisModule & {
+      default: IoredisModule['Redis']
+    }
+    return {
+      // Before 5.2.5 ioredis exports its client class as the default only.
+      Redis: mod.Redis ?? mod.default,
+      Cluster: mod.Cluster,
+      AbstractConnector: mod.AbstractConnector,
+    }
   } catch {
     throw new Error(
       "createIoredisMock requires the optional peer dependency 'ioredis'; install it to use the ioredis mock",
@@ -182,9 +191,13 @@ function buildConnectorClass(
 async function createStandaloneMock(
   ioredis: IoredisModule,
   databaseCount: number,
-  { compatibility, seed }: IoredisMockServerOptions,
+  { compatibility, enableDebugCommand, seed }: IoredisMockServerOptions,
 ): Promise<RedisClient> {
-  const state = new RedisServerState({ databaseCount, compatibility })
+  const state = new RedisServerState({
+    databaseCount,
+    enableDebugCommand,
+    compatibility,
+  })
   const executor = createRedisCommandExecutor({ compatibility })
 
   if (seed) {
@@ -217,12 +230,13 @@ async function createStandaloneMock(
 async function createClusterMock(
   ioredis: IoredisModule,
   options: { masters: number; replicasPerMaster?: number },
-  { compatibility, seed }: IoredisMockServerOptions,
+  { compatibility, enableDebugCommand, seed }: IoredisMockServerOptions,
 ): Promise<RedisCluster> {
   const built = buildClusterNodes({
     masters: options.masters,
     replicasPerMaster: options.replicasPerMaster ?? 0,
     basePort: DEFAULT_CLUSTER_BASE_PORT,
+    enableDebugCommand,
     compatibility,
   })
 

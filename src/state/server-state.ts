@@ -1,4 +1,8 @@
-import { RedisClusterTopology } from './cluster-topology'
+import {
+  keyHashSlot,
+  RedisClusterTopology,
+  type RedisClusterNode,
+} from './cluster-topology'
 import { RedisDatabase } from './database'
 import { KeyspaceNotifier, type KeyspaceNotifyFlags } from './keyspace-notifier'
 import { RedisMonitorFeed } from './monitor-feed'
@@ -6,8 +10,12 @@ import type { Unsubscribe } from './mutation-events'
 import { RedisPubSubBroker } from './pubsub-broker'
 import { RedisScriptCache } from './script-cache'
 import { RedisFunctionRegistry } from './function-registry'
+import { errors } from '../core/redis-error'
 import { SerialTurnQueue } from '../core/turn-queue'
 import { ClientPauseState } from './client-pause'
+import { PersistenceState } from './persistence-state'
+import { ReplicationState } from './replication-state'
+import { ClusterSlotStats } from './cluster-slot-stats'
 import { ClientTrackingTable } from './client-tracking'
 import type { RedisClientSession } from '../core/redis-context'
 import {
@@ -32,13 +40,40 @@ export type RedisServerStateOptions = {
    * the timer for tests that need full manual control of expiration.
    */
   activeExpiryIntervalMs?: number | false
+  /** A cluster replica: its keys expire when its master deletes them. */
+  replica?: boolean
   /**
    * Optional server password (Redis `requirepass`). When set, connections start
    * unauthenticated and must `AUTH` before running most commands. When unset,
    * the default user is `nopass` and no authentication is enforced.
    */
   requirepass?: string
+  /** See {@link EnableDebugCommand}. Defaults to `no`, like the real server. */
+  enableDebugCommand?: EnableDebugCommand
+  /**
+   * Valkey's `--availability-zone`: the zone CONFIG GET and HELLO report.
+   * Unset by default; an error on a profile without the parameter.
+   */
+  availabilityZone?: string
   compatibility?: CompatibilitySpec
+}
+
+/**
+ * Redis `enable-debug-command`, set at startup: whether clients may run DEBUG.
+ * `local` allows those connected over loopback. Redis 6.2 has no such option
+ * and always allows it.
+ */
+export type EnableDebugCommand = 'no' | 'local' | 'yes'
+
+/** The TCP listener of a server, as CONFIG SET port moves it. */
+export interface ServerListener {
+  /** The port it was started on. */
+  readonly startPort: number
+  /**
+   * Listen on `port` instead (0: on none), keeping the open connections.
+   * Rejects, and stays where it is, when it cannot.
+   */
+  move(port: number): Promise<void>
 }
 
 const DEFAULT_ACTIVE_EXPIRY_INTERVAL_MS = 100
@@ -58,6 +93,7 @@ export class RedisServerState {
   readonly functionRegistry: RedisFunctionRegistry
   readonly clusterTopology: RedisClusterTopology
   readonly requirepass?: string
+  readonly enableDebugCommand: EnableDebugCommand
   readonly profile: CompatibilityProfile
   /**
    * The server's single serialization turn. Every command on every database —
@@ -73,6 +109,17 @@ export class RedisServerState {
    * policy postpones commands while it is active.
    */
   readonly clientPause = new ClientPauseState()
+  /** SAVE, BGSAVE, BGREWRITEAOF, LASTSAVE and the file of DEBUG RELOAD. */
+  readonly persistence = new PersistenceState()
+  /** The replication id and offset ROLE, INFO and WAIT go by. */
+  readonly replication = new ReplicationState()
+  /** What CLUSTER SLOT-STATS reports of each slot beyond its keys. */
+  readonly slotStats = new ClusterSlotStats()
+  /**
+   * On a cluster replica, set by whoever links it to its master: how to end
+   * that for good, and to have its own changes move its replication offset.
+   */
+  following?: { stop(): void; countOwnChanges(): void }
   /** CLIENT TRACKING: the keys tracking clients read, and their modes. */
   readonly clientTracking = new ClientTrackingTable(() =>
     this.getConnectedClients(),
@@ -103,20 +150,41 @@ export class RedisServerState {
    * in-memory client, the client mocks).
    */
   listenAddress?: { readonly host: string; readonly port: number }
+  /** Set while that listener runs. */
+  listener?: ServerListener
+  /** Valkey's `availability-zone`, managed via CONFIG GET/SET. */
+  availabilityZone: string
+  private readonly startAvailabilityZone: string
+  /** This server's node id, and the state of every node of its cluster. */
+  private clusterNodeId?: string
+  private clusterNodeStates: ReadonlyMap<string, RedisServerState> = new Map()
   /** The other nodes of this server's cluster; none on a standalone server. */
   private clusterPeers: readonly RedisServerState[] = []
   /** The peers of this node's shard: its master and that master's replicas. */
   private shardPeers: readonly RedisServerState[] = []
   private readonly clientSessions = new Set<RedisClientSession>()
+  private lastClientId = 0
+  private nextVectorSetUid = 0
   private activeExpiryTimer: ReturnType<typeof setTimeout> | null = null
   private closed = false
-  private readonly activeExpiryIntervalMs: number | false | undefined
+  private activeExpiryIntervalMs: number | false | undefined
   private luaRuntimePromise: Promise<RedisLuaRuntime> | null = null
   private luaRuntime: RedisLuaRuntime | null = null
 
   constructor(options?: RedisServerStateOptions) {
     this.requirepass = options?.requirepass
+    this.enableDebugCommand = options?.enableDebugCommand ?? 'no'
     this.profile = resolveCompatibilityProfile(options?.compatibility)
+    this.startAvailabilityZone = options?.availabilityZone ?? ''
+    this.availabilityZone = this.startAvailabilityZone
+    if (
+      this.availabilityZone !== '' &&
+      !this.profile.has('config.availability-zone')
+    ) {
+      throw new Error(
+        `${this.profile.flavor} ${this.profile.version} has no availability-zone (Valkey 8.0+)`,
+      )
+    }
     const databaseCount = options?.databaseCount ?? 1
     if (!Number.isInteger(databaseCount) || databaseCount < 1) {
       throw new Error(`Invalid database count ${databaseCount}`)
@@ -124,7 +192,12 @@ export class RedisServerState {
 
     this.databases = Array.from(
       { length: databaseCount },
-      (_, index) => new RedisDatabase(index),
+      (_, index) =>
+        new RedisDatabase(index, {
+          replica: options?.replica,
+          expiresFieldsAtOnce: this.profile.has('hash.expired-fields-one-hdel'),
+          embedsKeys: this.profile.has('object.embedded-key'),
+        }),
     )
     this.scriptCache = options?.scriptCache ?? new RedisScriptCache()
     this.functionRegistry =
@@ -164,27 +237,90 @@ export class RedisServerState {
     return this.clusterTopology.nodes.length > 0
   }
 
-  /** Redis' `server.port`: the bound port, or the default without a listener. */
+  /**
+   * Redis' `server.port`: the bound port (0 once CONFIG SET port closed it), or
+   * the default without a listener.
+   */
   get port(): number {
     return this.listenAddress?.port ?? DEFAULT_PORT
   }
 
   /**
    * Join the nodes of a cluster, by node id, so {@link publish} reaches all of
-   * them and {@link spublish} those of the shard.
+   * them and {@link spublish} those of the shard, and each node can report the
+   * replication of its shard.
    */
   static connectClusterNodes(
     nodes: ReadonlyMap<string, RedisServerState>,
   ): void {
     for (const [id, node] of nodes) {
-      const masterOf = (nodeId: string) =>
-        node.clusterTopology.getNode(nodeId)?.masterId ?? nodeId
-      const peers = [...nodes].filter(([peerId]) => peerId !== id)
-      node.clusterPeers = peers.map(([, peer]) => peer)
-      node.shardPeers = peers
-        .filter(([peerId]) => masterOf(peerId) === masterOf(id))
-        .map(([, peer]) => peer)
+      node.clusterNodeId = id
+      node.clusterNodeStates = nodes
+      node.clusterPeers = [...nodes.values()].filter(peer => peer !== node)
     }
+    for (const node of nodes.values()) {
+      node.findShardPeers()
+    }
+  }
+
+  private findShardPeers(): void {
+    const masterIdOf = (server: RedisServerState) =>
+      server.clusterNode?.masterId ?? server.clusterNodeId
+    this.shardPeers = this.clusterPeers.filter(
+      peer => masterIdOf(peer) === masterIdOf(this),
+    )
+  }
+
+  /**
+   * CLUSTER REPLICATE NO ONE on a cluster replica: it stops following its
+   * master and starts over as a master without slots, keys or functions
+   * (`clusterSetNodeAsPrimary`, `flushAllDataAndResetRDB`,
+   * valkey@9.0.0 cluster_legacy.c:7706). No-op on any other server.
+   */
+  becomeEmptyMaster(): void {
+    const node = this.clusterNode
+    if (node?.role !== 'replica') {
+      return
+    }
+
+    const { following } = this
+    this.following = undefined
+    following?.stop()
+    const master =
+      node.masterId === undefined
+        ? undefined
+        : this.clusterNodeStates.get(node.masterId)
+    if (master) {
+      master.replication.keepsBacklog = true
+      this.replication.startOwnHistory(master.replication.id)
+    }
+    this.clusterTopology.promoteReplica(node.id)
+    for (const state of this.clusterNodeStates.values()) {
+      state.findShardPeers()
+    }
+
+    this.flushAllDatabases()
+    this.functionRegistry.replaceAll([])
+    for (const database of this.databases) {
+      database.becomeMaster()
+    }
+    following?.countOwnChanges()
+    this.activeExpiryIntervalMs = undefined
+    if (!this.closed) {
+      this.startActiveExpiry(this.activeExpiryIntervalMs)
+    }
+  }
+
+  /** This server in its cluster's topology; undefined on a standalone one. */
+  get clusterNode(): RedisClusterNode | undefined {
+    return this.clusterNodeId === undefined
+      ? undefined
+      : this.clusterTopology.getNode(this.clusterNodeId)
+  }
+
+  /** The state of a node of this server's cluster. */
+  clusterNodeState(nodeId: string): RedisServerState | undefined {
+    return this.clusterNodeStates.get(nodeId)
   }
 
   /**
@@ -207,9 +343,20 @@ export class RedisServerState {
    * (`clusterPropagatePublish`, redis@7.2.4:src/cluster.c:3865-3888).
    */
   spublish(channel: Buffer, message: Buffer): number {
-    const receivers = this.pubsubBroker.spublish(channel, message)
+    const receivers = this.deliverShardMessage(channel, message)
     for (const peer of this.shardPeers) {
-      void peer.runInTurn(() => peer.pubsubBroker.spublish(channel, message))
+      void peer.runInTurn(() => peer.deliverShardMessage(channel, message))
+    }
+    return receivers
+  }
+
+  /** To this server's subscribers, counted as the slot's bytes out. */
+  private deliverShardMessage(channel: Buffer, message: Buffer): number {
+    const receivers = this.pubsubBroker.spublish(channel, message)
+    if (this.slotStats.enabled && this.clusterEnabled) {
+      this.slotStats.add(keyHashSlot(channel), {
+        networkBytesOut: receivers * shardMessageBytes(channel, message),
+      })
     }
     return receivers
   }
@@ -217,11 +364,12 @@ export class RedisServerState {
   /**
    * Run `work` under this server's turn, so it never interleaves with a
    * command: a message off the cluster bus, seeding, a flush from the mock.
+   * The turn is kept until a promise it returns settles.
    */
-  async runInTurn(work: () => void): Promise<void> {
+  async runInTurn(work: () => unknown): Promise<void> {
     const turn = await this.turnQueue.waitTurn()
     try {
-      work()
+      await work()
     } finally {
       turn.release()
     }
@@ -277,6 +425,17 @@ export class RedisServerState {
     return database
   }
 
+  /** The `vset-uid` of a vector set made now (`VectorSetTypeNextId`). */
+  allocateVectorSetUid(): number {
+    return this.nextVectorSetUid++
+  }
+
+  /** The CLIENT ID of a client that connects now (`server.next_client_id`). */
+  allocateClientId(): number {
+    this.lastClientId++
+    return this.lastClientId
+  }
+
   registerClientSession(session: RedisClientSession): Unsubscribe {
     this.clientSessions.add(session)
     return () => {
@@ -303,13 +462,27 @@ export class RedisServerState {
   }
 
   /**
-   * Put the CONFIG parameters kept on this object back to their defaults. The
-   * others live with CONFIG, whose `resetConfig` resets both.
+   * SWAPDB: trade the contents of two databases. Every client stays in the
+   * database it selected. A database swapped with itself is not touched, so
+   * no WATCH of its keys is dirtied.
+   */
+  swapDatabases(firstId: number, secondId: number): void {
+    const first = this.databases[firstId]
+    const second = this.databases[secondId]
+    if (!first || !second) throw errors.dbIndexOutOfRange()
+    if (first !== second) first.swapWith(second)
+  }
+
+  /**
+   * Put the CONFIG parameters kept on this object back to their values at
+   * startup. The others live with CONFIG, whose `resetConfig` resets both.
    */
   resetSettings(): void {
     this.notifyKeyspaceEvents = new Set()
     this.protoMaxBulkLen = DEFAULT_PROTO_MAX_BULK_LEN
     this.maxClients = DEFAULT_MAX_CLIENTS
+    this.availabilityZone = this.startAvailabilityZone
+    this.slotStats.enabled = false
   }
 
   sweepExpired(now = Date.now()): number {
@@ -430,4 +603,12 @@ export class RedisServerState {
       turn.release()
     }
   }
+}
+
+/** A `smessage` push of three bulk strings, as long in RESP2 as in RESP3. */
+function shardMessageBytes(channel: Buffer, message: Buffer): number {
+  return [Buffer.from('smessage'), channel, message].reduce(
+    (bytes, { length }) => bytes + `$${length}\r\n`.length + length + 2,
+    '*3\r\n'.length,
+  )
 }

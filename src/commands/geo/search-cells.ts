@@ -1,9 +1,12 @@
+import type { CompatibilityProfile } from '../../core/compatibility/profile'
 import {
   D_R,
   EARTH_RADIUS_M,
+  GEO_LAT_MAX,
   GEO_STEP_MAX,
   decodeGeoCell,
   encodeGeoCell,
+  geoDistanceMeters,
   type GeoCellArea,
 } from './helpers'
 import type { GeoBy, GeoCenter } from './search-core'
@@ -53,6 +56,18 @@ function estimateStep(rangeMeters: number, lat: number): number {
 
 /** geohashBoundingBox() */
 function boundingBox(center: GeoCenter, by: GeoBy): GeoCellArea {
+  if (by.kind === 'polygon') {
+    const lons = by.vertices.map(vertex => vertex.lon)
+    const lats = by.vertices.map(vertex => vertex.lat)
+    const least = (a: number, b: number) => Math.min(a, b)
+    const most = (a: number, b: number) => Math.max(a, b)
+    return {
+      lonMin: lons.reduce(least),
+      lonMax: lons.reduce(most),
+      latMin: lats.reduce(least),
+      latMax: lats.reduce(most),
+    }
+  }
   const width = by.kind === 'radius' ? by.radiusMeters : by.widthMeters / 2
   const height = by.kind === 'radius' ? by.radiusMeters : by.heightMeters / 2
   const latDelta = height / EARTH_RADIUS_M / D_R
@@ -65,6 +80,28 @@ function boundingBox(center: GeoCenter, by: GeoBy): GeoCellArea {
     latMin: center.lat - latDelta,
     latMax: center.lat + latDelta,
   }
+}
+
+/** The distance the cells must reach, which picks their size. */
+function searchRadiusMeters(
+  center: GeoCenter,
+  by: GeoBy,
+  box: GeoCellArea,
+  profile: CompatibilityProfile,
+): number {
+  if (by.kind === 'radius') return by.radiusMeters
+  if (by.kind === 'box') {
+    return Math.sqrt((by.widthMeters / 2) ** 2 + (by.heightMeters / 2) ** 2)
+  }
+  // From the centroid to the farthest corner of the bounding box.
+  const corner = (lon: number, lat: number) =>
+    geoDistanceMeters(center.lon, center.lat, lon, lat, profile)
+  return Math.max(
+    corner(box.lonMin, box.latMax),
+    corner(box.lonMax, box.latMax),
+    corner(box.lonMin, box.latMin),
+    corner(box.lonMax, box.latMin),
+  )
 }
 
 /** geohash_move_x() / geohash_move_y(): one cell over, wrapping at the limits. */
@@ -107,12 +144,15 @@ function neighborsCover(bits: bigint, step: number, box: GeoCellArea): boolean {
 export function geoSearchScoreRanges(
   center: GeoCenter,
   by: GeoBy,
+  profile: CompatibilityProfile,
 ): ScoreRange[] {
+  // Only the centroid of a polygon near a pole gets past the limits.
+  // geohashEncode() refuses it and real Valkey 9.0 goes on with whatever cell
+  // the search before left on the stack: with none, it finds nothing.
+  if (Math.abs(center.lat) > GEO_LAT_MAX) return []
+
   const box = boundingBox(center, by)
-  const radiusMeters =
-    by.kind === 'radius'
-      ? by.radiusMeters
-      : Math.sqrt((by.widthMeters / 2) ** 2 + (by.heightMeters / 2) ** 2)
+  const radiusMeters = searchRadiusMeters(center, by, box, profile)
 
   let step = estimateStep(radiusMeters, center.lat)
   let bits = encodeGeoCell(center.lon, center.lat, step)

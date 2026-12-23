@@ -378,7 +378,7 @@ describe('compatibility behavior gates', () => {
     )
     assert.deepStrictEqual(
       await redis70.execute('shutdown', buf('now', 'force')),
-      RedisResult.create(RedisValue.null(), { close: true, omitReply: true }),
+      RedisResult.serverExit(),
     )
   })
 

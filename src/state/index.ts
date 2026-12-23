@@ -44,7 +44,7 @@ export {
   type KeyspaceNotifyFlag,
   type KeyspaceNotifyFlags,
 } from './keyspace-notifier'
-export { RedisScriptCache } from './script-cache'
+export { RedisScriptCache, type ScriptCacheChange } from './script-cache'
 export {
   RedisFunctionRegistry,
   parseFunctionDump,
@@ -69,5 +69,11 @@ export {
   REDIS_CLUSTER_SLOT_COUNT,
   RedisClusterTopology,
 } from './cluster-topology'
-export type { RedisServerStateOptions } from './server-state'
+export type {
+  EnableDebugCommand,
+  RedisServerStateOptions,
+  ServerListener,
+} from './server-state'
 export { RedisServerState } from './server-state'
+export { ClusterSlotStats, type ClusterSlotUsage } from './cluster-slot-stats'
+export type { ReplicationState } from './replication-state'

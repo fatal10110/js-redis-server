@@ -284,6 +284,26 @@ export class HyperLogLog {
   }
 
   /**
+   * The opcodes of a sparse value as PFDEBUG DECODE prints them: `z:<length>`
+   * for ZERO, `Z:<length>` for XZERO, `v:<value>,<length>` for VAL. They are
+   * not checked to cover the registers.
+   */
+  describeOpcodes(): string {
+    const opcodes: string[] = []
+    let offset = HEADER_SIZE
+    while (offset < this.value.length) {
+      const { size, length, value } = sparseRun(this.value, offset)
+      if (value > 0) {
+        opcodes.push(`v:${value},${length}`)
+      } else {
+        opcodes.push(`${size === 2 ? 'Z' : 'z'}:${length}`)
+      }
+      offset += size
+    }
+    return opcodes.join(' ')
+  }
+
+  /**
    * The estimated cardinality. Every release refuses VAL opcodes after the
    * last register here (`hllSparseRegHisto`).
    */
