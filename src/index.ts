@@ -6,6 +6,7 @@
 // parsing, execution policies, transports, `Resp2Server` / `RedisServerState` /
 // `createRedisCommandExecutor`, Lua, data-type helpers, …) are intentionally
 // NOT on the root. Import them from the `js-redis-server/core` subpath instead.
+// The root exports only the *types* of those its own signatures name.
 
 // Test-mock facade
 export {
@@ -85,6 +86,15 @@ export {
 } from './cluster-server'
 
 export type { Logger } from './logger'
+
+// Types the signatures above name; the classes are on `js-redis-server/core`.
+export type { CommandExecutor } from './core/command-executor'
+export type { Resp2Server } from './core/transports/resp2/server'
+export type {
+  EnableDebugCommand,
+  RedisClusterTopology,
+  RedisServerState,
+} from './state'
 export type {
   CompatibilityProfile,
   CompatibilitySpec,
@@ -93,6 +103,7 @@ export type {
   VersionGate,
 } from './core/compatibility'
 export {
+  FEATURE_GATES,
   gateSatisfied,
   resolveCompatibilityProfile,
 } from './core/compatibility'
