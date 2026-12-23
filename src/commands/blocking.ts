@@ -12,7 +12,11 @@ import {
   longDoubleTimesThousand,
   parseLongDoubleMagnitude,
 } from '../core/long-double-token'
-import { type RedisCommandError, errors } from '../core/redis-error'
+import {
+  type RedisCommandError,
+  RedisMovedError,
+  errors,
+} from '../core/redis-error'
 import type { RedisDataValue } from '../state/data-types'
 import type { RedisMutationEvent } from '../state/mutation-events'
 import type { RedisServerState } from '../state/server-state'
@@ -31,6 +35,33 @@ export function unblockClient(
   const commands = [...session.attributes.blockedCommands]
   for (const command of commands) command.unblock(reason)
   return commands.length > 0
+}
+
+/**
+ * A cluster node's clients blocked on a key whose slot it no longer serves
+ * are answered MOVED (`clusterRedirectBlockedClientIfNeeded`, redis@7.0.15
+ * cluster.c:6918, valkey@9.0.0 cluster.c:1349). Only a READONLY client's read
+ * blocks on a replica, which serves its master's slots.
+ */
+export function redirectBlockedClients(server: RedisServerState): void {
+  const { clusterNode: node, clusterTopology: topology } = server
+  if (!node) return
+
+  for (const session of server.getConnectedClients()) {
+    for (const command of [...session.attributes.blockedCommands]) {
+      if (command.keys.length === 0) continue
+      const slot = topology.calculateSlot(command.keys[0])
+      const owner = topology.getSlotOwner(slot)
+      if (
+        !owner ||
+        topology.nodeCanServeReadonlySlot(node.id, slot) ||
+        topology.importingSource(node.id, slot)
+      ) {
+        continue
+      }
+      command.unblock(new RedisMovedError(slot, owner.host, owner.port))
+    }
+  }
 }
 
 /** A command inside {@link blockOnKeys}, as the ready keys see it. */
@@ -177,6 +208,7 @@ export async function blockOnKeys<TResult>(
     }
   }
   const command: BlockedCommand = {
+    keys,
     serve(key) {
       // Woken, then killed: a client that is gone takes nothing.
       if (outcomes.length > 0 || ctx.signal.aborted) return
@@ -202,7 +234,7 @@ export async function blockOnKeys<TResult>(
       outcomes.push(
         reason === 'timeout'
           ? { result: null }
-          : { error: errors.clientUnblocked() },
+          : { error: unblockError(reason) },
       )
       wake?.()
     },
@@ -351,9 +383,10 @@ export async function parkUntil(
   })
   let error: RedisCommandError | undefined
   const command: UnblockableCommand = {
+    keys: [],
     unblock(reason) {
       blockedCommands.delete(command)
-      if (reason !== 'timeout') error = errors.clientUnblocked()
+      if (reason !== 'timeout') error = unblockError(reason)
       wake()
     },
   }
@@ -377,6 +410,12 @@ export async function parkUntil(
     disarm()
   }
   if (error) throw error
+}
+
+function unblockError(
+  reason: Exclude<UnblockReason, 'timeout'> | RedisCommandError,
+): RedisCommandError {
+  return reason === 'error' ? errors.clientUnblocked() : reason
 }
 
 /** A parsed blocking timeout (`0` = forever) as park milliseconds. */

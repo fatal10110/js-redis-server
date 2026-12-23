@@ -30,17 +30,6 @@ describe(`Cluster resharding with ASK (node-redis, ${testRunner.getBackendName()
     await testRunner.cleanup()
   })
 
-  /** A key whose slot is in `range` and is not `avoid`. */
-  function keyIn([min, max]: SlotRange, avoid: number): string {
-    for (;;) {
-      const key = `reshard:${randomKey()}`
-      const slot = clusterKeySlot(key)
-      if (slot >= min && slot <= max && slot !== avoid) {
-        return key
-      }
-    }
-  }
-
   test('the client follows ASK during the move and MOVED after it', async () => {
     const tag = `{reshard:${randomKey()}}`
     const slot = String(clusterKeySlot(tag))
@@ -57,13 +46,15 @@ describe(`Cluster resharding with ASK (node-redis, ${testRunner.getBackendName()
     const targetRange = slots.find(range => range[2][2] !== sourceId)
     assert.ok(targetRange)
     const targetId = targetRange[2][2]
-    // Keyless commands go to the owner of the key they are sent with.
-    const sourceKey = keyIn(sourceRange, Number(slot))
-    const targetKey = keyIn(targetRange, Number(slot))
-    const onSource = (...args: string[]) =>
-      cluster.sendCommand(sourceKey, false, args)
-    const onTarget = (...args: string[]) =>
-      cluster.sendCommand(targetKey, false, args)
+    // The cluster client sends keyless commands to any node.
+    const onNode = async (id: string) => {
+      const master = cluster.masters.find(node => node.id === id)
+      assert.ok(master)
+      const client = await cluster.nodeClient(master)
+      return (...args: string[]) => client.sendCommand(args)
+    }
+    const onSource = await onNode(sourceId)
+    const onTarget = await onNode(targetId)
     const countOn = async (node: typeof onSource) =>
       Number(await node('CLUSTER', 'COUNTKEYSINSLOT', slot))
 

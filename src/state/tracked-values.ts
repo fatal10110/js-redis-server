@@ -1136,7 +1136,8 @@ export class TrackedStreamData {
   // XGROUP DELCONSUMER. In-place change to an existing stream key; real Redis
   // announces it without dirtying a WATCH, so markCommitted(). The replicas
   // have no consumer that was not propagated, so they announce nothing for it,
-  // unless `announcesMissing`: 6.2 publishes the event for any name.
+  // unless `announcesMissing`: 6.2 publishes the event for any name, on the
+  // master too (redis@6.2.14 t_stream.c:2494-2501, #813).
   deleteConsumer(
     group: RedisStreamConsumerGroup,
     consumerId: string,
@@ -1144,6 +1145,7 @@ export class TrackedStreamData {
   ): number {
     const consumer = group.consumers.get(consumerId)
     if (!consumer) {
+      if (announcesMissing) this.tracker.markCommitted()
       return 0
     }
     group.consumers.delete(consumerId)

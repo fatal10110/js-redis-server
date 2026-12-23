@@ -34,15 +34,18 @@ import {
   shouldReconnect,
   type NodeRedisReconnectStrategy,
 } from './node-redis-connection'
+import { ClusterRouting, runWithPolicies } from './node-redis-cluster-policies'
 import type { NodeRedisCommandName } from './node-redis-command-names'
 import {
   nodeRedisCommandSet,
   parseNodeRedisCommand,
   transformReplyFor,
   type NodeRedisCommandDefinition,
+  type NodeRedisCommandParser,
   type NodeRedisCommandSet,
   type NodeRedisTransformReply,
 } from './node-redis-commands'
+import { scanPages } from './node-redis-scan-iterator'
 import {
   decodeWithTypeMapping,
   type NodeRedisCommandOptions,
@@ -94,10 +97,13 @@ type RedisErrorConstructors = {
   DisconnectsClientError: new () => Error
   SocketClosedUnexpectedlyError: new () => Error
   AbortError: new () => Error
+  ScanIteratorInterruptedError: new (cause: unknown, message: string) => Error
+  /** `undefined` on a `redis` that rejects with the last redirect instead. */
+  MaxCommandRedirectionsError: (new (cause: Error) => Error) | undefined
 }
 
 // Local stand-ins, used when `redis` cannot be required at all (they then model
-// v6, the version this facade tracks) or lacks one of the classes. They mirror
+// v6.4, the version this facade tracks) or lacks one of the classes. They mirror
 // node-redis' own classes: same message, same `name` ('Error' — none of the
 // real classes assigns one), and the same `constructor.name`, which is what
 // `util.inspect` and assertion libraries print. None is `instanceof` a class a
@@ -146,6 +152,17 @@ class AbortError extends Error {
   }
 }
 
+class ScanIteratorInterruptedError extends Error {
+  constructor(cause: unknown, message: string) {
+    super(message, { cause })
+  }
+}
+class MaxCommandRedirectionsError extends Error {
+  constructor(cause: Error) {
+    super('Too many Cluster redirections', { cause })
+  }
+}
+
 const STAND_IN_REDIS_ERRORS: RedisErrorConstructors = {
   WatchError,
   ErrorReply,
@@ -155,6 +172,8 @@ const STAND_IN_REDIS_ERRORS: RedisErrorConstructors = {
   DisconnectsClientError,
   SocketClosedUnexpectedlyError,
   AbortError,
+  ScanIteratorInterruptedError,
+  MaxCommandRedirectionsError,
 }
 
 let resolvedRedisErrors: RedisErrorConstructors | undefined
@@ -221,6 +240,9 @@ function loadRedisErrors(): RedisErrorConstructors {
       exported('SocketClosedUnexpectedlyError') ??
       SocketClosedUnexpectedlyError,
     AbortError: exported('AbortError') ?? AbortError,
+    ScanIteratorInterruptedError:
+      exported('ScanIteratorInterruptedError') ?? ScanIteratorInterruptedError,
+    MaxCommandRedirectionsError: exported('MaxCommandRedirectionsError'),
   }
 }
 
@@ -545,7 +567,16 @@ type RunOptions = {
   isReadonly?: boolean
   /** Default: the client's own. */
   commandOptions?: NodeRedisCommandOptions
+  /** On a cluster, the node to run it on instead of the one of its keys. */
+  client?: NodeRedisMockClient
 }
+
+/** Decodes a command's reply under the options it ran with. */
+type ReplyReader = (
+  value: RedisValue,
+  parser: NodeRedisCommandParser,
+  options: NodeRedisCommandOptions | undefined,
+) => unknown
 
 /**
  * Shared command-method surface implemented by both the standalone client and
@@ -574,6 +605,9 @@ abstract class CommandRunner extends EventEmitter {
 
   /** node-redis' `_commandOptions`; a {@link view} overrides them. */
   protected commandOptions?: NodeRedisCommandOptions
+
+  /** node-redis' `_forceMaster`: a {@link view} no replica serves. */
+  protected readonly masterOnly: boolean = false
 
   constructor(commandOptions?: NodeRedisCommandOptions) {
     super()
@@ -629,15 +663,33 @@ abstract class CommandRunner extends EventEmitter {
   ): Promise<unknown> {
     const parser = parseNodeRedisCommand(set, command, args)
     const transform = transformReplyFor(command, this.nodeRedisResp)
-    const options = this.commandOptions
-    const value = await this.run(parser.redisArgs, {
-      firstKey: parser.firstKey,
-      isReadonly: command.IS_READ_ONLY,
+    return this.dispatch(
+      parser,
+      this.masterOnly ? false : command.IS_READ_ONLY,
+      this.commandOptions,
+      (value, { preserve }, options) => {
+        const reply = this.decode(value, options)
+        return transform
+          ? transform(reply, preserve, options?.typeMapping)
+          : reply
+      },
+    )
+  }
+
+  /** Run a parsed command and `read` its reply; a cluster may use several nodes. */
+  protected async dispatch(
+    parser: NodeRedisCommandParser,
+    isReadonly: boolean | undefined,
+    options: NodeRedisCommandOptions | undefined,
+    read: ReplyReader,
+  ): Promise<unknown> {
+    const { redisArgs, firstKey } = parser
+    const value = await this.run(redisArgs, {
+      firstKey,
+      isReadonly,
+      commandOptions: options,
     })
-    const reply = this.decode(value)
-    return transform
-      ? transform(reply, parser.preserve, options?.typeMapping)
-      : reply
+    return read(value, parser, options)
   }
 
   /**
@@ -645,11 +697,14 @@ abstract class CommandRunner extends EventEmitter {
    * command options. Everything else, its state included, is this client's.
    */
   protected view(options: NodeRedisCommandOptions | undefined): this {
+    return this.overlay('commandOptions', options)
+  }
+
+  /** This client with another `value` of one property. */
+  protected overlay(property: string, value: unknown): this {
     return new Proxy(this, {
       get: (target, name, receiver) =>
-        name === 'commandOptions'
-          ? options
-          : Reflect.get(target, name, receiver),
+        name === property ? value : Reflect.get(target, name, receiver),
       set: (target, name, value) => Reflect.set(target, name, value),
     })
   }
@@ -702,7 +757,7 @@ abstract class CommandRunner extends EventEmitter {
   /** Decode a reply the way the generic `sendCommand()` escape hatch does. */
   protected decode(
     value: RedisValue,
-    options = this.commandOptions,
+    options: NodeRedisCommandOptions | undefined,
   ): NodeRedisReply {
     return decodeReply(
       value,
@@ -993,7 +1048,7 @@ abstract class CommandRunner extends EventEmitter {
       ...keys,
       ...args,
     ])
-    return this.decode(value)
+    return this.decode(value, this.commandOptions)
   }
 }
 
@@ -1248,6 +1303,7 @@ export class NodeRedisMockClient extends CommandRunner {
           'SELECT',
           String(this.selectedDatabase),
         ]),
+        undefined,
       )
     }
     await this.resubscribe()
@@ -1498,7 +1554,7 @@ export class NodeRedisMockClient extends CommandRunner {
    * takes the configured `database`, as node-redis'.
    */
   async select(db: number): Promise<void> {
-    this.decode(await this.run(['SELECT', String(db)]))
+    this.decode(await this.run(['SELECT', String(db)]), undefined)
     this.selectedDatabase = db
   }
 
@@ -1532,15 +1588,31 @@ export class NodeRedisMockClient extends CommandRunner {
     signal: AbortSignal | undefined,
     work: () => Promise<T>,
   ): Promise<T> {
+    return this.abortable(signal, written => this.runIssued(work, written))
+  }
+
+  /**
+   * Issue a command or a batch, all of whose units wait for `written`.
+   * `onAbort` runs when it is dropped.
+   */
+  private abortable<T>(
+    signal: AbortSignal | undefined,
+    issue: (written?: Promise<boolean>) => Promise<T | undefined>,
+    onAbort: () => void = noop,
+  ): Promise<T> {
     if (!signal) {
-      return this.runIssued(work)
+      return issue() as Promise<T>
     }
     const { AbortError } = redisErrors()
     if (signal.aborted) {
+      onAbort()
       return Promise.reject(new AbortError())
     }
     return new Promise<T>((resolve, reject) => {
-      const abort = () => reject(new AbortError())
+      const abort = () => {
+        onAbort()
+        reject(new AbortError())
+      }
       signal.addEventListener('abort', abort, { once: true })
       const written = new Promise<boolean>(settle => {
         const write = () => {
@@ -1555,7 +1627,7 @@ export class NodeRedisMockClient extends CommandRunner {
       })
       // It keeps its place among the client's commands meanwhile. An aborted
       // one has rejected already, so what it resolves to here is not seen.
-      this.runIssued(work, written).then(value => resolve(value as T), reject)
+      issue(written).then(value => resolve(value as T), reject)
     })
   }
 
@@ -1565,11 +1637,6 @@ export class NodeRedisMockClient extends CommandRunner {
    * instead of running on the next. With `written`, it waits for that when its
    * turn comes, and is skipped if it settles to false.
    */
-  private runIssued<T>(work: () => Promise<T>): Promise<T>
-  private runIssued<T>(
-    work: () => Promise<T>,
-    written: Promise<boolean>,
-  ): Promise<T | undefined>
   private runIssued<T>(
     work: () => Promise<T>,
     written?: Promise<boolean>,
@@ -1893,10 +1960,8 @@ export class NodeRedisMockClient extends CommandRunner {
   multi(): NodeRedisMockMulti {
     return new NodeRedisMockMulti(
       {
-        transaction: (queued, selectedDatabase) =>
-          this._executeMulti(queued, selectedDatabase),
-        pipeline: (queued, selectedDatabase) =>
-          this.runPipeline(queued, selectedDatabase),
+        transaction: queued => this._executeMulti(queued),
+        pipeline: queued => this._executePipeline(queued),
       },
       this.resp,
       this.commandOptions?.typeMapping,
@@ -1909,75 +1974,77 @@ export class NodeRedisMockClient extends CommandRunner {
   // yields the whole batch of one reply, an empty one included.
 
   /** Iterate `SCAN`, one array of keys per reply. */
-  async *scanIterator(
+  scanIterator(
     options?: NodeRedisScanIteratorOptions,
   ): AsyncGenerator<string[], void, undefined> {
-    let cursor = options?.cursor ?? '0'
-    do {
-      const reply = await this.scan(cursor, options)
-      cursor = reply.cursor
-      yield reply.keys
-    } while (cursor !== '0')
+    return scanPages(
+      options?.cursor,
+      cursor => this.scan(cursor, options),
+      reply => reply.keys,
+    )
   }
 
   /** Iterate `HSCAN`, one array of `{ field, value }` per reply. */
-  async *hScanIterator(
+  hScanIterator(
     key: NodeRedisCommandArgument,
     options?: NodeRedisScanIteratorOptions,
   ): AsyncGenerator<{ field: string; value: string }[], void, undefined> {
-    let cursor = options?.cursor ?? '0'
-    do {
-      const reply = await this.hScan(key, cursor, options)
-      cursor = reply.cursor
-      yield reply.entries
-    } while (cursor !== '0')
+    return scanPages(
+      options?.cursor,
+      cursor => this.hScan(key, cursor, options),
+      reply => reply.entries,
+    )
   }
 
-  /** Iterate `HSCAN … NOVALUES`, one array of fields per reply. */
-  async *hScanNoValuesIterator(
-    key: NodeRedisCommandArgument,
-    options?: NodeRedisScanIteratorOptions,
-  ): AsyncGenerator<string[], void, undefined> {
-    let cursor = options?.cursor ?? '0'
-    do {
-      const reply = await this.hScanNoValues(key, cursor, options)
-      cursor = reply.cursor
-      yield reply.fields
-    } while (cursor !== '0')
-  }
-
-  /** node-redis' other name of {@link hScanNoValuesIterator}. */
+  /**
+   * Iterate `HSCAN`, one array of values per reply. Before node-redis 6.2 the
+   * real one yields the fields, as {@link hScanNoValuesIterator}.
+   */
   hScanValuesIterator(
     key: NodeRedisCommandArgument,
     options?: NodeRedisScanIteratorOptions,
   ): AsyncGenerator<string[], void, undefined> {
-    return this.hScanNoValuesIterator(key, options)
+    return scanPages(
+      options?.cursor,
+      cursor => this.hScan(key, cursor, options),
+      reply => reply.entries.map((entry: { value: string }) => entry.value),
+    )
   }
 
-  /** Iterate `SSCAN`, one array of members per reply. */
-  async *sScanIterator(
+  /** Iterate `HSCAN … NOVALUES`, one array of fields per reply. */
+  hScanNoValuesIterator(
     key: NodeRedisCommandArgument,
     options?: NodeRedisScanIteratorOptions,
   ): AsyncGenerator<string[], void, undefined> {
-    let cursor = options?.cursor ?? '0'
-    do {
-      const reply = await this.sScan(key, cursor, options)
-      cursor = reply.cursor
-      yield reply.members
-    } while (cursor !== '0')
+    return scanPages(
+      options?.cursor,
+      cursor => this.hScanNoValues(key, cursor, options),
+      reply => reply.fields,
+    )
+  }
+
+  /** Iterate `SSCAN`, one array of members per reply. */
+  sScanIterator(
+    key: NodeRedisCommandArgument,
+    options?: NodeRedisScanIteratorOptions,
+  ): AsyncGenerator<string[], void, undefined> {
+    return scanPages(
+      options?.cursor,
+      cursor => this.sScan(key, cursor, options),
+      reply => reply.members,
+    )
   }
 
   /** Iterate `ZSCAN`, one array of `{ value, score }` per reply. */
-  async *zScanIterator(
+  zScanIterator(
     key: NodeRedisCommandArgument,
     options?: NodeRedisScanIteratorOptions,
   ): AsyncGenerator<NodeRedisZMember[], void, undefined> {
-    let cursor = options?.cursor ?? '0'
-    do {
-      const reply = await this.zScan(key, cursor, options)
-      cursor = reply.cursor
-      yield reply.members
-    } while (cursor !== '0')
+    return scanPages(
+      options?.cursor,
+      cursor => this.zScan(key, cursor, options),
+      reply => reply.members,
+    )
   }
 
   /**
@@ -2003,7 +2070,6 @@ export class NodeRedisMockClient extends CommandRunner {
    */
   async _executeMulti(
     queued: readonly NodeRedisCommandArgument[][],
-    selectedDatabase: number | undefined,
   ): Promise<TransactionSpan> {
     // node-redis' `_executeMulti`: a transaction consumes the WATCH, and one
     // set before a reconnect cannot hold — the server dropped it.
@@ -2015,40 +2081,64 @@ export class NodeRedisMockClient extends CommandRunner {
     if (watchEpoch !== undefined && watchEpoch !== this.socketEpoch) {
       throw new (redisErrors().WatchError)('Client reconnected after WATCH')
     }
-    return this.runIssued(async () => {
-      const span = await runTransactionSpan(this.session, queued)
-      // node-redis' `_executeMulti` adopts a queued `select()` once
-      // EXEC has answered with the replies.
-      if (
-        selectedDatabase !== undefined &&
-        span.encodeError === undefined &&
-        (span.value.kind === 'array' || span.value.kind === 'set')
-      ) {
-        this.selectedDatabase = selectedDatabase
-      }
-      return span
+    const issue = (written?: Promise<boolean>) =>
+      this.runIssued(async () => {
+        const span = await runTransactionSpan(this.session, queued)
+        const { value, queueError, encodeError } = span
+        if (
+          queueError === undefined &&
+          encodeError === undefined &&
+          (value.kind === 'array' || value.kind === 'set')
+        ) {
+          queued.forEach((args, index) => {
+            if (value.items[index]?.kind !== 'error') {
+              this.adoptSelect(args)
+            }
+          })
+        }
+        return span
+      }, written)
+    // Dropped, it never reached the server, whose WATCH still holds.
+    return this.abortable(this.commandOptions?.abortSignal, issue, () => {
+      this.watchEpoch ??= watchEpoch
     })
   }
 
   /**
    * node-redis' `_executePipeline`: the commands go out back to back without
-   * MULTI, each a command of its own, and a queued `select()` is adopted only
-   * if every one succeeded. A WATCH stays armed for the next `exec()`.
+   * MULTI, each a command of its own. A WATCH stays armed for the next
+   * `exec()`. `around` wraps each command, for the cluster client.
+   *
+   * @internal
    */
-  private async runPipeline(
+  async _executePipeline(
     queued: readonly NodeRedisCommandArgument[][],
-    selectedDatabase: number | undefined,
+    around: <T>(session: ClientSession, run: () => Promise<T>) => Promise<T> = (
+      _session,
+      run,
+    ) => run(),
   ): Promise<NodeRedisReply[]> {
     this.assertOpen()
-    const replies = await issuePipeline(
-      queued,
-      run => this.runIssued(() => run(this.session)),
-      this.commandOptions?.typeMapping,
+    const { typeMapping, abortSignal } = this.commandOptions ?? {}
+    return this.abortable(abortSignal, written =>
+      issuePipeline(
+        queued,
+        run =>
+          this.runIssued(
+            () => around(this.session, () => run(this.session)),
+            written,
+          ),
+        typeMapping,
+        args => this.adoptSelect(args),
+      ),
     )
-    if (selectedDatabase !== undefined) {
-      this.selectedDatabase = selectedDatabase
+  }
+
+  /** A queued SELECT that succeeded is the database a reconnect selects. */
+  private adoptSelect(args: readonly NodeRedisCommandArgument[]): void {
+    if (String(args[0]).toUpperCase() === 'SELECT') {
+      this.selectedDatabase = Number(args[1])
     }
-    return replies
   }
 
   // --- lifecycle -----------------------------------------------------------
@@ -2315,6 +2405,18 @@ export class NodeRedisMockClient extends CommandRunner {
     if (value.name === 'smessage') {
       const [channel, message] = items
       notify(this.shardListeners.get(String(channel)), message, channel)
+      return
+    }
+
+    // Only the server's own: the channel's slot left this node. Its listeners
+    // go to whoever follows the slot, as in node-redis.
+    if (value.name === 'sunsubscribe') {
+      const channel = String(items[0])
+      const listeners = this.shardListeners.get(channel)
+      if (listeners) {
+        this.shardListeners.delete(channel)
+        this.emit('sharded-channel-moved', channel, listeners)
+      }
     }
   }
 }
@@ -2324,13 +2426,11 @@ type MultiRunner = {
   /** Replay the queue as MULTI … EXEC. */
   transaction: (
     queued: readonly NodeRedisCommandArgument[][],
-    selectedDatabase: number | undefined,
     firstKeys: readonly (NodeRedisCommandArgument | undefined)[],
   ) => Promise<TransactionSpan>
   /** Run the queue without MULTI; rejects with the first command's error. */
   pipeline: (
     queued: readonly NodeRedisCommandArgument[][],
-    selectedDatabase: number | undefined,
     firstKeys: readonly (NodeRedisCommandArgument | undefined)[],
   ) => Promise<NodeRedisReply[]>
 }
@@ -2484,8 +2584,6 @@ export class NodeRedisMockMulti {
   private readonly transforms: (QueuedTransform | undefined)[] = []
   /** Per queued command: node-redis' `parser.firstKey`, for cluster routing. */
   private readonly firstKeys: (NodeRedisCommandArgument | undefined)[] = []
-  /** A queued `select()`'s database, adopted by the client once EXEC answers. */
-  private selectedDatabase?: number
   private discarded = false
 
   /**
@@ -2543,10 +2641,9 @@ export class NodeRedisMockMulti {
 
   /**
    * node-redis' `multi().select(db)`: queues SELECT, and the client keeps
-   * `db` as its selected database once the transaction ran.
+   * `db` as its selected database once that succeeded.
    */
   select(db: number): this {
-    this.selectedDatabase = db
     return this.queue(['SELECT', String(db)])
   }
 
@@ -2630,9 +2727,7 @@ export class NodeRedisMockMulti {
       respVersion,
       profile,
       replyVersions,
-    } = await this.runner.transaction([...this.queued], this.selectedDatabase, [
-      ...this.firstKeys,
-    ])
+    } = await this.runner.transaction([...this.queued], [...this.firstKeys])
     const errors = redisErrors()
 
     if (encodeError !== undefined) {
@@ -2668,11 +2763,10 @@ export class NodeRedisMockMulti {
         item,
         replyVersions[index] ?? respVersion,
         profile,
+        this.typeMapping,
       )
       // node-redis' `transformReplies`: each successful reply through its
-      // command's `transformReply`; errors stay as they are. A type mapping
-      // reaches only that function: node-redis sends EXEC without one, so the
-      // replies themselves decode as usual (an `execAsPipeline()`'s do not).
+      // command's `transformReply`; errors stay as they are.
       replies.push(
         transformQueuedReply(reply, transforms[index], this.typeMapping),
       )
@@ -2711,7 +2805,6 @@ export class NodeRedisMockMulti {
     const transforms = [...this.transforms]
     const replies = await this.runner.pipeline(
       [...this.queued],
-      this.selectedDatabase,
       [...this.firstKeys],
     )
     return replies.map(
@@ -2762,25 +2855,6 @@ function transformQueuedReply(
 const CLUSTER_BASE_PORT = 7000
 
 /**
- * The slot node-redis routes a key to, as its `cluster-key-slot` computes it.
- * Unlike the server it skips a `}` right after the `{`, so `{}{x}` hashes as
- * `{x` where the server takes the whole key.
- */
-function nodeRedisKeySlot(key: Buffer): number {
-  const open = key.indexOf('{')
-  if (open === -1) {
-    return keyHashSlot(key)
-  }
-  const start = open + 1
-  const empty = key[start] === 0x7d
-  const close = key.indexOf('}', start + 1)
-  if (close === -1) {
-    return keyHashSlot(key)
-  }
-  return keyHashSlot(key.subarray(empty ? start + 1 : start, close))
-}
-
-/**
  * In-memory node-redis cluster facade. Reuses {@link buildClusterNodes} for a
  * TCP-free cluster and, like a real `RedisCluster`, keeps one client per node
  * ({@link nodeClient}), to which it routes each command by slot. The curated
@@ -2809,16 +2883,21 @@ export class NodeRedisMockCluster extends CommandRunner {
   private readonly shardPubSubClients = new Map<string, NodeRedisMockClient>()
   /** Per master id, whose turn the next read is, see {@link getSlotRandomNode}. */
   private readonly readTurns = new Map<string, number>()
+  /** Nodes of keyless commands and the cursors of cluster-wide `SCAN`s. */
+  private readonly routing = new ClusterRouting<
+    NodeRedisMockClusterNode,
+    NodeRedisMockClient
+  >(this, () => this.pipelines[0].state.clock.now())
   private readonly socketOptions: NodeRedisMockClientOptions['socket']
   private readonly replicationLinks: { close(): void }[]
   /**
    * RESP version for the client as a whole, not for one node. Real node-redis
    * hands its `RESP` setting to every node client when it builds the slot map
    * (`@redis/client`'s `cluster-slots`), so no key can come back in the other
-   * protocol's shape. `HELLO` here is keyless, so it only ever reaches
-   * `masters[0]`; the version it negotiates is held here and replayed onto each
-   * other node's client by {@link syncProtocol} before that one serves a
-   * command. Reading *this* rather than the serving session's version is also
+   * protocol's shape. `HELLO` is keyless, so it only ever reaches one node
+   * ({@link protocolClient}); the version it negotiates is held here and
+   * replayed onto each other node's client by {@link syncProtocol} before that
+   * one serves a command. Reading *this* rather than the serving session's version is also
    * what keeps two concurrent commands on different nodes from decoding under
    * each other's protocol.
    *
@@ -2833,6 +2912,8 @@ export class NodeRedisMockCluster extends CommandRunner {
    * switch, not to close it.
    */
   private clientRespVersion: RespVersion
+  /** The node's client whose command last moved {@link clientRespVersion}. */
+  private protocolClient?: NodeRedisMockClient
   /** The `RESP` this client was configured with: its handshake protocol. */
   private readonly resp: NodeRedisRespVersion
 
@@ -3034,12 +3115,14 @@ export class NodeRedisMockCluster extends CommandRunner {
 
   /**
    * node-redis' cluster escape hatch, `sendCommand(firstKey, isReadonly,
-   * args, options?)`. A real cluster client sends it to `firstKey`'s slot
-   * owner (a random node without one) and follows `MOVED`, so a keyed command
-   * ends up on the owner of its own keys whatever `firstKey` says: the facade
-   * routes by those keys, by `firstKey` for a keyless command, and to the
-   * first master without either. With `useReplicas`, `isReadonly` lets a
-   * replica serve it; `options` go over the client's command options.
+   * args, options?)`. Like the command methods it follows the command's
+   * policies ({@link dispatch}), so `firstKey` does not send a keyless command
+   * to a node of choice: use {@link nodeClient}. A keyed command runs on the
+   * owner of `firstKey`, and rejects with `MaxCommandRedirectionsError` when
+   * another node owns its keys; without a `firstKey` it runs on the owner of
+   * its own keys. A multi-key command split per slot (`MGET`, `DEL`, ...) goes
+   * by its own keys either way. With `useReplicas`, `isReadonly` lets a replica
+   * serve it; `options` go over the client's command options.
    */
   async sendCommand(
     firstKey: NodeRedisCommandArgument | undefined,
@@ -3053,9 +3136,158 @@ export class NodeRedisMockCluster extends CommandRunner {
       )
     }
     const merged = { ...this.commandOptions, ...options }
-    return this.decode(
-      await this.run(args, { firstKey, isReadonly, commandOptions: merged }),
-      merged,
+    const set = nodeRedisCommandSet(requireRedis())
+    if (!set?.clusterPolicies) {
+      return this.decode(
+        await this.run(args, { firstKey, isReadonly, commandOptions: merged }),
+        merged,
+      )
+    }
+    const parser = new set.Parser()
+    parser.push(...args)
+    if (firstKey !== undefined) {
+      parser.markRoutingKey?.(firstKey)
+    }
+    return this.dispatch(parser, isReadonly, merged, (value, _parser, opts) =>
+      this.decode(value, opts),
+    ) as Promise<NodeRedisReply>
+  }
+
+  /**
+   * node-redis 6.2+'s `_executeWithPolicies`: a multi-key command is split per
+   * slot, a cluster-wide one goes to every master or node, any other keyless
+   * one to a node in turn. Before 6.2 every command goes to one node.
+   */
+  protected override dispatch(
+    parser: NodeRedisCommandParser,
+    isReadonly: boolean | undefined,
+    options: NodeRedisCommandOptions | undefined,
+    read: ReplyReader,
+  ): Promise<unknown> {
+    const policies = nodeRedisCommandSet(requireRedis())?.clusterPolicies
+    if (!policies) {
+      return super.dispatch(parser, isReadonly, options, read)
+    }
+    return runWithPolicies(
+      policies,
+      this.routing,
+      { parser, isReadonly, options },
+      async (command, { options, ...target }) =>
+        read(
+          await this.run(command.redisArgs, {
+            ...target,
+            firstKey: command.firstKey,
+            commandOptions: options,
+          }),
+          command,
+          options,
+        ),
+    )
+  }
+
+  // --- scan iterators ------------------------------------------------------
+  //
+  // node-redis 6.4+'s. The keyed ones stay on the slot's master, whose cursors
+  // they follow, with `useReplicas` too.
+
+  /**
+   * Iterate `SCAN` over every master, one array of keys per reply. Leaving the
+   * loop early frees its cursor.
+   */
+  async *scanIterator(
+    options?: NodeRedisScanIteratorOptions,
+  ): AsyncGenerator<string[], void, undefined> {
+    let cursor: string | undefined
+    try {
+      const scan = async (from: string) => {
+        try {
+          const reply = await this.scan(from, options)
+          cursor = String(reply.cursor)
+          return reply
+        } catch (err) {
+          const entry = this.routing.lookupScanCursor(String(from))
+          if (entry && !this.nodeByAddress.has(entry.address)) {
+            throw new (redisErrors().ScanIteratorInterruptedError)(
+              err,
+              'Scan iteration was interrupted because the cluster node serving the cursor left the cluster',
+            )
+          }
+          throw err
+        }
+      }
+      yield* scanPages(options?.cursor, scan, reply => reply.keys as string[])
+    } finally {
+      if (cursor !== undefined) {
+        this.routing.evictScanCursor(cursor)
+      }
+    }
+  }
+
+  /** Iterate `HSCAN`, one array of `{ field, value }` per reply. */
+  hScanIterator(
+    key: NodeRedisCommandArgument,
+    options?: NodeRedisScanIteratorOptions,
+  ): AsyncGenerator<{ field: string; value: string }[], void, undefined> {
+    const client = this.overlay('masterOnly', true)
+    return scanPages(
+      options?.cursor,
+      cursor => client.hScan(key, cursor, options),
+      reply => reply.entries,
+    )
+  }
+
+  /**
+   * Iterate `HSCAN`, one array of values per reply. Before node-redis 6.2 the
+   * real one yields the fields, as {@link hScanNoValuesIterator}.
+   */
+  hScanValuesIterator(
+    key: NodeRedisCommandArgument,
+    options?: NodeRedisScanIteratorOptions,
+  ): AsyncGenerator<string[], void, undefined> {
+    const client = this.overlay('masterOnly', true)
+    return scanPages(
+      options?.cursor,
+      cursor => client.hScan(key, cursor, options),
+      reply => reply.entries.map((entry: { value: string }) => entry.value),
+    )
+  }
+
+  /** Iterate `HSCAN … NOVALUES`, one array of fields per reply. */
+  hScanNoValuesIterator(
+    key: NodeRedisCommandArgument,
+    options?: NodeRedisScanIteratorOptions,
+  ): AsyncGenerator<string[], void, undefined> {
+    const client = this.overlay('masterOnly', true)
+    return scanPages(
+      options?.cursor,
+      cursor => client.hScanNoValues(key, cursor, options),
+      reply => reply.fields,
+    )
+  }
+
+  /** Iterate `SSCAN`, one array of members per reply. */
+  sScanIterator(
+    key: NodeRedisCommandArgument,
+    options?: NodeRedisScanIteratorOptions,
+  ): AsyncGenerator<string[], void, undefined> {
+    const client = this.overlay('masterOnly', true)
+    return scanPages(
+      options?.cursor,
+      cursor => client.sScan(key, cursor, options),
+      reply => reply.members,
+    )
+  }
+
+  /** Iterate `ZSCAN`, one array of `{ value, score }` per reply. */
+  zScanIterator(
+    key: NodeRedisCommandArgument,
+    options?: NodeRedisScanIteratorOptions,
+  ): AsyncGenerator<NodeRedisZMember[], void, undefined> {
+    const client = this.overlay('masterOnly', true)
+    return scanPages(
+      options?.cursor,
+      cursor => client.zScan(key, cursor, options),
+      reply => reply.members,
     )
   }
 
@@ -3070,41 +3302,60 @@ export class NodeRedisMockCluster extends CommandRunner {
   /**
    * node-redis' `cluster.multi(routing?)`: the transaction runs on one node,
    * the slot owner of `routing` or else of the first queued command with a
-   * key (`RedisClusterMultiCommand`'s `firstKey`); a keyless one goes to the
-   * first master. Keys of other slots answer `CROSSSLOT` (or `MOVED`) there,
+   * key (`RedisClusterMultiCommand`'s `firstKey`); a keyless one goes to a
+   * node in turn. Keys of other slots answer `CROSSSLOT` (or `MOVED`) there,
    * as on a real cluster. It runs on that node's {@link nodeClient}, so a
    * `watch()` made there guards it.
    */
   multi(routing?: NodeRedisCommandArgument): NodeRedisMockMulti {
+    // node-redis 6.4's `pickBatchOptions`, as far as the facade knows them.
+    const { typeMapping, abortSignal } = this.commandOptions ?? {}
+    const batchOptions = { typeMapping, abortSignal }
     return new NodeRedisMockMulti(
       {
-        transaction: async (queued, selected, firstKeys) => {
-          const client = await this.nodeClient(
+        transaction: async (queued, firstKeys) => {
+          let client = await this.nodeClient(
             this.nodeForMulti(queued, firstKeys, routing),
           )
-          // Issued together, so nothing comes between them.
-          const [, span] = await Promise.all([
-            client._runOnConnection(session => this.syncProtocol(session)),
-            client._executeMulti(queued, selected),
-          ])
-          return span
+          // `-ASK` is followed as in {@link run}: ASKING lasts for the MULTI.
+          for (let redirections = 0; ; redirections++) {
+            const asking = redirections > 0
+            // Issued together, so nothing comes between them.
+            const [, span] = await Promise.all([
+              client._runOnConnection(async session => {
+                await this.syncProtocol(session)
+                if (asking) {
+                  await runOnSession(session, ['ASKING'])
+                }
+              }),
+              client.withCommandOptions(batchOptions)._executeMulti(queued),
+            ])
+            // Refused when queued or, on Valkey 9.0, by EXEC.
+            const redirect = span.queueError ?? span.value
+            if (span.encodeError !== undefined || !isRedirect(redirect)) {
+              return span
+            }
+            if (
+              redirections >= MAX_COMMAND_REDIRECTIONS ||
+              redirect.code === 'MOVED'
+            ) {
+              throwTooManyRedirections(redirect)
+              return span
+            }
+            client = await this.redirectTarget(redirect)
+          }
         },
         // node-redis sends the whole pipeline to that one node and follows no
         // redirect: a key served elsewhere rejects with its `MOVED`.
-        pipeline: async (queued, _selected, firstKeys) => {
+        pipeline: async (queued, firstKeys) => {
           const client = await this.nodeClient(
             this.nodeForMulti(queued, firstKeys, routing),
           )
-          return issuePipeline(
-            queued,
-            run =>
-              client._runOnConnection(session =>
-                this.runSynced(session, () => run(session)),
-              ),
-            // The options of the node's client, which has none, decode it;
-            // this client's type mapping only reaches the transforms.
-            undefined,
-          )
+          return client
+            .withCommandOptions(batchOptions)
+            ._executePipeline(queued, (session, run) =>
+              this.runSynced(client, session, run),
+            )
         },
       },
       this.resp,
@@ -3194,6 +3445,15 @@ export class NodeRedisMockCluster extends CommandRunner {
       client.on('__MOVED', (moved: Map<string, PubSubListeners>) =>
         this.resubscribeMoved(moved),
       )
+      // Followed by node-redis 6.0.1+: before, its cluster client listens for
+      // another event than its clients emit, and loses the listeners.
+      client.on(
+        'sharded-channel-moved',
+        (channel: string, listeners: PubSubListeners) =>
+          this.resubscribeMoved(new Map([[channel, listeners]]), err =>
+            this.emit('sharded-channel-moved-error', err, channel, listeners),
+          ),
+      )
       this.shardPubSubClients.set(id, client)
     }
     await client.sSubscribe(channels, listener, bufferMode)
@@ -3243,12 +3503,14 @@ export class NodeRedisMockCluster extends CommandRunner {
     channels: NodeRedisVariadicArgument,
   ): RedisClusterNode {
     const first = isArgumentList(channels) ? channels[0] : channels
-    return this.slotOwner(nodeRedisKeySlot(toBuffer(first)))
+    return this.slotOwner(keyHashSlot(toBuffer(first)))
   }
 
-  /** Shard channels a reconnecting client found on another node by now. */
-  private resubscribeMoved(moved: Map<string, PubSubListeners>): void {
-    const report = (err: unknown) => this.emitError('error', err)
+  /** Shard channels a client found, or was told, to be on another node by now. */
+  private resubscribeMoved(
+    moved: Map<string, PubSubListeners>,
+    report = (err: unknown): void => this.emitError('error', err),
+  ): void {
     for (const [channel, { strings, buffers }] of moved) {
       for (const listener of buffers) {
         this.sSubscribe(channel, listener, true).catch(report)
@@ -3265,50 +3527,61 @@ export class NodeRedisMockCluster extends CommandRunner {
       firstKey,
       isReadonly,
       commandOptions = this.commandOptions,
+      client: target,
     }: RunOptions = {},
   ): Promise<RedisValue> {
     const signal = commandOptions?.abortSignal
-    // DELIBERATE DEVIATION: a command on a closed cluster throws
-    // ClientClosedError here, where real node-redis v6 throws an internal
-    // `TypeError: Cannot read properties of undefined (reading 'replicas')` —
-    // it dereferences the slot map its own close path just reset. That is an
-    // upstream crash, not a contract, and reproducing it would only teach
-    // callers to catch a TypeError. Everything else about the cluster close
-    // path follows real node-redis exactly; see the note above quit().
-    const client = await this.nodeClient(
-      this.nodeForCommand(args, firstKey, isReadonly),
-    )
-    let value = await client._runOnConnection(
-      session => this.runSynced(session, () => runOnSession(session, args)),
-      signal,
-    )
+    // On a closed cluster this throws ClientClosedError, as node-redis does from
+    // 6.2 on; before, it crashes with a TypeError from its own reset slot map.
+    let client =
+      target ??
+      (await this.nodeClient(this.nodeForCommand(args, firstKey, isReadonly)))
+    let asking = false
     // node-redis' `_execute` follows `-ASK slot host:port` (a key of a slot
     // being resharded is already on the target): ASKING then the command on
-    // the target node, up to `maxCommandRedirections` (16) times, after
-    // which the last error is the reply. MOVED needs no following here: the
-    // facade routes by the live slot map.
-    for (
-      let redirections = 0;
-      redirections < MAX_COMMAND_REDIRECTIONS && isAskReply(value);
-      redirections++
-    ) {
-      const address = value.message.slice(value.message.lastIndexOf(' ') + 1)
-      const target = this.masters.find(node => node.address === address)
-      if (!target) {
-        throw new Error(`Cannot find node ${address}`)
-      }
-      const targetClient = await this.nodeClient(target)
-      value = await targetClient._runOnConnection(async session => {
-        await this.syncProtocol(session)
-        await runOnSession(session, ['ASKING'])
-        return this.runSynced(session, () => runOnSession(session, args))
+    // the target node, up to `maxCommandRedirections` (16) times. It follows
+    // `-MOVED` to the node it names only without a `firstKey`: with one it asks
+    // that key's owner again, the node it came from.
+    for (let redirections = 0; ; redirections++) {
+      const on: NodeRedisMockClient = client
+      const ask: boolean = asking
+      const value: RedisValue = await on._runOnConnection(async session => {
+        if (ask) {
+          await this.syncProtocol(session)
+          await runOnSession(session, ['ASKING'])
+        }
+        return this.runSynced(on, session, () => runOnSession(session, args))
       }, signal)
+      if (!isRedirect(value)) {
+        return value
+      }
+      if (
+        redirections >= MAX_COMMAND_REDIRECTIONS ||
+        (value.code === 'MOVED' && firstKey !== undefined)
+      ) {
+        throwTooManyRedirections(value)
+        return value
+      }
+      client = await this.redirectTarget(value)
+      asking = value.code === 'ASK'
     }
-    return value
+  }
+
+  /** The client of the node an `-ASK` or `-MOVED` names. */
+  private async redirectTarget({
+    message,
+  }: RedisErrorValue): Promise<NodeRedisMockClient> {
+    const address = message.slice(message.lastIndexOf(' ') + 1)
+    const client = await this.routing.getMasterByAddress(address)
+    if (!client) {
+      throw new Error(`Cannot find node ${address}`)
+    }
+    return client
   }
 
   /** Run one command on `session` at {@link clientRespVersion}, following it if it moves the protocol. */
   private async runSynced<T>(
+    client: NodeRedisMockClient,
     session: ClientSession,
     work: () => Promise<T>,
   ): Promise<T> {
@@ -3328,6 +3601,7 @@ export class NodeRedisMockCluster extends CommandRunner {
     // protocol-moving commands to maintain.
     if (session.protocolVersion !== before) {
       this.clientRespVersion = session.protocolVersion
+      this.protocolClient = client
     }
     return value
   }
@@ -3430,24 +3704,14 @@ export class NodeRedisMockCluster extends CommandRunner {
   }
 
   /**
-   * The master that owns the slot of the command's keys. A keyless command
-   * runs on `firstKey`'s slot owner when {@link sendCommand} names one, else on
-   * the first master. With `useReplicas` a read-only command takes the next
-   * node of the shard ({@link getSlotRandomNode}).
+   * The master that owns the slot of `firstKey`, as in node-redis, else of the
+   * command's own first key: there a real client gets by following `-MOVED`. A
+   * command with neither runs on a node in turn. With `useReplicas` a read-only
+   * command takes the next node of the shard ({@link getSlotRandomNode}).
    *
-   * The slot is node-redis' own ({@link nodeRedisKeySlot}): for the few keys it
-   * hashes unlike the server the command lands on the wrong master and rejects
-   * with its `MOVED`, as node-redis' does once it runs out of redirections.
-   *
-   * There is deliberately no client-side rejection here. A key set spanning
-   * slots gives `-1`, which owns no node and falls through to the first master;
-   * that node's `ClusterPolicy` recomputes the same keys and raises the real
-   * error, which `decodeReply` surfaces as the same `ErrorReply`. Refusing here
-   * instead would mean a second copy of rules the policy already owns, and
-   * would pre-empt the ones it does not share — `SORT` routes on its source
-   * key alone (plus `STORE`), while `ClusterPolicy` separately refuses BY/GET
-   * patterns that may resolve to another slot with `BY option of SORT denied
-   * in Cluster mode …` rather than `CROSSSLOT`.
+   * There is deliberately no client-side rejection here: for a key set spanning
+   * slots the node's `ClusterPolicy` raises the real error, `CROSSSLOT` or the
+   * one about `SORT`'s BY/GET patterns.
    *
    * A raw `sendCommand(['SUBSCRIBE', …])` still puts that node's connection
    * into subscriber mode for good; {@link subscribe} has its own.
@@ -3457,16 +3721,12 @@ export class NodeRedisMockCluster extends CommandRunner {
     firstKey?: NodeRedisCommandArgument,
     isReadonly?: boolean,
   ): Pick<NodeRedisMockClusterNode, 'id'> {
-    const keys = this.routingKeys(args)
-    const routing =
-      keys.length === 0 && firstKey !== undefined ? [toBuffer(firstKey)] : keys
-    if (
-      routing.length === 0 ||
-      this.topology.calculateSlotForKeys(routing) === -1
-    ) {
-      return this.masters[0]
+    const key = firstKey ?? this.routingKeys(args)[0]
+    if (typeof key !== 'string' && !Buffer.isBuffer(key)) {
+      // No key, or one the encoder is about to refuse.
+      return this.routing.getRandomNode()
     }
-    const slot = nodeRedisKeySlot(routing[0])
+    const slot = keyHashSlot(toBuffer(key))
     return isReadonly ? this.getSlotRandomNode(slot) : this.slotOwner(slot)
   }
 
@@ -3491,9 +3751,9 @@ export class NodeRedisMockCluster extends CommandRunner {
    *  - Every `RedisCommandError` out of `plan()` means "no keys we can route
    *    on" — an unregistered name, or an argument list the schema rejects.
    *    True while no registered command declares keys it cannot extract. Such
-   *    a command goes to the first master and the normal pipeline turns it
-   *    into the canonical error reply, exactly as the standalone client does,
-   *    rather than growing a second error path here.
+   *    a command without a `firstKey` goes to the next node in turn, and the
+   *    normal pipeline turns it into the canonical error reply, exactly as the
+   *    standalone client does, rather than growing a second error path here.
    *
    * Planning is not free — `session.execute` plans the command again, so a
    * cluster command pays two schema parses. A `routingKeysFor()` seam on the
@@ -3560,9 +3820,10 @@ export class NodeRedisMockCluster extends CommandRunner {
     })
     const info = { host: node.host, port: node.port }
     client.on('error', (err: unknown) => {
-      if (this.nodeClients.get(this.masters[0].id) === client) {
+      if (this.protocolClient === client) {
         // The connection a keyless HELLO moved; the next one negotiates anew.
         this.clientRespVersion = this.resp
+        this.protocolClient = undefined
       }
       this.emitError('node-error', err, info)
     })
@@ -3630,8 +3891,11 @@ async function runTransactionSpan(
  */
 async function issuePipeline(
   queued: readonly NodeRedisCommandArgument[][],
-  issue: <T>(run: (session: ClientSession) => Promise<T>) => Promise<T>,
+  issue: <T>(
+    run: (session: ClientSession) => Promise<T>,
+  ) => Promise<T | undefined>,
   typeMapping: NodeRedisTypeMapping | undefined,
+  onSuccess: (args: readonly NodeRedisCommandArgument[]) => void,
 ): Promise<NodeRedisReply[]> {
   // Stays empty when the write itself is rejected: then nothing is sent.
   const encoded: (Buffer[] | undefined)[] = []
@@ -3657,16 +3921,18 @@ async function issuePipeline(
       }
       const value = await runEncoded(session, command)
       // Read here: a later HELLO of the same pipeline moves the version.
-      return decodeReply(
+      const reply = decodeReply(
         value,
         session.protocolVersion,
         session.server.profile,
         typeMapping,
       )
+      onSuccess(queued[index])
+      return reply
     }),
   )
   const [, decoded] = await Promise.all([written, Promise.all(replies)])
-  return decoded
+  return decoded as NodeRedisReply[]
 }
 
 /**
@@ -3682,10 +3948,20 @@ async function issuePipeline(
 /** node-redis' default `maxCommandRedirections`. */
 const MAX_COMMAND_REDIRECTIONS = 16
 
-function isAskReply(
-  value: RedisValue,
-): value is Extract<RedisValue, { kind: 'error' }> {
-  return value.kind === 'error' && value.code === 'ASK'
+function isRedirect(value: RedisValue): value is RedisErrorValue {
+  return (
+    value?.kind === 'error' && (value.code === 'ASK' || value.code === 'MOVED')
+  )
+}
+
+/** What node-redis' cluster client gives up with; older ones, the redirect. */
+function throwTooManyRedirections(redirect: RedisErrorValue): void {
+  const { MaxCommandRedirectionsError, SimpleError } = redisErrors()
+  if (MaxCommandRedirectionsError) {
+    throw new MaxCommandRedirectionsError(
+      new SimpleError(redisErrorText(redirect)),
+    )
+  }
 }
 
 async function runOnSession(
@@ -4144,47 +4420,13 @@ export const NODE_REDIS_DECODE_OPTIONS: ClientDecodeOptions &
   parseDouble: parseNodeRedisDouble,
 }
 
-/** `#DOUBLE_DECIMAL_MULTIPLIERS` of node-redis' decoder: later digits are ignored. */
-const DOUBLE_DECIMAL_MULTIPLIERS = [
-  1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9, 1e-10, 1e-11, 1e-12,
-  1e-13, 1e-14, 1e-15, 1e-16, 1e-17,
-]
-
 /**
- * A RESP3 double as node-redis' decoder reads it (`#decodeDouble` in
- * `@redis/client`'s `RESP/decoder.js`, the same in 5.12 and 6.0): digit by
- * digit in floating point, so the result is often an ulp or more off the
- * nearest `number` — `0.30000000000000004` reads as `0.3000000000000001`, and
- * `1.7976931348623157e+308` as `Infinity` (#636).
+ * A double as node-redis reads its text, at either protocol: the nearest
+ * `number`. Before 6.2.1 its RESP3 decoder added the digits up in floating point,
+ * often an ulp or more off (#636).
  */
 function parseNodeRedisDouble(text: string): number {
-  if (text === 'nan') {
-    return NaN
-  }
-  const negative = text.startsWith('-')
-  const unsigned = /^[+-]/.test(text) ? text.slice(1) : text
-  if (unsigned === 'inf') {
-    return negative ? -Infinity : Infinity
-  }
-  const [mantissa, exponent] = unsigned.split('e')
-  const [integer, fraction = ''] = mantissa.split('.')
-
-  let double = 0
-  for (const digit of integer) {
-    // The order matters: past 2^53, adding the byte and then subtracting the
-    // `0` rounds twice, as the decoder does; adding the digit rounds once.
-    double = double * 10 + digit.charCodeAt(0) - 48
-  }
-  for (const [index, multiplier] of DOUBLE_DECIMAL_MULTIPLIERS.entries()) {
-    if (index >= fraction.length) {
-      break
-    }
-    double += Number(fraction[index]) * multiplier
-  }
-  if (negative) {
-    double = -double
-  }
-  return exponent === undefined ? double : double * 10 ** Number(exponent)
+  return Number(text.replace(/inf$/, 'Infinity'))
 }
 
 function noop(): void {}
@@ -4264,9 +4506,7 @@ function decodeMapReply(
 /**
  * Decode a `WITHSCORES` reply into node-redis' `{ value, score }` members, the
  * same objects on both protocols (its `transformSortedSetReply`): the member a
- * string and the score a number, `±Infinity` included. At RESP2 node-redis
- * parses the score's text exactly; at RESP3 its decoder already read the
- * double, see {@link parseNodeRedisDouble}. An `error` throws the reply's own
+ * string and the score a number, `±Infinity` included. An `error` throws the reply's own
  * error; an empty `array` (nothing in range) is no members; anything else
  * fails loudly, as {@link decodeMapReply} does.
  */
@@ -4279,7 +4519,6 @@ function decodeSortedSetReply(
     ...NODE_REDIS_DECODE_OPTIONS,
     version: 3 as const,
     profile,
-    ...(respVersion === 2 && { parseDouble: undefined }),
   }
   if (value.kind === 'flat-pairs') {
     return value.entries.map(([member, score]) => ({

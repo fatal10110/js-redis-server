@@ -249,7 +249,7 @@ for (const RESP of [2, 3] as const) {
       )
     })
 
-    test('select() is remembered for a reconnect only if every command succeeded', async () => {
+    test('select() is remembered for a reconnect if it succeeded itself', async () => {
       const c = await makeClient()
       const database = async () => {
         c.destroy()
@@ -257,10 +257,14 @@ for (const RESP of [2, 3] as const) {
         const info = await c.sendCommand(['CLIENT', 'INFO'])
         return /\bdb=(\d+)/.exec(String(info))?.[1]
       }
-      await rejection(c.multi().select(3).addCommand(['GET']).execAsPipeline())
+      await rejection(c.multi().select(99).select(98).execAsPipeline())
       assert.strictEqual(await database(), '0')
-      await c.multi().select(3).ping().execAsPipeline()
+      await rejection(c.multi().select(3).addCommand(['GET']).execAsPipeline())
       assert.strictEqual(await database(), '3')
+      await c.multi().addCommand(['select', '4']).ping().execAsPipeline()
+      assert.strictEqual(await database(), '4')
+      await rejection(c.multi().select(5).select(99).execAsPipeline())
+      assert.strictEqual(await database(), '5')
     })
 
     test('discard() ends the multi, also after a run', async () => {

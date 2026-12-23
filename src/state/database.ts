@@ -1043,6 +1043,18 @@ export class RedisDatabase {
   }
 
   /**
+   * The keys that are not past their deadline, in insertion order. An expired
+   * one stays in place, unannounced: KEYS only asks real Redis'
+   * `keyIsExpired()`.
+   */
+  unexpiredKeys(): Buffer[] {
+    const now = this.clock.now()
+    return [...this.entries.values()]
+      .filter(entry => !isPastDeadline(entry, now))
+      .map(entry => entry.key)
+  }
+
+  /**
    * Every stored entry itself, not a copy, after an active-expiry sweep, in
    * insertion order. For looking only, like {@link read}. A replica leaves
    * out the expired keys it still holds.

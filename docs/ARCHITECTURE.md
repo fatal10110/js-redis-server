@@ -364,9 +364,9 @@ and either lets the command through, redirects with `MOVED`, or rejects with
 `CROSSSLOT`/`CLUSTERDOWN`. Slots come from
 [`keyHashSlot`](../src/state/cluster-topology.ts), a port of Redis's own
 function: a key with an empty first hash tag (`{}{foo}`) hashes whole. The
-`cluster-key-slot` package that ioredis and node-redis route with does not do
-that, so those clients get a `MOVED` for such keys, as from a real cluster
-([testing guide](TESTING.md#cluster-mocks)). Replicas never "own" a slot for
+`cluster-key-slot` package that ioredis, and node-redis before 6.3, route with
+does not do that, so those clients get a `MOVED` for such keys, as from a real
+cluster ([testing guide](TESTING.md#cluster-mocks)). Replicas never "own" a slot for
 routing purposes — a keyed command sent directly to a replica is redirected to
 its master, unless the client sent `READONLY` and the command is not a write, or
 it is a shard pub/sub command. A keyless write (`FLUSHALL`, `FUNCTION LOAD`), and
@@ -390,6 +390,13 @@ command unless that leaves the client in MULTI) or for an `asking`-flagged
 command (RESTORE-ASKING). EXEC routes its whole queue again before running
 it; the queued commands themselves are not routed a second time.
 
+`SETSLOT NODE` also settles the slot's clients: its shard subscribers are
+unsubscribed (`RedisServerState.dropShardSubscribers`), and clients blocked on
+its keys are answered `MOVED` (`redirectBlockedClients`,
+[`src/commands/blocking.ts`](../src/commands/blocking.ts)). Each node does so in
+a turn of its own (`runInTurn`), after the command, as a real one does from its
+cron or once gossip tells it; only the node asked unsubscribes at once.
+
 While `cluster-slot-stats-enabled` is on (Valkey 8.0+), the policy also tells
 the executor the slot a command counts for (`CommandDispatch.slot`), and
 [`accountSlotStats`](../src/core/slot-stats-accounting.ts) adds its time and
@@ -400,7 +407,9 @@ Every command is also counted for INFO: around the policies and `execute`,
 it was called, failed or rejected and adds to the server's
 [`ServerStats`](../src/state/server-stats.ts), which CONFIG RESETSTAT resets.
 `noteKeyLookups` ([keyspace-read-lookups.ts](../src/core/keyspace-read-lookups.ts))
-counts the keyspace hits and misses.
+counts the keyspace hits and misses and publishes `keymiss`, just before
+`execute`. A command that refuses an argument ahead of its lookup says so with
+`checkBeforeLookup`, which runs first; a check in `execute` comes after it.
 
 A client's command is always planned the way MULTI queues one
 (`CommandExecutor.planForQueue` from `executeRaw`): Redis's `processCommand`
@@ -629,8 +638,9 @@ list records, so a list may be restored with other nodes than it had. RESTORE
 records the nodes of the payload.
 
 [`src/state/rdb/file.ts`](../src/state/rdb/file.ts) saves and loads the whole
-server that way for `SAVE`, `BGSAVE` and `DEBUG RELOAD`. The result is an object
-on `RedisServerState` (`persistence.rdbFile`), never a file on disk.
+server that way for `SAVE`, `BGSAVE`, `DEBUG RELOAD` and, with `save` points,
+`FLUSHALL`. The result is an object on `RedisServerState`
+(`persistence.rdbFile`), never a file on disk.
 
 A vector set (Redis 8.0's vectorset module) is a map of elements to normalized,
 quantized vectors ([`src/state/vector-set.ts`](../src/state/vector-set.ts) has

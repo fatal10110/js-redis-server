@@ -573,10 +573,33 @@ describe(
 
         test('a multi-key command spanning slots is refused with CROSSSLOT', async () => {
           const [ref, mock] = [await reference(RESP), await facade(RESP)]
-          const args = ['MSET', `{${tags[0]}}:x`, '1', `{${tags[1]}}:y`, '2']
+          const run = randomKey()
+          const [x, y] = [`{${tags[0]}}:x:${run}`, `{${tags[1]}}:y:${run}`]
+          // MSETNX as it is, MSET by the node: the client splits it per slot.
+          const refused = await outcome(() =>
+            ref.sendCommand(x, false, ['MSETNX', x, '1', y, '2']),
+          )
+          assert.match(JSON.stringify(refused), /CROSSSLOT/)
           assert.deepStrictEqual(
-            await outcome(() => mock.sendCommand(args[1], false, args)),
-            await outcome(() => ref.sendCommand(args[1], false, args)),
+            await outcome(() =>
+              mock.sendCommand(x, false, ['MSETNX', x, '1', y, '2']),
+            ),
+            refused,
+          )
+          const args = ['MSET', x, '1', y, '2']
+          const refNode = await ref.nodeClient(ref.masters[0])
+          const mockNode = await mock.nodeClient(mock.masters[0])
+          assert.deepStrictEqual(
+            await outcome(() => refNode.sendCommand(args)),
+            refused,
+          )
+          assert.deepStrictEqual(
+            await outcome(() => mockNode.sendCommand(args)),
+            refused,
+          )
+          assert.deepStrictEqual(
+            await outcome(() => mock.sendCommand(x, false, args)),
+            await outcome(() => ref.sendCommand(x, false, args)),
           )
         })
 

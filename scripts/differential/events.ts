@@ -18,27 +18,3 @@ export function sameEvents(
 ): boolean {
   return a.length === b.length && a.every((it, i) => it.frame === b[i].frame)
 }
-
-/**
- * Whether `longer` is `shorter` and at least one event `name` more, at most
- * one for each time its key is in `keys`.
- */
-export function onlyAdds(
-  longer: readonly KeyEvent[],
-  shorter: readonly KeyEvent[],
-  name: string,
-  keys: readonly string[],
-): boolean {
-  const left = [...keys]
-  let at = 0
-  for (const event of longer) {
-    if (event.frame === shorter[at]?.frame) {
-      at++
-      continue
-    }
-    const allowed = event.name === name ? left.indexOf(event.key) : -1
-    if (allowed < 0) return false
-    left.splice(allowed, 1)
-  }
-  return at === shorter.length && left.length < keys.length
-}

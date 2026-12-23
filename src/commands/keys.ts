@@ -40,6 +40,8 @@ import {
   ttlMilliseconds,
   typeName,
 } from './helpers'
+import { hasSavePoints } from './config'
+import { currentRdbFile } from './persistence'
 import { pqsort } from './pqsort'
 import { getSortedMembers } from './zsets/helpers'
 import { dbIndexSchema, parseDbIndexToken, parseSwapDbIndex } from './db-index'
@@ -356,6 +358,11 @@ export const flushdbCommand = defineCommand({
   },
 })
 
+/**
+ * FLUSHALL also kills a running background save and, with `save` points, saves
+ * the emptied dataset (`flushAllDataAndResetRDB()`, redis@7.2.4 db.c:658-666,
+ * the same from 6.2 to Valkey 9.0). FLUSHDB does neither.
+ */
 export const flushallCommand = defineCommand({
   name: 'flushall',
   schema: t.object({ mode: flushModeSchema }),
@@ -367,6 +374,11 @@ export const flushallCommand = defineCommand({
       flushPushesFirst(args.mode, ctx),
       () => ctx.server.flushAllDatabases(),
     )
+    const { persistence } = ctx.server
+    persistence.killSave()
+    if (hasSavePoints(ctx.server)) {
+      persistence.saved(currentRdbFile(ctx.server))
+    }
     return ok()
   },
 })
@@ -453,9 +465,10 @@ export const renameCommand = defineCommand({
     const expiresAt =
       expiration.kind === 'expires' ? expiration.expiresAt : undefined
 
-    // Real Redis adds the destination (`new`) before deleting the source
-    // (`rename_from`), then announces `rename_to`; an existing destination
-    // is deleted and added again, so it is `new` too.
+    // Real Redis looks the destination up (`expired`), adds it (`new`) before
+    // deleting the source (`rename_from`), then announces `rename_to`; an
+    // existing destination is deleted and added again, so it is `new` too.
+    ctx.db.getType(args.newKey)
     ctx.db.announceNew(args.newKey)
     ctx.db.delete(args.key)
     ctx.db.set(args.newKey, value, { expiresAt, announceNew: false })
@@ -581,6 +594,26 @@ function parseCopyOptions(
   return { db, replace }
 }
 
+type CopyArgs = {
+  source: Buffer
+  destination: Buffer
+  options: readonly Buffer[]
+}
+
+/** COPY's options, once every check ahead of its lookups has passed. */
+function checkedCopyOptions(
+  { source, destination, options }: CopyArgs,
+  ctx: RedisExecutionContext,
+): CopyOptions {
+  const parsed = parseCopyOptions(options, ctx.server.databases.length)
+  const target =
+    parsed.db === undefined ? ctx.db : ctx.server.getDatabase(parsed.db)
+  if (target.id === ctx.db.id && source.equals(destination)) {
+    throw errors.sameObject()
+  }
+  return parsed
+}
+
 export const copyCommand = defineCommand({
   name: 'copy',
   notifyEvent: 'copy_to',
@@ -593,9 +626,10 @@ export const copyCommand = defineCommand({
   }),
   flags: ['write'],
   keys: args => [args.source, args.destination],
+  checkBeforeLookup: checkedCopyOptions,
   execute: (args, ctx) => {
     const { source, destination } = args
-    const options = parseCopyOptions(args.options, ctx.server.databases.length)
+    const options = checkedCopyOptions(args, ctx)
 
     let targetDb = ctx.db
     if (options.db !== undefined) {
@@ -604,10 +638,6 @@ export const copyCommand = defineCommand({
       targetDb = ctx.server
         .getDatabase(options.db)
         .withOrigin(copyCommand, ctx.session)
-    }
-
-    if (targetDb.id === ctx.db.id && source.equals(destination)) {
-      throw errors.sameObject()
     }
 
     const value = ctx.db.read(source)
@@ -1131,6 +1161,7 @@ export const sortCommand = defineCommand({
   schema: sortSchema(),
   flags: ['write', 'denyoom'],
   keys: sortRoutingKeys,
+  checkBeforeLookup: (args, ctx) => scanSortOptions(args, true, ctx),
   execute: (args, ctx) => runSort(args, ctx, true),
 })
 
@@ -1142,6 +1173,7 @@ export const sortRoCommand = defineCommand({
   flags: ['readonly'],
   // sortROGetKeys() reports the source key only: SORT_RO has no STORE.
   keys: args => [args.key],
+  checkBeforeLookup: (args, ctx) => scanSortOptions(args, false, ctx),
   execute: (args, ctx) => runSort(args, ctx, false),
 })
 

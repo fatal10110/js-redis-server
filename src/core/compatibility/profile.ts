@@ -263,6 +263,23 @@ export type FeatureId =
   | 'client.reset-clears-no-evict'
   | 'scan.cursor-string2ull'
   | 'decrby.min-refused'
+  | 'cluster.open-slot-refuses-cross-db'
+  | 'cluster.slot-change-unsubscribes-anywhere'
+  | 'help.debug-redis7-text'
+  | 'help.debug-htstats-full'
+  | 'help.debug-dict-resizing'
+  | 'help.debug-redis74-text'
+  | 'help.debug-redis8-text'
+  | 'help.debug-valkey-text'
+  | 'help.debug-valkey81-text'
+  | 'help.debug-valkey9-text'
+  | 'help.debug-pause-cron'
+  | 'help.debug-quicklist-default'
+  | 'help.debug-clusterlink'
+  | 'help.debug-close-cluster-link'
+  | 'help.debug-drop-all-packets'
+  | 'help.debug-enforce-reply-list'
+  | 'help.debug-enforce-reply-list-unindented'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

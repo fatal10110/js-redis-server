@@ -22,7 +22,7 @@ import {
   type RedisDatabase,
   type RedisServerState,
 } from '../state'
-import { parseTimeoutMs } from './blocking'
+import { parseTimeoutMs, redirectBlockedClients } from './blocking'
 import { parseClusterSlot } from './cluster-slot'
 import { clusterSlotStats } from './cluster-slot-stats'
 import { parseInt64Token, unknownSubcommandError } from './helpers'
@@ -411,6 +411,9 @@ function clusterSetSlot(
     }
     topology.assignSlot(slot, target.id)
     resetSlotStats(server, slot, owner?.id !== target.id)
+    if (owner && owner.id !== target.id) {
+      dropShardSubscribers(server, slot, owner.id)
+    }
     if (target.id === localNodeId) {
       topology.setImporting(localNodeId, slot, null)
     }
@@ -420,7 +423,53 @@ function clusterSetSlot(
     )
   }
 
+  redirectAfterThisCommand(server)
   return RedisResult.ok()
+}
+
+/**
+ * The shard subscribers of a slot that changed hands: at once on the node
+ * asked, and in the next turn of the others, ahead of the clients that follow
+ * the slot there. (A real owner told `NODE <itself>` drops its own too, which
+ * would hit here the subscribers that already followed the slot to its new
+ * owner, when that one is told last.)
+ */
+function dropShardSubscribers(
+  server: RedisServerState,
+  slot: number,
+  previousOwnerId: string,
+): void {
+  // Before 7.2.2 only the nodes of the shard that had the slot look.
+  const affected = ({ clusterNode }: RedisServerState) =>
+    server.profile.has('cluster.slot-change-unsubscribes-anywhere') ||
+    (clusterNode?.masterId ?? clusterNode?.id) === previousOwnerId
+  if (affected(server)) {
+    server.dropShardSubscribers(slot)
+  }
+  for (const peer of clusterPeers(server).filter(affected)) {
+    void peer.runInTurn(() => peer.dropShardSubscribers(slot))
+  }
+}
+
+/**
+ * Every node looks for blocked clients to redirect from its cron
+ * (`clientsCronHandleTimeout`), so not before this command, or the EXEC it is
+ * in, is over: a slot that left and came back in one EXEC redirects nobody.
+ */
+function redirectAfterThisCommand(server: RedisServerState): void {
+  void server.runInTurn(() => {
+    redirectBlockedClients(server)
+    for (const peer of clusterPeers(server)) {
+      void peer.runInTurn(() => redirectBlockedClients(peer))
+    }
+  })
+}
+
+function clusterPeers(server: RedisServerState): RedisServerState[] {
+  return server.clusterTopology.nodes.flatMap(({ id }) => {
+    const node = server.clusterNodeState(id)
+    return node && node !== server ? [node] : []
+  })
 }
 
 /**
@@ -506,6 +555,7 @@ function clusterReplicateNoOne(
     throw subcommandSyntaxError('CLUSTER', subcommand, server.profile)
   }
   server.becomeEmptyMaster()
+  redirectAfterThisCommand(server)
   return RedisResult.ok()
 }
 

@@ -118,6 +118,8 @@ function tracksFrequency(ctx: RedisExecutionContext): boolean {
   return configuredMaxMemory(ctx.server).policy.endsWith('-lfu')
 }
 
+type ObjectArgs = { subcommand: Buffer; args: readonly Buffer[] }
+
 const introspection = keyedContainerIntrospection([
   commandSubcommandInfo('object|encoding', 3),
   commandSubcommandInfo('object|freq', 3),
@@ -125,6 +127,23 @@ const introspection = keyedContainerIntrospection([
   commandSubcommandInfo('object|idletime', 3),
   commandSubcommandInfo('object|refcount', 3),
 ])
+
+/** What the subcommand reads of a value; undefined for HELP. */
+function checkedInspect(
+  { subcommand, args }: ObjectArgs,
+  { server: { profile } }: RedisExecutionContext,
+): Inspect | undefined {
+  const help = isHelp(subcommand)
+  // latin1 keeps one code unit per byte: `FREQ` and a KELVIN SIGN is no name.
+  const inspect = INSPECT.get(asciiLowerCase(subcommand.toString('latin1')))
+  if (!help && !inspect) {
+    throw unknownSubcommandError('OBJECT', subcommand, profile)
+  }
+  if (args.length !== (help ? 0 : 1)) {
+    throw subcommandArityError('OBJECT', subcommand, profile)
+  }
+  return inspect
+}
 
 /**
  * OBJECT ENCODING | REFCOUNT | IDLETIME | FREQ key, OBJECT HELP (#117, #595).
@@ -142,21 +161,10 @@ export const objectCommand = defineCommand({
   introspection,
   keys: ({ subcommand, args }) =>
     isHelp(subcommand) && args.length === 0 ? [] : args.slice(0, 1),
+  checkBeforeLookup: checkedInspect,
   execute: ({ subcommand, args }, ctx) => {
-    const { profile } = ctx.server
-    if (isHelp(subcommand)) {
-      if (args.length > 0) {
-        throw subcommandArityError('OBJECT', subcommand, profile)
-      }
-      return helpReply(objectHelpLines(), profile)
-    }
-
-    // latin1 keeps one code unit per byte: `FREQ` and a KELVIN SIGN is no name.
-    const inspect = INSPECT.get(asciiLowerCase(subcommand.toString('latin1')))
-    if (!inspect) throw unknownSubcommandError('OBJECT', subcommand, profile)
-    if (args.length !== 1) {
-      throw subcommandArityError('OBJECT', subcommand, profile)
-    }
+    const inspect = checkedInspect({ subcommand, args }, ctx)
+    if (!inspect) return helpReply(objectHelpLines(), ctx.server.profile)
 
     const value = ctx.db.read(args[0])
     return value ? inspect(value, args[0], ctx) : bulk(null)

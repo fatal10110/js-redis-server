@@ -19,6 +19,12 @@ type XautoclaimArgs = {
   key: Buffer
   group: Buffer
   consumer: Buffer
+  minIdle: Buffer
+  start: Buffer
+  options: readonly Buffer[]
+}
+
+type XautoclaimOptions = {
   minIdleMs: number
   start: StreamId
   count: number
@@ -30,59 +36,55 @@ function createXautoclaimSchema() {
   return t.custom<XautoclaimArgs>(
     { min: 5, keys: [0] },
     (input: readonly Buffer[], index: number, ctx: ParseContext) => {
-      const key = input[index]
-      const group = input[index + 1]
-      const consumer = input[index + 2]
-      const rawMinIdle = input[index + 3]
-      const rawStart = input[index + 4]
-      if (!key || !group || !consumer || !rawMinIdle || !rawStart) {
+      const [key, group, consumer, minIdle, start, ...options] =
+        input.slice(index)
+      if (!key || !group || !consumer || !minIdle || !start) {
         throw new WrongNumberOfArgumentsError(ctx.commandName)
       }
-
-      // Real Redis validates every argument before it looks at the key (so a
-      // bad argument beats WRONGTYPE / NOGROUP), each with its own message.
-      const minIdle = parseLongLong(
-        rawMinIdle,
-        'Invalid min-idle-time argument for XAUTOCLAIM',
-      )
-      const start = parseRangeId(rawStart.toString(), true)
-
-      let cursor = index + 5
-      let count = 100n
-      let justId = false
-      while (cursor < input.length) {
-        const option = asciiUpperCase(input[cursor].toString())
-        const hasValue = cursor + 1 < input.length
-        if (option === 'COUNT' && hasValue) {
-          count = parseXautoclaimCount(input[cursor + 1], ctx.profile)
-          cursor += 2
-          continue
-        }
-
-        if (option === 'JUSTID') {
-          justId = true
-          cursor++
-          continue
-        }
-
-        throw errors.syntax()
-      }
-
       return {
-        value: {
-          key,
-          group,
-          consumer,
-          minIdleMs: minIdle < 0n ? 0 : Number(minIdle),
-          start,
-          count: Number(count),
-          attempts: autoclaimAttempts(count),
-          justId,
-        },
+        value: { key, group, consumer, minIdle, start, options },
         nextIndex: input.length,
       }
     },
   )
+}
+
+/**
+ * Real Redis looks the key up, then checks every argument, each with its own
+ * message, and only then the type and the group: a bad argument beats
+ * WRONGTYPE / NOGROUP but the lookup counts (redis@7.4.4 t_stream.c:3357-3411,
+ * #860). So `execute` parses them, not the schema.
+ */
+function parseXautoclaimOptions(
+  { minIdle: rawMinIdle, start: rawStart, options }: XautoclaimArgs,
+  profile: CompatibilityProfile,
+): XautoclaimOptions {
+  const minIdle = parseLongLong(
+    rawMinIdle,
+    'Invalid min-idle-time argument for XAUTOCLAIM',
+  )
+  const start = parseRangeId(rawStart.toString(), true)
+
+  let count = 100n
+  let justId = false
+  for (let i = 0; i < options.length; i++) {
+    const option = asciiUpperCase(options[i].toString())
+    if (option === 'COUNT' && i + 1 < options.length) {
+      count = parseXautoclaimCount(options[++i], profile)
+    } else if (option === 'JUSTID') {
+      justId = true
+    } else {
+      throw errors.syntax()
+    }
+  }
+
+  return {
+    minIdleMs: minIdle < 0n ? 0 : Number(minIdle),
+    start,
+    count: Number(count),
+    attempts: autoclaimAttempts(count),
+    justId,
+  }
 }
 
 // Real Redis: COUNT is a long in [1, LONG_MAX / 16] from 7.0 (it allocates
@@ -120,6 +122,7 @@ export const xautoclaimCommand = defineCommand({
   keys: args => [args.args.key],
   execute: (args, ctx) => {
     const command = args.args
+    const options = parseXautoclaimOptions(command, ctx.server.profile)
     const now = ctx.server.clock.now()
     const includeDeletedIds = ctx.server.profile.has(
       'stream.xautoclaim-deleted-ids',
@@ -149,11 +152,7 @@ export const xautoclaimCommand = defineCommand({
         group,
         command.consumer,
         {
-          minIdleMs: command.minIdleMs,
-          start: command.start,
-          count: command.count,
-          attempts: command.attempts,
-          justId: command.justId,
+          ...options,
           cleanDeletedEntries: includeDeletedIds,
           announcesConsumer: ctx.server.profile.has(
             'stream.implicit-consumer-event',
@@ -176,7 +175,7 @@ export const xautoclaimCommand = defineCommand({
     }
 
     const claimed = result.claimed.map(entry =>
-      command.justId
+      options.justId
         ? streamIdValue(entry.id)
         : entry.fields === null
           ? RedisValue.bulkString(null)

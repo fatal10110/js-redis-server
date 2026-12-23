@@ -577,6 +577,9 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // no commands, so a refused transaction whose earlier commands span slots
   // answers EXECABORT on Valkey and CROSSSLOT on Redis (#519). Checked against
   // redis-server 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey-server 8.0.0, 9.0.0.
+  // A touched WATCHed key empties it too (`touchWatchedKey`, multi.c:402-403),
+  // so CLIENT PAUSE WRITE never holds back the EXEC of an aborted transaction
+  // there (#823).
   'transaction.refusal-empties-queue': { valkey: '8.0.0' },
   // Redis 7.0 stops queueing MULTI commands once a WATCHed key was touched
   // (`queueMultiCommand` returns on CLIENT_DIRTY_CAS as well as
@@ -584,7 +587,8 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // redis@6.2.14 multi.c:66). In a cluster, EXEC's slot check then sees only
   // what was queued before the touch, so a dirty WATCH whose later commands
   // span slots answers `*-1` from 7.0 and CROSSSLOT on 6.2 (#519). Checked
-  // against redis-server 6.2.14, 7.0.15, 8.0.0 and valkey-server 8.0.0.
+  // against redis-server 6.2.14, 7.0.15, 8.0.0 and valkey-server 8.0.0. Nor
+  // does CLIENT PAUSE WRITE hold back EXEC for a write sent after it (#823).
   'transaction.watch-dirty-stops-queue': { redis: '7.0.0', valkey: '7.2.0' },
   // Redis 7.0's config table (#506): the ziplist parameters renamed to
   // listpack, the old names kept as aliases (`hash-max-ziplist-entries` ->
@@ -1229,4 +1233,52 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // DECRBY refuses the lowest int64 before it reads the key (redis@7.0.0
   // t_string.c:647; not in redis@6.2.14 t_string.c:638) (#872).
   'decrby.min-refused': { redis: '7.0.0', valkey: '7.2.0' },
+  // MOVE, and COPY to another database, are TRYAGAIN on a slot open for
+  // resharding (valkey@9.0.0 cluster.c:1192-1210; not in valkey@8.1.0). Probed
+  // on clusters of redis 8.0.0 and valkey 8.0.0, 9.0.0 (#807).
+  'cluster.open-slot-refuses-cross-db': { valkey: '9.0.0' },
+  // A slot that changes hands unsubscribes its shard subscribers on every node
+  // (redis@7.2.2 cluster.c:4939 clusterDelSlot, valkey@7.2.5 cluster.c:4969),
+  // those of the importing node too, which subscribed after ASKING; before, in
+  // the shard that had the slot only (redis@7.0.15 cluster.c:4383-4387,
+  // redis@7.2.1 cluster.c:4925). Probed on clusters of redis 7.0.15, 7.2.4,
+  // 8.0.0 and valkey 9.0.0 (#850).
+  'cluster.slot-change-unsubscribes-anywhere': {
+    redis: '7.2.2',
+    valkey: '7.2.0',
+  },
+  // DEBUG HELP (#832), after the `help[]` of debugCommand() (debug.c), as probed
+  // on redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey-server 8.0.0,
+  // 9.0.0. The lines a patch release changed have gates of their own, below.
+  'help.debug-redis7-text': { redis: '7.0.0', valkey: '7.2.0' },
+  // `HTSTATS <dbid> [full]` (redis@7.2.0 debug.c:416, valkey@7.2.5 alike).
+  'help.debug-htstats-full': { redis: '7.2.0', valkey: '7.2.0' },
+  // DICT-RESIZING (redis@7.4.0 debug.c:485, valkey@8.0.0 debug.c:504).
+  'help.debug-dict-resizing': { redis: '7.4.0', valkey: '8.0.0' },
+  // SCRIPT, and hash fields under SET-ACTIVE-EXPIRE (redis@7.4.0 debug.c:456).
+  'help.debug-redis74-text': { redis: '7.4.0' },
+  // INTERNAL_SECRET, REPL-PAUSE, MARK-INTERNAL-CLIENT (redis@8.0.0 debug.c:401).
+  'help.debug-redis8-text': { redis: '8.0.0' },
+  // No `Redis` in the text, `OBJECT <key> [fast]` and three more subcommands
+  // (valkey@8.0.0 debug.c:409-502; none of it in valkey@7.2.5).
+  'help.debug-valkey-text': { valkey: '8.0.0' },
+  // DISABLE-CLUSTER-RANDOM-PING (valkey@8.1.0 debug.c:437).
+  'help.debug-valkey81-text': { valkey: '8.1.0' },
+  // DISABLE-CLUSTER-RECONNECTION, SLOTMIGRATION (valkey@9.0.0 debug.c:443-516).
+  'help.debug-valkey9-text': { valkey: '9.0.0' },
+  // PAUSE-CRON (redis@6.2.11 debug.c:470).
+  'help.debug-pause-cron': { redis: '6.2.11', valkey: '7.2.0' },
+  // `Setting to 0 restores to default.` (redis@7.0.5 debug.c:469).
+  'help.debug-quicklist-default': { redis: '7.0.5', valkey: '7.2.0' },
+  // CLUSTERLINK, and `reply buffer`, before `replay buffer` (redis@7.0.9
+  // debug.c:493).
+  'help.debug-clusterlink': { redis: '7.0.9', valkey: '7.2.0' },
+  // CLOSE-CLUSTER-LINK-ON-PACKET-DROP (valkey@7.2.6 debug.c:434).
+  'help.debug-close-cluster-link': { valkey: ['7.2.6', '8.0.0'] },
+  // Packet filter -2 (valkey@8.0.5 debug.c:434).
+  'help.debug-drop-all-packets': { valkey: ['8.0.5', '8.1.0'] },
+  // CLIENT-ENFORCE-REPLY-LIST (valkey@7.2.9 debug.c:501, 8.0.3 :506, 8.1.1
+  // :511), whose second line lost its indent in 8.1.1.
+  'help.debug-enforce-reply-list': { valkey: ['7.2.9', '8.0.3', '8.1.1'] },
+  'help.debug-enforce-reply-list-unindented': { valkey: '8.1.1' },
 }

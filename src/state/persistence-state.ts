@@ -39,6 +39,14 @@ export class PersistenceState {
     this.childFile = file
   }
 
+  /**
+   * Kill the `rdb` child, so that it writes nothing. As on a real server it
+   * counts as running until it is reaped, which is after the EXEC.
+   */
+  killSave(): void {
+    this.childFile = undefined
+  }
+
   /** The EXEC is over: its background jobs run, and are done. */
   finishBackgroundJobs(): void {
     const file = this.childFile ?? this.scheduledSave?.()
