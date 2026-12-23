@@ -143,7 +143,7 @@ One row per `FeatureId`. A gate that is `-` everywhere is met only by a custom
 | `client.kill.type-primary` | - | - | - | - | - | yes | yes | [#249](https://github.com/fatal10110/js-redis-server/issues/249) |
 | `client.list.capa` | - | - | - | - | - | - | yes | [#496](https://github.com/fatal10110/js-redis-server/issues/496) |
 | `client.list.io-thread` | - | - | - | - | yes | - | - | [#496](https://github.com/fatal10110/js-redis-server/issues/496) |
-| `client.list.kill-filters` | - | - | - | - | - | - | yes | [#496](https://github.com/fatal10110/js-redis-server/issues/496) |
+| `client.list.kill-filters` | - | - | - | - | - | - | yes | [#714](https://github.com/fatal10110/js-redis-server/issues/714) |
 | `client.list.net-stats` | - | - | - | - | - | yes | yes | [#496](https://github.com/fatal10110/js-redis-server/issues/496) |
 | `client.list.redis7-fields` | - | yes | yes | yes | yes | yes | yes | [#496](https://github.com/fatal10110/js-redis-server/issues/496) |
 | `client.list.watch` | - | - | - | yes | yes | yes | yes | [#496](https://github.com/fatal10110/js-redis-server/issues/496) |
@@ -173,13 +173,13 @@ One row per `FeatureId`. A gate that is `-` everywhere is met only by a custom
 | `cluster.standalone-readwrite-refused` | - | yes | yes | yes | yes | yes | yes | [#537](https://github.com/fatal10110/js-redis-server/issues/537) |
 | `cluster.sunsubscribe-routed-as-key` | - | - | - | yes | yes | - | - | [#696](https://github.com/fatal10110/js-redis-server/issues/696) |
 | `command.docs` | - | yes | yes | yes | yes | yes | yes | [#296](https://github.com/fatal10110/js-redis-server/issues/296) |
-| `command.georadius-variable-flags` | - | - | - | - | - | - | - | [#521](https://github.com/fatal10110/js-redis-server/issues/521) |
+| `command.georadius-variable-flags` | - | - | - | - | - | - | - | [#522](https://github.com/fatal10110/js-redis-server/issues/522) |
 | `command.getkeys-single-arg` | - | - | yes | yes | yes | yes | yes | [#493](https://github.com/fatal10110/js-redis-server/issues/493) |
 | `command.getkeysandflags` | - | yes | yes | yes | yes | yes | yes | [#296](https://github.com/fatal10110/js-redis-server/issues/296) |
 | `command.help-valkey-wording` | - | - | - | - | - | yes | yes | [#491](https://github.com/fatal10110/js-redis-server/issues/491) |
 | `command.incomplete-stream-geo-key-specs` | - | - | - | - | - | - | - | [#521](https://github.com/fatal10110/js-redis-server/issues/521) |
 | `command.info-extended-fields` | - | yes | yes | yes | yes | yes | yes | [#494](https://github.com/fatal10110/js-redis-server/issues/494) |
-| `command.info-subcommands-array` | - | - | - | - | - | - | - | [#494](https://github.com/fatal10110/js-redis-server/issues/494) |
+| `command.info-subcommands-array` | - | - | - | - | - | - | - | [#522](https://github.com/fatal10110/js-redis-server/issues/522) |
 | `command.list` | - | yes | yes | yes | yes | yes | yes | [#494](https://github.com/fatal10110/js-redis-server/issues/494) |
 | `command.protected-debug` | - | yes | yes | yes | yes | yes | yes | [#119](https://github.com/fatal10110/js-redis-server/issues/119) |
 | `command.quit-table-entry` | - | yes | yes | yes | yes | yes | yes | [#452](https://github.com/fatal10110/js-redis-server/issues/452) |
@@ -236,7 +236,7 @@ One row per `FeatureId`. A gate that is `-` everywhere is met only by a custom
 | `help.client-valkey81-filters` | - | - | - | - | - | - | yes | [#491](https://github.com/fatal10110/js-redis-server/issues/491) |
 | `help.client-valkey90-filters` | - | - | - | - | - | - | yes | [#491](https://github.com/fatal10110/js-redis-server/issues/491) |
 | `help.function-no-library-description` | - | - | - | yes | yes | yes | yes | [#491](https://github.com/fatal10110/js-redis-server/issues/491) |
-| `help.memory-redis7-text` | - | yes | yes | yes | yes | yes | yes | [#491](https://github.com/fatal10110/js-redis-server/issues/491) |
+| `help.memory-redis7-text` | - | yes | yes | yes | yes | yes | yes | [#336](https://github.com/fatal10110/js-redis-server/issues/336) |
 | `help.script-valkey-text` | - | - | - | - | - | yes | yes | [#491](https://github.com/fatal10110/js-redis-server/issues/491) |
 | `help.slowlog-get-all` | - | yes | yes | yes | yes | yes | yes | [#491](https://github.com/fatal10110/js-redis-server/issues/491) |
 | `hscan.novalues` | - | - | - | yes | yes | yes | yes | [#298](https://github.com/fatal10110/js-redis-server/issues/298) |
@@ -317,7 +317,7 @@ One row per `FeatureId`. A gate that is `-` everywhere is met only by a custom
 | `script.shebang-engine-lookup` | - | - | - | - | - | - | yes | [#536](https://github.com/fatal10110/js-redis-server/issues/536) |
 | `script.show` | - | - | - | - | - | yes | yes | [#644](https://github.com/fatal10110/js-redis-server/issues/644) |
 | `script.stream-block-allowed` | - | - | - | yes | yes | yes | yes | [#563](https://github.com/fatal10110/js-redis-server/issues/563) |
-| `script.unknown-command-valkey-wording` | - | - | - | - | - | yes | yes | [#439](https://github.com/fatal10110/js-redis-server/issues/439) |
+| `script.unknown-command-valkey-wording` | - | - | - | - | - | yes | yes | [#492](https://github.com/fatal10110/js-redis-server/issues/492) |
 | `set.exat-pxat` | yes | yes | yes | yes | yes | yes | yes | [#295](https://github.com/fatal10110/js-redis-server/issues/295) |
 | `set.get` | yes | yes | yes | yes | yes | yes | yes | [#295](https://github.com/fatal10110/js-redis-server/issues/295) |
 | `set.listpack-encoding` | - | - | yes | yes | yes | yes | yes | [#504](https://github.com/fatal10110/js-redis-server/issues/504), [#443](https://github.com/fatal10110/js-redis-server/issues/443) |
@@ -340,7 +340,7 @@ One row per `FeatureId`. A gate that is `-` everywhere is met only by a custom
 | `stream.xread-unbalanced-wording` | - | - | yes | yes | yes | yes | yes | [#384](https://github.com/fatal10110/js-redis-server/issues/384) |
 | `timeout.ceil-ms` | - | yes | yes | yes | yes | yes | yes | [#577](https://github.com/fatal10110/js-redis-server/issues/577), [#592](https://github.com/fatal10110/js-redis-server/issues/592) |
 | `timeout.ms-overflow-check` | - | - | yes | yes | yes | yes | yes | [#250](https://github.com/fatal10110/js-redis-server/issues/250) |
-| `transaction.refusal-empties-queue` | - | - | - | - | - | yes | yes | [#590](https://github.com/fatal10110/js-redis-server/issues/590) |
+| `transaction.refusal-empties-queue` | - | - | - | - | - | yes | yes | [#519](https://github.com/fatal10110/js-redis-server/issues/519) |
 | `transaction.watch-dirty-stops-queue` | - | yes | yes | yes | yes | yes | yes | [#519](https://github.com/fatal10110/js-redis-server/issues/519) |
 | `watch.ignores-expired-key` | - | yes | yes | yes | yes | yes | yes | [#699](https://github.com/fatal10110/js-redis-server/issues/699) |
 | `xadd.auto-seq-id` | - | yes | yes | yes | yes | yes | yes | [#735](https://github.com/fatal10110/js-redis-server/issues/735) |
