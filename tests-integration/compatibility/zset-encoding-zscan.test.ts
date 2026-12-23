@@ -146,11 +146,9 @@ describe(`Sorted-set encoding (${testRunner.getBackendName()}, ${profile})`, () 
     await expectReply(conn, ['ZSCORE', key, 'n'], NEGATIVE_ZERO)
     await send(conn, ['ZREM', key, 'x7'])
     await send(conn, ['ZADD', key, '0.1', 'n'])
-    await expectReply(
-      conn,
-      ['ZSCAN', key, '0'],
-      `*2\r\n$1\r\n0\r\n*2\r\n$1\r\nn\r\n${bulk(G17_TENTH)}`,
-    )
+    // A real server keeps the large table while a background save runs, so one
+    // call need not finish the iteration.
+    assert.deepEqual([...(await zscanAll(conn, key))], [['n', G17_TENTH]])
   })
 
   test('SORT converts a listpack to a skiplist, and RENAME keeps it', async () => {
