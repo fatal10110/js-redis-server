@@ -3,8 +3,9 @@ import type { CompatibilityProfile } from './compatibility'
 /**
  * Redis's `stringmatchlen()` (redis@7.4.4 util.c:57-191). `nocase` folds ASCII
  * letters as its `nocase` argument does (`tolower()` on both sides, ranges
- * included): FUNCTION LIST LIBRARYNAME matches that way (redis@7.0.15
- * functions.c:543, #583).
+ * included, but not an escaped class member): COMMAND LIST FILTERBY PATTERN,
+ * CONFIG GET and FUNCTION LIST LIBRARYNAME match that way (redis@7.0.15
+ * server.c:4933, config.c:984, functions.c:543, #583, #749).
  *
  * The empty string matches only the empty pattern, not even `*`: a command that
  * lists it for `*` skips the matcher for that pattern, as KEYS and SCAN do.
@@ -23,7 +24,7 @@ export function redisGlobMatch(
     return pattern.length === 0
   }
 
-  const fold = options.nocase === true ? asciiToLower : identity
+  const nocase = options.nocase === true
   const maxStarGroups = profile.has('glob.nesting-limit')
     ? MAX_STAR_GROUPS
     : Infinity
@@ -52,7 +53,7 @@ export function redisGlobMatch(
       continue
     }
 
-    const next = matchByte(pattern, patternCursor, value[valueCursor], fold)
+    const next = matchByte(pattern, patternCursor, value[valueCursor], nocase)
     if (next !== -1) {
       patternCursor = next
       valueCursor++
@@ -87,7 +88,7 @@ function matchByte(
   pattern: Buffer,
   index: number,
   value: number,
-  fold: (byte: number) => number,
+  nocase: boolean,
 ): number {
   if (index === pattern.length) {
     return -1
@@ -99,20 +100,20 @@ function matchByte(
   }
 
   if (token === OPEN_BRACKET) {
-    const characterClass = matchCharacterClass(pattern, index, value, fold)
+    const characterClass = matchCharacterClass(pattern, index, value, nocase)
     return characterClass.matches ? characterClass.nextPatternIndex : -1
   }
 
   const literal =
     token === BACKSLASH && index + 1 < pattern.length ? index + 1 : index
-  return fold(pattern[literal]) === fold(value) ? literal + 1 : -1
+  return sameByte(pattern[literal], value, nocase) ? literal + 1 : -1
 }
 
 function matchCharacterClass(
   pattern: Buffer,
   openBracketIndex: number,
   value: number,
-  fold: (byte: number) => number,
+  nocase: boolean,
 ): { matches: boolean; nextPatternIndex: number } {
   let patternCursor = openBracketIndex + 1
   let negated = false
@@ -139,32 +140,27 @@ function matchCharacterClass(
       patternCursor + 1 < pattern.length
     ) {
       patternCursor++
-      if (fold(pattern[patternCursor]) === fold(value)) {
+      // Compared as sent, even with nocase (redis@7.4.4 util.c:111-115).
+      if (pattern[patternCursor] === value) {
         matches = true
       }
     } else if (
       patternCursor + 2 < pattern.length &&
       pattern[patternCursor + 1] === DASH
     ) {
-      let start = pattern[patternCursor]
-      let end = pattern[patternCursor + 2]
+      const from = signedChar(pattern[patternCursor])
+      const to = signedChar(pattern[patternCursor + 2])
 
-      if (start > end) {
-        const previousStart = start
-        start = end
-        end = previousStart
-      }
-
-      // Swapped before folding, as stringmatchlen() does.
-      start = fold(start)
-      end = fold(end)
-      const folded = fold(value)
-      if (folded >= start && folded <= end) {
+      // Ordered before folding, as stringmatchlen() does.
+      const start = rangeOrder(Math.min(from, to), nocase)
+      const end = rangeOrder(Math.max(from, to), nocase)
+      const byte = rangeOrder(signedChar(value), nocase)
+      if (byte >= start && byte <= end) {
         matches = true
       }
 
       patternCursor += 2
-    } else if (fold(pattern[patternCursor]) === fold(value)) {
+    } else if (sameByte(pattern[patternCursor], value, nocase)) {
       matches = true
     }
 
@@ -177,12 +173,30 @@ function matchCharacterClass(
   }
 }
 
-function asciiToLower(byte: number): number {
-  return byte >= 0x41 && byte <= 0x5a ? byte + 0x20 : byte
+function sameByte(a: number, b: number, nocase: boolean): boolean {
+  return nocase ? asciiToLower(a) === asciiToLower(b) : a === b
 }
 
-function identity(byte: number): number {
-  return byte
+/** A byte as the C `char` the servers compare ranges with: 0xff is -1. */
+function signedChar(byte: number): number {
+  return byte >= 0x80 ? byte - 0x100 : byte
+}
+
+/**
+ * Where a signed char sorts in a class range. With nocase it goes through
+ * `tolower()`, which on the real servers (x86-64 images) returns -128..-2 as
+ * 128..254 and keeps -1 (EOF): `[\xff-t]` spans -1..116, but `[\x80-t]` spans
+ * 128..116 and matches nothing.
+ */
+function rangeOrder(char: number, nocase: boolean): number {
+  if (!nocase) {
+    return char
+  }
+  return char < -1 ? char + 0x100 : asciiToLower(char)
+}
+
+function asciiToLower(byte: number): number {
+  return byte >= 0x41 && byte <= 0x5a ? byte + 0x20 : byte
 }
 
 /**
