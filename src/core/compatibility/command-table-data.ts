@@ -235,6 +235,10 @@ export const REDIS_80: Readonly<Record<string, CommandTableEntry>> = {
     flags: ['noscript', 'loading', 'stale'],
     categories: ['@slow', '@connection'],
   },
+  'client|unblock': {
+    flags: ['admin', 'noscript', 'loading', 'stale'],
+    categories: ['@admin', '@slow', '@dangerous', '@connection'],
+  },
   'client|unpause': {
     flags: ['admin', 'noscript', 'loading', 'stale'],
     categories: ['@admin', '@slow', '@dangerous', '@connection'],
@@ -2376,6 +2380,7 @@ export const REDIS_62: CommandTableDelta = {
   'client|setname': null,
   'client|tracking': null,
   'client|trackinginfo': null,
+  'client|unblock': null,
   'client|unpause': null,
   cluster: {
     flags: ['admin', 'random', 'stale'],

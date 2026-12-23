@@ -53,6 +53,15 @@ export type ClientReplyState = {
   skipNext: boolean
 }
 
+/** What CLIENT UNBLOCK asks for: the timeout reply, or an UNBLOCKED error. */
+export type UnblockReason = 'timeout' | 'error'
+
+/** A command blocked on keys, as CLIENT UNBLOCK sees it. */
+export type UnblockableCommand = {
+  /** End the wait now: nothing written from here on serves the command. */
+  unblock(reason: UnblockReason): void
+}
+
 /**
  * What commands record about a client. It lives on the session, not in a
  * module: the root and `/core` bundles each have their own copy of every
@@ -66,8 +75,8 @@ export type ClientAttributes = {
   libraryVersion: Buffer | null
   noEvict: boolean
   noTouch: boolean
-  /** How many of the client's commands are blocked on keys. */
-  blockedCommands: number
+  /** The client's commands that are blocked on keys. */
+  readonly blockedCommands: Set<UnblockableCommand>
   readonly reply: ClientReplyState
 }
 

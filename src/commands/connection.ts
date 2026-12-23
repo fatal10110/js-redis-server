@@ -33,7 +33,7 @@ import {
   clientHelpLines,
   slowlogHelpLines,
 } from './container-help'
-import { isClientBlocked } from './blocking'
+import { isClientBlocked, unblockClient } from './blocking'
 import { resetClientReplyMode, setClientReplyMode } from '../core/client-reply'
 import { findClientById } from '../core/client-id'
 import type { ClientPauseMode } from '../state/client-pause'
@@ -604,6 +604,34 @@ function clientIdleSeconds(session: RedisClientSession): number {
 }
 
 /**
+ * `CLIENT UNBLOCK id [TIMEOUT|ERROR]`: whether the client was blocked. Real
+ * servers check the reason before the id.
+ */
+function clientUnblock(
+  subcommand: Buffer,
+  args: readonly Buffer[],
+  ctx: RedisExecutionContext,
+): RedisResult {
+  const { profile } = ctx.server
+  expectSubcommandArgCount('CLIENT', subcommand, args, { min: 1 }, profile)
+  if (args.length > 2 && !profile.has('client.unblock-extra-args')) {
+    throw subcommandSyntaxError('CLIENT', subcommand, profile)
+  }
+
+  const reason =
+    args.length === 2 ? asciiLowerCase(args[1].toString()) : 'timeout'
+  if (reason !== 'timeout' && reason !== 'error') {
+    throw new RedisCommandError(
+      'CLIENT UNBLOCK reason should be TIMEOUT or ERROR',
+    )
+  }
+
+  const id = Number(parseInt64Token(args[0]))
+  const target = findClientById(ctx.server.getConnectedClients(), id)
+  return integer(target && unblockClient(target, reason) ? 1 : 0)
+}
+
+/**
  * CLIENT PAUSE timeout [WRITE|ALL] (`clientPauseCommand` / the `pause`
  * branch of `clientCommand`): the mode is checked before the timeout
  * (`getTimeoutFromObjectOrReply` in milliseconds), and no mode means ALL.
@@ -1134,6 +1162,7 @@ export const clientCommand = defineCommand({
       commandSubcommandInfo('client|no-evict', 3),
       commandSubcommandInfo('client|no-touch', 3),
       commandSubcommandInfo('client|pause', -3),
+      commandSubcommandInfo('client|unblock', -3),
       commandSubcommandInfo('client|unpause', 2),
       commandSubcommandInfo('client|reply', 3),
       commandSubcommandInfo('client|setinfo', 4),
@@ -1328,6 +1357,10 @@ export const clientCommand = defineCommand({
       // `disconnect` keeps what the client had already pipelined from
       // running, also when EXEC runs this and hands it on with its own reply.
       return RedisResult.create(reply, { disconnect: true })
+    }
+
+    if (subcommand === 'unblock') {
+      return clientUnblock(args.subcommand, args.args, ctx)
     }
 
     if (subcommand === 'id') {
