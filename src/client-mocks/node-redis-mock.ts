@@ -537,6 +537,16 @@ type FacadeBackend = {
   nodeRole?: RedisClusterNodeRole
 }
 
+/** How a facade runs a command. */
+type RunOptions = {
+  /** node-redis' `parser.firstKey`, for cluster routing. */
+  firstKey?: NodeRedisCommandArgument
+  /** Whether a replica may serve it, on a cluster with `useReplicas`. */
+  isReadonly?: boolean
+  /** Default: the client's own. */
+  commandOptions?: NodeRedisCommandOptions
+}
+
 /**
  * Shared command-method surface implemented by both the standalone client and
  * the cluster client. Standalone runs every command on its own session; the
@@ -555,6 +565,12 @@ abstract class CommandRunner extends EventEmitter {
    * {@link NodeRedisMockCluster.quit}).
    */
   protected closed = false
+
+  /**
+   * node-redis' `_self`: this client, from a {@link view} of it too. What runs
+   * on it ignores the options of the view.
+   */
+  protected readonly _self = this
 
   /** node-redis' `_commandOptions`; a {@link view} overrides them. */
   protected commandOptions?: NodeRedisCommandOptions
@@ -614,12 +630,10 @@ abstract class CommandRunner extends EventEmitter {
     const parser = parseNodeRedisCommand(set, command, args)
     const transform = transformReplyFor(command, this.nodeRedisResp)
     const options = this.commandOptions
-    assertNotAborted(options)
-    const value = await this.run(
-      parser.redisArgs,
-      parser.firstKey,
-      command.IS_READ_ONLY,
-    )
+    const value = await this.run(parser.redisArgs, {
+      firstKey: parser.firstKey,
+      isReadonly: command.IS_READ_ONLY,
+    })
     const reply = this.decode(value)
     return transform
       ? transform(reply, parser.preserve, options?.typeMapping)
@@ -640,7 +654,10 @@ abstract class CommandRunner extends EventEmitter {
     })
   }
 
-  /** This client with `options` over its command options. */
+  /**
+   * This client with `options` over its command options, or on a cluster in
+   * place of them, as in node-redis.
+   */
   withCommandOptions(options: NodeRedisCommandOptions): this {
     return this.view({ ...this.commandOptions, ...options })
   }
@@ -661,8 +678,7 @@ abstract class CommandRunner extends EventEmitter {
    */
   protected abstract run(
     args: NodeRedisCommandArgument[],
-    firstKey?: NodeRedisCommandArgument,
-    isReadonly?: boolean,
+    options?: RunOptions,
   ): Promise<RedisValue>
 
   /**
@@ -1092,6 +1108,8 @@ export class NodeRedisMockClient extends CommandRunner {
   private quitDone: Promise<void> = Promise.resolve()
   /** Present while a {@link connect} or {@link reconnect} re-opens the client. */
   private reopening?: Promise<this>
+  /** Commands with an `abortSignal` issued while the client (re)connects. */
+  private waitingToWrite: (() => void)[] = []
   /** Whether the connect-time handshake is done. */
   private handshaken = true
   /** The connection commands issued now are written to. */
@@ -1189,6 +1207,7 @@ export class NodeRedisMockClient extends CommandRunner {
     try {
       return await reopening
     } finally {
+      this.writeWaiting()
       if (this.reopening === reopening) {
         this.reopening = undefined
       }
@@ -1222,6 +1241,7 @@ export class NodeRedisMockClient extends CommandRunner {
     this.flushPendingWith = undefined
     this.socketEpoch += 1
     this.emit('connect')
+    this.writeWaiting()
     if (this.selectedDatabase) {
       this.decode(
         await runOnSession(this.session, [
@@ -1327,11 +1347,25 @@ export class NodeRedisMockClient extends CommandRunner {
     })
     this.reopening = reopening
     const done = () => {
+      this.writeWaiting()
       if (this.reopening === reopening) {
         this.reopening = undefined
       }
     }
     reopening.then(done, done)
+  }
+
+  /**
+   * node-redis writes the commands that wait for a connection along with its
+   * handshake, right after `'connect'`; those issued during the handshake
+   * follow once it is over.
+   */
+  private writeWaiting(): void {
+    const waiting = this.waitingToWrite
+    this.waitingToWrite = []
+    for (const write of waiting) {
+      write()
+    }
   }
 
   /**
@@ -1440,8 +1474,7 @@ export class NodeRedisMockClient extends CommandRunner {
     options?: NodeRedisCommandOptions,
   ): Promise<NodeRedisReply> {
     const merged = { ...this.commandOptions, ...options }
-    assertNotAborted(merged)
-    return this.decode(await this.run(args), merged)
+    return this.decode(await this.run(args, { commandOptions: merged }), merged)
   }
 
   /** node-redis' `isReady`: open, with the connect handshake done. */
@@ -1473,25 +1506,79 @@ export class NodeRedisMockClient extends CommandRunner {
     return this.backend.state.profile
   }
 
-  protected run(args: NodeRedisCommandArgument[]): Promise<RedisValue> {
+  protected run(
+    args: NodeRedisCommandArgument[],
+    { commandOptions = this.commandOptions }: RunOptions = {},
+  ): Promise<RedisValue> {
     // Open/closed is decided at *issue* time, the way a real client decides it
     // when it writes the command to the socket. A command issued before a close
     // is already in the queue and must not be retroactively killed by a close
     // that happens while it waits its turn — `quit()` drains those, and
     // `disconnect()`/`destroy()` flush them via `flushPendingWith`.
     this.assertOpen()
-    return this.runIssued(() => runOnSession(this.session, args))
+    return this.runAbortable(commandOptions?.abortSignal, () =>
+      runOnSession(this.session, args),
+    )
+  }
+
+  /**
+   * {@link runIssued} for a command with an `abortSignal`. node-redis writes a
+   * command on the `setImmediate` after the call, or while the client
+   * (re)connects together with the handshake ({@link writeWaiting}): an abort
+   * before that rejects at once and the command is not sent, a later one
+   * changes nothing.
+   */
+  private runAbortable<T>(
+    signal: AbortSignal | undefined,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    if (!signal) {
+      return this.runIssued(work)
+    }
+    const { AbortError } = redisErrors()
+    if (signal.aborted) {
+      return Promise.reject(new AbortError())
+    }
+    return new Promise<T>((resolve, reject) => {
+      const abort = () => reject(new AbortError())
+      signal.addEventListener('abort', abort, { once: true })
+      const written = new Promise<boolean>(settle => {
+        const write = () => {
+          signal.removeEventListener('abort', abort)
+          settle(!signal.aborted)
+        }
+        if (this.handshaken) {
+          setImmediate(write)
+        } else {
+          this.waitingToWrite.push(write)
+        }
+      })
+      // It keeps its place among the client's commands meanwhile. An aborted
+      // one has rejected already, so what it resolves to here is not seen.
+      this.runIssued(work, written).then(value => resolve(value as T), reject)
+    })
   }
 
   /**
    * Queue one unit of work on the command session, bound to the connection it
    * is issued on: when the server closes that one first, the unit rejects
-   * instead of running on the next.
+   * instead of running on the next. With `written`, it waits for that when its
+   * turn comes, and is skipped if it settles to false.
    */
-  private runIssued<T>(work: () => Promise<T>): Promise<T> {
+  private runIssued<T>(work: () => Promise<T>): Promise<T>
+  private runIssued<T>(
+    work: () => Promise<T>,
+    written: Promise<boolean>,
+  ): Promise<T | undefined>
+  private runIssued<T>(
+    work: () => Promise<T>,
+    written?: Promise<boolean>,
+  ): Promise<T | undefined> {
     const { connection } = this
-    return this.runExclusive(() =>
-      connection.run(() => this.flushable(() => this.followingProtocol(work))),
+    const run = () =>
+      connection.run(() => this.flushable(() => this.followingProtocol(work)))
+    return this.runExclusive(
+      written ? async () => ((await written) ? run() : undefined) : run,
     )
   }
 
@@ -1790,14 +1877,14 @@ export class NodeRedisMockClient extends CommandRunner {
 
   async watch(...keys: NodeRedisVariadicArgument[]): Promise<string> {
     const reply = asString(
-      await this.run(['WATCH', ...variadicArguments(keys)]),
+      await this._self.run(['WATCH', ...variadicArguments(keys)]),
     )
     this.watchEpoch ??= this.socketEpoch
     return reply
   }
 
   async unwatch(): Promise<string> {
-    const reply = asString(await this.run(['UNWATCH']))
+    const reply = asString(await this._self.run(['UNWATCH']))
     this.watchEpoch = undefined
     return reply
   }
@@ -1895,15 +1982,17 @@ export class NodeRedisMockClient extends CommandRunner {
 
   /**
    * Run `work` as one unit on this client's connection, behind everything
-   * issued before it: how the cluster facade uses a node's client.
+   * issued before it: how the cluster facade uses a node's client. `signal` is
+   * the `abortSignal` of the command it runs.
    *
    * @internal
    */
   async _runOnConnection<T>(
     work: (session: ClientSession) => Promise<T>,
+    signal?: AbortSignal,
   ): Promise<T> {
     this.assertOpen()
-    return this.runIssued(() => work(this.session))
+    return this.runAbortable(signal, () => work(this.session))
   }
 
   /**
@@ -2795,6 +2884,10 @@ export class NodeRedisMockCluster extends CommandRunner {
     return this
   }
 
+  override withCommandOptions(options: NodeRedisCommandOptions): this {
+    return this.view(options)
+  }
+
   /**
    * A second cluster client over the **same** nodes and keyspace, returned
    * synchronously like node-redis' `duplicate(overrides)`, with this client's
@@ -2960,8 +3053,10 @@ export class NodeRedisMockCluster extends CommandRunner {
       )
     }
     const merged = { ...this.commandOptions, ...options }
-    assertNotAborted(merged)
-    return this.decode(await this.run(args, firstKey, isReadonly), merged)
+    return this.decode(
+      await this.run(args, { firstKey, isReadonly, commandOptions: merged }),
+      merged,
+    )
   }
 
   protected get respVersion(): RespVersion {
@@ -3006,7 +3101,9 @@ export class NodeRedisMockCluster extends CommandRunner {
               client._runOnConnection(session =>
                 this.runSynced(session, () => run(session)),
               ),
-            this.commandOptions?.typeMapping,
+            // The options of the node's client, which has none, decode it;
+            // this client's type mapping only reaches the transforms.
+            undefined,
           )
         },
       },
@@ -3164,9 +3261,13 @@ export class NodeRedisMockCluster extends CommandRunner {
 
   protected async run(
     args: NodeRedisCommandArgument[],
-    firstKey?: NodeRedisCommandArgument,
-    isReadonly?: boolean,
+    {
+      firstKey,
+      isReadonly,
+      commandOptions = this.commandOptions,
+    }: RunOptions = {},
   ): Promise<RedisValue> {
+    const signal = commandOptions?.abortSignal
     // DELIBERATE DEVIATION: a command on a closed cluster throws
     // ClientClosedError here, where real node-redis v6 throws an internal
     // `TypeError: Cannot read properties of undefined (reading 'replicas')` —
@@ -3177,8 +3278,9 @@ export class NodeRedisMockCluster extends CommandRunner {
     const client = await this.nodeClient(
       this.nodeForCommand(args, firstKey, isReadonly),
     )
-    let value = await client._runOnConnection(session =>
-      this.runSynced(session, () => runOnSession(session, args)),
+    let value = await client._runOnConnection(
+      session => this.runSynced(session, () => runOnSession(session, args)),
+      signal,
     )
     // node-redis' `_execute` follows `-ASK slot host:port` (a key of a slot
     // being resharded is already on the target): ASKING then the command on
@@ -3200,7 +3302,7 @@ export class NodeRedisMockCluster extends CommandRunner {
         await this.syncProtocol(session)
         await runOnSession(session, ['ASKING'])
         return this.runSynced(session, () => runOnSession(session, args))
-      })
+      }, signal)
     }
     return value
   }
@@ -3653,16 +3755,6 @@ async function runPubSub(
   const reply = await runOnSession(session, args)
   if (reply.kind === 'error') {
     throw new (redisErrors().SimpleError)(redisErrorText(reply))
-  }
-}
-
-/**
- * node-redis rejects a command whose `abortSignal` is aborted before it is
- * written. The facade writes at once, so only one aborted beforehand counts.
- */
-function assertNotAborted(options: NodeRedisCommandOptions | undefined): void {
-  if (options?.abortSignal?.aborted) {
-    throw new (redisErrors().AbortError)()
   }
 }
 

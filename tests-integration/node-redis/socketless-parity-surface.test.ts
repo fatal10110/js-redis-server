@@ -84,6 +84,100 @@ async function drain<T>(batches: AsyncIterable<T[]>): Promise<T[]> {
 
 const any = <T>(value: unknown): T => value as T
 
+/** The parts of both clients the `abortSignal` cases use. */
+type Abortable = Pick<
+  RedisClientType,
+  'withCommandOptions' | 'set' | 'get' | 'incr' | 'blPop'
+>
+
+/** A SET issued while the client reconnects, aborted on `event`. */
+async function abortOn(
+  client: RedisClientType,
+  event: 'connect' | 'ready',
+  key: string,
+): Promise<unknown[]> {
+  const controller = new AbortController()
+  const ready = new Promise(resolve => client.once('ready', resolve))
+  client.once(event, () => controller.abort())
+  const issued = new Promise<Outcome>(resolve =>
+    client.once('reconnecting', () =>
+      resolve(
+        outcome(() =>
+          client.sendCommand(['SET', key, '1'], {
+            abortSignal: controller.signal,
+          }),
+        ),
+      ),
+    ),
+  )
+  const id = String(await client.sendCommand(['CLIENT', 'ID']))
+  await outcome(() =>
+    client.sendCommand(['CLIENT', 'KILL', 'ID', id, 'SKIPME', 'no']),
+  )
+  await ready
+  return [await issued, await client.get(key)]
+}
+
+/**
+ * node-redis writes a command on the `setImmediate` after the call: until then
+ * an abort drops it, from then on it changes nothing.
+ */
+function abortCases(
+  key: (suffix: string) => string,
+): ((client: Abortable) => unknown)[] {
+  const during =
+    (when: () => unknown, call: (view: Abortable) => Promise<unknown>) =>
+    async (client: Abortable) => {
+      const controller = new AbortController()
+      const options = { abortSignal: controller.signal }
+      const result = outcome(() =>
+        call(any<Abortable>(client.withCommandOptions(options))),
+      )
+      await when()
+      controller.abort()
+      return result
+    }
+  const [text, count, list] = [key('abort'), key('count'), key('list')]
+  return [
+    during(
+      () => undefined,
+      c => c.set(text, 'same tick'),
+    ),
+    c => c.get(text),
+    during(
+      () => Promise.resolve(),
+      c => c.set(text, 'microtask'),
+    ),
+    c => c.get(text),
+    during(
+      () => new Promise(resolve => setTimeout(resolve, 20)),
+      c => c.set(text, 'written'),
+    ),
+    c => c.get(text),
+    during(
+      () => new Promise(resolve => setTimeout(resolve, 20)),
+      c => c.blPop(list, 0.1),
+    ),
+    // Only the aborted command is dropped; the others keep their order.
+    async c => {
+      const controller = new AbortController()
+      const view = any<Abortable>(
+        c.withCommandOptions({ abortSignal: controller.signal }),
+      )
+      const calls = [c.incr(count), view.incr(count), c.incr(count)]
+      const results = Promise.all(calls.map(call => outcome(() => call)))
+      controller.abort()
+      return results
+    },
+    // A signal nobody aborts leaves the order alone too.
+    async c => {
+      const { signal } = new AbortController()
+      const view = any<Abortable>(c.withCommandOptions({ abortSignal: signal }))
+      return Promise.all([c.incr(count), view.incr(count), c.incr(count)])
+    },
+  ]
+}
+
 describe(
   `node-redis client surface parity (${testRunner.getBackendName()})`,
   { skip },
@@ -224,6 +318,74 @@ describe(
               clients.push(dup)
               return dup.get(k('s'))
             },
+          ])
+        })
+
+        test('abortSignal', async () => {
+          const pair = await connect(RESP)
+          const k = namespace()
+          const abortSignal = AbortSignal.abort()
+          await assertSame(pair, [
+            ...any<((c: RedisClientType) => unknown)[]>(abortCases(k)),
+            c => c.withCommandOptions({ abortSignal }).select(1),
+            async c =>
+              /\bdb=(\d+)/.exec(
+                String(await c.sendCommand(['CLIENT', 'INFO'])),
+              )?.[1],
+            // These ignore it.
+            c => c.withCommandOptions({ abortSignal }).watch(k('s')),
+            c => c.withCommandOptions({ abortSignal }).unwatch(),
+            c => c.withCommandOptions({ abortSignal }).multi().ping().exec(),
+            c =>
+              c
+                .withCommandOptions({ abortSignal })
+                .multi()
+                .ping()
+                .execAsPipeline(),
+            // An abort does not wait for what is ahead of the command.
+            async c => {
+              const popped = c.blPop(k('list'), 0.2)
+              const controller = new AbortController()
+              const order: string[] = []
+              const aborted = outcome(() =>
+                c.sendCommand(['PING'], { abortSignal: controller.signal }),
+              ).then(result => (order.push('aborted'), result))
+              controller.abort()
+              await Promise.all([popped.then(() => order.push('pop')), aborted])
+              return [order, await aborted]
+            },
+            // A command issued while the client reconnects is written with
+            // the handshake: after 'connect' and before 'ready'.
+            c => abortOn(c, 'connect', k('on connect')),
+            c => abortOn(c, 'ready', k('on ready')),
+            // Closed comes first.
+            async c => {
+              c.destroy()
+              return c.sendCommand(['PING'], { abortSignal })
+            },
+            c => c.withCommandOptions({ abortSignal }).get(k('s')),
+          ])
+        })
+
+        test('a client with an aborted abortSignal of its own', async () => {
+          const pair = await connect(RESP)
+          const k = namespace()
+          const own = async (c: RedisClientType) => {
+            const dup = c.duplicate({
+              commandOptions: { abortSignal: AbortSignal.abort() },
+            })
+            dup.on('error', () => {})
+            await dup.connect()
+            clients.push(dup)
+            return dup
+          }
+          await assertSame(pair, [
+            async c => (await own(c)).get(k('s')),
+            async c => (await own(c)).watch(k('s')),
+            async c =>
+              (await own(c))
+                .withCommandOptions({ abortSignal: undefined })
+                .unwatch(),
           ])
         })
 
@@ -490,6 +652,51 @@ describe(
           },
           c =>
             c.withTypeMapping({ [RESP_TYPES.BLOB_STRING]: any(Buffer) }).get(k),
+        ])
+      })
+
+      test(`RESP${RESP}: command options`, async () => {
+        const pair = await connect(RESP, false)
+        const k = key()
+        const buffers = any<never>({ [RESP_TYPES.BLOB_STRING]: Buffer })
+        const numbers = any<never>({ [RESP_TYPES.NUMBER]: String })
+        const maps = any<never>({ [RESP_TYPES.MAP]: Map })
+        await assertSame(pair, [
+          c => c.hSet(k, 'f', 'v'),
+          // A pipeline decodes with the options of the node's client.
+          c =>
+            c
+              .withTypeMapping(buffers)
+              .multi()
+              .hGet(k, 'f')
+              .hGetAll(k)
+              .execAsPipeline(),
+          c => c.withTypeMapping(maps).multi().hGetAll(k).execAsPipeline(),
+          c =>
+            c
+              .withTypeMapping(numbers)
+              .multi()
+              .hIncrBy(k, 'n', 1)
+              .execAsPipeline(),
+          c => c.withTypeMapping(buffers).multi().hGet(k, 'f').exec(),
+          // withCommandOptions() replaces the options, withTypeMapping() adds.
+          c =>
+            c
+              .withTypeMapping(buffers)
+              .withCommandOptions({ asap: true })
+              .hGet(k, 'f'),
+          c =>
+            c
+              .withCommandOptions({ abortSignal: AbortSignal.abort() })
+              .withTypeMapping(buffers)
+              .hGet(k, 'f'),
+          c =>
+            c.sendCommand(k, true, ['HGET', k, 'f'], {
+              abortSignal: AbortSignal.abort(),
+            }),
+          ...any<((c: RedisClusterType) => unknown)[]>(
+            abortCases(suffix => `{${k}}${suffix}`),
+          ),
         ])
       })
 

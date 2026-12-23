@@ -503,10 +503,12 @@ await resp2.sendCommand(['ZSCORE', 'z', 'm']) // '2.5' (RESP3: 2.5)
 `withTypeMapping()` and `withCommandOptions()` return a view of the client, as
 node-redis' do: the same connection and state, with other command options.
 Replies then go through node-redis' own decoder. `commandOptions` sets the
-defaults, and `sendCommand(args, options)` takes them for one call. An
-`abortSignal` that is already aborted rejects the command with `AbortError`;
-`timeout` and `asap` are accepted and change nothing, since no command waits to
-be written:
+defaults, and `sendCommand(args, options)` takes them for one call. As in
+node-redis, a cluster's `withCommandOptions()` replaces the options where the
+standalone client's adds to them. An `abortSignal` aborted before the
+`setImmediate` that follows the call rejects the command with `AbortError`, and
+the command is not run; a later abort changes nothing. `timeout` and `asap` are
+accepted and change nothing:
 
 ```typescript
 import { RESP_TYPES } from 'redis'
