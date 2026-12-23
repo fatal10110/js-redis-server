@@ -8,7 +8,7 @@ import {
 import type { CommandExecutor } from './core/command-executor'
 import { connectableHost, formatHostPort } from './core/network-address'
 import { Resp2Server } from './core/transports/resp2/server'
-import { RedisServerState } from './state'
+import { RedisServerState, type EnableDebugCommand } from './state'
 import { seedCluster, seedStandalone, type SeedEntry } from './seed'
 import type { Logger } from './logger'
 import {
@@ -30,6 +30,11 @@ export type CreateRedisServerOptions = {
   port?: number
   /** Logical database count. Defaults to 16, matching real Redis. */
   databaseCount?: number
+  /**
+   * Whether clients may run DEBUG (Redis' `enable-debug-command`): `yes`,
+   * `local` (loopback clients) or `no`, the default. Always on for Redis 6.2.
+   */
+  enableDebugCommand?: EnableDebugCommand
   compatibility?: CompatibilitySpec
   /**
    * Valkey's `--availability-zone` (8.0+ profiles), which CONFIG GET and HELLO
@@ -51,6 +56,11 @@ export type CreateRedisServerClusterOptions = {
   basePort?: number
   /** Databases per cluster node. Defaults to 1. */
   databasesPerNode?: number
+  /**
+   * Whether clients may run DEBUG (Redis' `enable-debug-command`): `yes`,
+   * `local` (loopback clients) or `no`, the default. Always on for Redis 6.2.
+   */
+  enableDebugCommand?: EnableDebugCommand
   compatibility?: CompatibilitySpec
   /**
    * Valkey's `--availability-zone` (8.0+ profiles), which CONFIG GET and HELLO
@@ -70,18 +80,23 @@ export type RedisServerHandle = {
 
 /** Build a standalone keyspace + command pipeline (no transport). */
 function createStandalonePipeline(
-  databaseCount?: number,
-  compatibility?: CompatibilitySpec,
-  availabilityZone?: string,
+  options: Pick<
+    CreateRedisServerOptions,
+    | 'databaseCount'
+    | 'enableDebugCommand'
+    | 'compatibility'
+    | 'availabilityZone'
+  >,
 ): {
   state: RedisServerState
   executor: CommandExecutor
 } {
-  const profile = resolveCompatibilityProfile(compatibility)
+  const profile = resolveCompatibilityProfile(options.compatibility)
   const state = new RedisServerState({
-    databaseCount: databaseCount ?? DEFAULT_DATABASE_COUNT,
+    databaseCount: options.databaseCount ?? DEFAULT_DATABASE_COUNT,
+    enableDebugCommand: options.enableDebugCommand,
     compatibility: profile,
-    availabilityZone,
+    availabilityZone: options.availabilityZone,
   })
   return {
     state,
@@ -117,6 +132,7 @@ export async function createRedisServer(
       basePort: options.basePort ?? 0,
       host: options.host,
       databasesPerNode: options.databasesPerNode,
+      enableDebugCommand: options.enableDebugCommand,
       compatibility: options.compatibility,
       availabilityZone: options.availabilityZone,
       logger: options.logger,
@@ -125,11 +141,7 @@ export async function createRedisServer(
     return cluster
   }
 
-  const { state, executor } = createStandalonePipeline(
-    options.databaseCount,
-    options.compatibility,
-    options.availabilityZone,
-  )
+  const { state, executor } = createStandalonePipeline(options)
   const server = new Resp2Server({
     server: state,
     executor,
@@ -167,6 +179,11 @@ export type CreateRedisMockOptions = {
   port?: number
   /** Cluster base port. Defaults to `0` (each node OS-assigned). */
   basePort?: number
+  /**
+   * Whether clients may run DEBUG (Redis' `enable-debug-command`): `yes`,
+   * `local` (loopback clients) or `no`, the default. Always on for Redis 6.2.
+   */
+  enableDebugCommand?: EnableDebugCommand
   compatibility?: CompatibilitySpec
   /**
    * Valkey's `--availability-zone` (8.0+ profiles), which CONFIG GET and HELLO
@@ -207,7 +224,8 @@ export interface RedisMock {
   flush(): Promise<void>
   /**
    * {@link RedisMock.flush}, and also put the `CONFIG SET` parameters back to
-   * their startup values (a moved `port` included) and empty the script cache.
+   * their startup values (a moved `port` included), empty the script cache and
+   * forget the saved RDB file (`SAVE`, `BGSAVE`, `DEBUG RELOAD`).
    */
   reset(): Promise<void>
   close(): Promise<void>
@@ -243,11 +261,7 @@ export const createValkeyMock = createRedisMock
 async function createTcpStandaloneMock(
   options: CreateRedisMockOptions,
 ): Promise<RedisMock> {
-  const { state, executor } = createStandalonePipeline(
-    options.databaseCount,
-    options.compatibility,
-    options.availabilityZone,
-  )
+  const { state, executor } = createStandalonePipeline(options)
   const server = new Resp2Server({
     server: state,
     executor,
@@ -286,6 +300,7 @@ async function createClusterMock(
     replicasPerMaster: cluster.replicas ?? 0,
     basePort: options.basePort ?? 0,
     host: options.host,
+    enableDebugCommand: options.enableDebugCommand,
     compatibility: options.compatibility,
     availabilityZone: options.availabilityZone,
     logger: options.logger,
@@ -325,6 +340,7 @@ async function resetServers(
       server.runInTurn(async () => {
         server.flushAllDatabases()
         server.scriptCache.flush()
+        server.persistence.rdbFile = undefined
         await resetConfig(server)
       }),
     ),

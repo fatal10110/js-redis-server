@@ -354,6 +354,10 @@ export const REDIS_80: Readonly<Record<string, CommandTableEntry>> = {
     categories: ['@keyspace', '@read', '@fast'],
     tips: ['request_policy:all_shards', 'response_policy:agg_sum'],
   },
+  debug: {
+    flags: ['admin', 'noscript', 'loading', 'stale'],
+    categories: ['@admin', '@slow', '@dangerous'],
+  },
   decr: {
     flags: ['write', 'denyoom', 'fast'],
     categories: ['@write', '@string', '@fast'],

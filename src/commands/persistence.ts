@@ -3,9 +3,21 @@ import { defineCommand } from '../core/command-definition'
 import { t } from '../core/command-schema'
 import type { RedisExecutionContext } from '../core/redis-context'
 import { RedisCommandError, errors } from '../core/redis-error'
+import type { RedisServerState } from '../state'
+import { saveRdbFile, type RdbFile } from '../state/rdb/file'
+import { configuredEncodingLimits, configuredMaxMemory } from './config'
 import { ok, simpleString } from './helpers'
 
 const SAVE_IN_PROGRESS = 'Background save already in progress'
+
+/** The RDB file a save of `server` writes now. */
+export function currentRdbFile(server: RedisServerState): RdbFile {
+  return saveRdbFile(
+    server,
+    configuredEncodingLimits(server),
+    configuredMaxMemory(server).policy,
+  )
+}
 
 export const saveCommand = defineCommand({
   name: 'save',
@@ -17,7 +29,7 @@ export const saveCommand = defineCommand({
     if (persistence.child === 'rdb') {
       throw new RedisCommandError(SAVE_IN_PROGRESS)
     }
-    persistence.saved()
+    persistence.saved(currentRdbFile(ctx.server))
     return ok()
   },
 })
@@ -34,12 +46,12 @@ export const bgsaveCommand = defineCommand({
     const option = parseBgsaveOption(args, ctx)
 
     if (option === 'cancel') {
-      if (!persistence.saveScheduled) {
+      if (!persistence.scheduledSave) {
         throw new RedisCommandError(
           'Background saving is currently not in progress or scheduled',
         )
       }
-      persistence.saveScheduled = false
+      persistence.scheduledSave = null
       return simpleString('Scheduled background saving cancelled')
     }
 
@@ -55,13 +67,13 @@ export const bgsaveCommand = defineCommand({
     }
 
     if (deferred || persistence.child === 'aof') {
-      persistence.saveScheduled = true
+      persistence.scheduledSave = () => currentRdbFile(ctx.server)
       return simpleString('Background saving scheduled')
     }
     if (ctx.transactionReplay) {
-      persistence.child = 'rdb'
+      persistence.forkSave(currentRdbFile(ctx.server))
     } else {
-      persistence.saved()
+      persistence.saved(currentRdbFile(ctx.server))
     }
     return simpleString('Background saving started')
   },

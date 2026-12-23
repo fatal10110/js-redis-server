@@ -41,7 +41,7 @@ import {
 } from './tracked-values'
 
 /** An entry as the database holds it: `access` is for OBJECT IDLETIME / FREQ. */
-type StoredEntry = KeyspaceEntry & { access: KeyAccess }
+export type StoredEntry = KeyspaceEntry & { access: KeyAccess }
 
 export class RedisDatabase {
   readonly mutations = new RedisMutationBus()
@@ -959,6 +959,28 @@ export class RedisDatabase {
     return this.isReplica
       ? entries.filter(entry => !isPastDeadline(entry, now))
       : entries
+  }
+
+  /**
+   * The entry the keyspace holds for `key`, an expired one not removed yet
+   * included (a plain `dictFind()`). No access to the key. For looking only,
+   * like {@link read}.
+   */
+  storedEntry(key: Buffer): StoredView<StoredEntry> | null {
+    return this.entries.get(keyId(key)) ?? null
+  }
+
+  /** Every entry the keyspace holds; see {@link storedEntry}. */
+  storedEntries(): StoredView<StoredEntry>[] {
+    return [...this.entries.values()]
+  }
+
+  /**
+   * Add or replace a key as loading an RDB file does (`dbAddRDBLoad()`):
+   * nothing is signalled, and a master leaves out one past its deadline.
+   */
+  load(entry: StoredEntry): void {
+    if (this.isReplica || !isPastDeadline(entry, Date.now())) this.store(entry)
   }
 
   /** Every entry as a private copy, after an active-expiry sweep. */

@@ -26,7 +26,7 @@ import {
 import type { RedisValue } from './core/redis-value'
 import { RedisResult } from './core/redis-result'
 import { seedStandalone, type SeedEntry } from './seed'
-import { RedisServerState } from './state'
+import { RedisServerState, type EnableDebugCommand } from './state'
 
 const DEFAULT_DATABASE_COUNT = 16
 
@@ -292,6 +292,8 @@ export type CreateInMemoryRedisOptions = {
   databaseCount?: number
   /** Pre-populate the keyspace before any connection is opened. */
   seed?: readonly SeedEntry[]
+  /** Allow DEBUG (Redis' `enable-debug-command`); defaults to `no`. */
+  enableDebugCommand?: EnableDebugCommand
   /** Redis/Valkey version to emulate (defaults to `redis-8.0`). */
   compatibility?: CompatibilitySpec
 }
@@ -342,6 +344,7 @@ export async function createInMemoryRedis(
 ): Promise<InMemoryRedis> {
   const state = new RedisServerState({
     databaseCount: options.databaseCount ?? DEFAULT_DATABASE_COUNT,
+    enableDebugCommand: options.enableDebugCommand,
     compatibility: options.compatibility,
   })
   const executor = createRedisCommandExecutor({

@@ -297,6 +297,31 @@ export function serializeValue(
   return w.toBuffer()
 }
 
+/**
+ * `rdbSavedObjectLen()`: the length of a serialized value as the real servers
+ * count it, without the type byte. They also leave out the deadlines of a hash
+ * with field TTLs: the one ahead of Redis's types 24 / 25, and the one of each
+ * field in Valkey's type 22.
+ */
+export function savedObjectLength(
+  value: StoredView<RedisDataValue>,
+  format: RdbFormat,
+  limits: EncodingLimits = DEFAULT_ENCODING_LIMITS,
+): number {
+  const payload = serializeValue(value, format, limits)
+  const length = payload.length - 1
+  if (value.type !== 'hash') return length
+  switch (payload[0]) {
+    case RDB_TYPE.HASH_METADATA:
+    case RDB_TYPE.HASH_LISTPACK_EX:
+      return length - 8
+    case RDB_TYPE.VALKEY_HASH_2:
+      return length - 8 * value.fields.size
+    default:
+      return length
+  }
+}
+
 const SIZE_ESTIMATE_OVERHEAD = 8
 
 /**
@@ -360,6 +385,21 @@ function quicklistNodes(
     }
   }
   return nodes
+}
+
+/** The nodes RPUSH builds for `values`, as their lengths and sizes. */
+export function quicklistNodeSizes(
+  values: readonly Buffer[],
+  format: RdbFormat,
+  limits: EncodingLimits,
+): RedisListNode[] {
+  const pack = format.listpacks ? encodeListpack : encodeZiplist
+  return quicklistNodes(values, format, limits.listMaxListpackSize).map(
+    node => ({
+      count: node.values.length,
+      bytes: node.plain ? node.values[0].length : pack(node.values).length,
+    }),
+  )
 }
 
 function ziplistEntryLength(value: Buffer, prevEntry: number): number {
