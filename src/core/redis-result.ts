@@ -11,6 +11,11 @@ export type RedisResultOptions = {
    */
   dropOutput?: boolean
   /**
+   * SHUTDOWN: the server process is gone, so nothing queued after it in a
+   * MULTI runs. See {@link RedisResult.serverExit}.
+   */
+  exit?: boolean
+  /**
    * In place of `close` / `disconnect` when CLIENT REPLY dropped the reply of
    * the closing command: real Redis closes once that reply is written
    * (`CLIENT_CLOSE_AFTER_REPLY`), so with none the connection stays open, its
@@ -73,6 +78,19 @@ export class RedisResult {
       disconnect: true,
       omitReply: true,
       dropOutput: true,
+    })
+  }
+
+  /**
+   * SHUTDOWN's `exit(0)`: no reply, and those of earlier commands still
+   * buffered are lost with the process. Only the caller's connection closes.
+   */
+  static serverExit(): RedisResult {
+    return new RedisResult(RedisValue.null(), {
+      close: true,
+      omitReply: true,
+      dropOutput: true,
+      exit: true,
     })
   }
 

@@ -8,6 +8,7 @@ import { RedisScriptCache } from './script-cache'
 import { RedisFunctionRegistry } from './function-registry'
 import { SerialTurnQueue } from '../core/turn-queue'
 import { ClientPauseState } from './client-pause'
+import { PersistenceState } from './persistence-state'
 import { ClientTrackingTable } from './client-tracking'
 import type { RedisClientSession } from '../core/redis-context'
 import {
@@ -75,6 +76,8 @@ export class RedisServerState {
    * policy postpones commands while it is active.
    */
   readonly clientPause = new ClientPauseState()
+  /** SAVE, BGSAVE, BGREWRITEAOF and LASTSAVE. */
+  readonly persistence = new PersistenceState()
   /** CLIENT TRACKING: the keys tracking clients read, and their modes. */
   readonly clientTracking = new ClientTrackingTable(() =>
     this.getConnectedClients(),
