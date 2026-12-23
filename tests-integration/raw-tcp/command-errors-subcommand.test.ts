@@ -47,6 +47,7 @@ const CONTAINERS = [
   'CLIENT',
   'ACL',
   'SLOWLOG',
+  'MEMORY',
   'PUBSUB',
   // Redis 6.2 has no FUNCTION command at all.
   ...(legacy ? [] : ['FUNCTION']),

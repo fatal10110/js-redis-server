@@ -222,6 +222,11 @@ export type FeatureId =
   | 'replication.client-offset-of-writes'
   | 'replication.valkey8'
   | 'info.replica-full-sync-buffer'
+  | 'help.memory-redis7-text'
+  | 'memory.stats-redis7-fields'
+  | 'memory.stats-redis74-fields'
+  | 'memory.stats-redis8-fields'
+  | 'memory.stats-slot-migration-fields'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

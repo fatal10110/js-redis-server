@@ -469,6 +469,11 @@ export function scriptCallRejection(script: string, message: string): string {
     : `${message} script: ${sha}, on @user_script:1.`
 }
 
+/** `value` as a pattern that matches exactly it. */
+export function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
 /**
  * APPEND through a node-redis cluster, routed by its key.
  *

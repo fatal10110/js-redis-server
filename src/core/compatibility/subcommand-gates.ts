@@ -140,6 +140,14 @@ const CONTAINER_SUBCOMMANDS: Record<
     rewrite: [ALWAYS, 2, 'admin'],
     set: [ALWAYS, -4, 'admin'],
   },
+  memory: {
+    doctor: [ALWAYS, 2],
+    help: [ALWAYS, 2],
+    'malloc-stats': [ALWAYS, 2],
+    purge: [ALWAYS, 2],
+    stats: [ALWAYS, 2],
+    usage: [ALWAYS, -3],
+  },
   object: {
     encoding: [ALWAYS, 3],
     freq: [ALWAYS, 3],

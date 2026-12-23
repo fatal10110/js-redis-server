@@ -272,12 +272,15 @@ real Redis does not have) reports what its `introspection` declares.
 
 #### MEMORY
 
-- [ ] `MEMORY USAGE key [SAMPLES count]` - Estimate memory consumption of a key in bytes
-- [ ] `MEMORY DOCTOR` - Return a memory health report
-- [ ] `MEMORY MALLOC-STATS` - Return allocator internal stats
-- [ ] `MEMORY PURGE` - Attempt to free unused memory
-- [ ] `MEMORY STATS` - Return a breakdown of memory allocation
-- [ ] `MEMORY HELP`
+- [x] `MEMORY USAGE key [SAMPLES count]` - Estimate memory consumption of a key in bytes
+- [x] `MEMORY DOCTOR` - Return a memory health report (the "instance is empty" text below an estimated 5 MiB, "no issue" above)
+- [x] `MEMORY MALLOC-STATS` - Return allocator internal stats (a placeholder: jemalloc's first and last lines and its summary)
+- [x] `MEMORY PURGE` - Attempt to free unused memory (does nothing)
+- [x] `MEMORY STATS` - Return a breakdown of memory allocation (each version's fields)
+- [x] `MEMORY HELP`
+
+> The byte counts are estimates from the stored data, not what a real server's
+> allocator would report.
 
 #### SLOWLOG
 
