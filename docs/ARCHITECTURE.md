@@ -638,8 +638,9 @@ list records, so a list may be restored with other nodes than it had. RESTORE
 records the nodes of the payload.
 
 [`src/state/rdb/file.ts`](../src/state/rdb/file.ts) saves and loads the whole
-server that way for `SAVE`, `BGSAVE` and `DEBUG RELOAD`. The result is an object
-on `RedisServerState` (`persistence.rdbFile`), never a file on disk.
+server that way for `SAVE`, `BGSAVE`, `DEBUG RELOAD` and, with `save` points,
+`FLUSHALL`. The result is an object on `RedisServerState`
+(`persistence.rdbFile`), never a file on disk.
 
 A vector set (Redis 8.0's vectorset module) is a map of elements to normalized,
 quantized vectors ([`src/state/vector-set.ts`](../src/state/vector-set.ts) has

@@ -18,12 +18,13 @@ import {
   savedObjectLength,
 } from '../state/rdb/payload'
 import { configuredEncodingLimits, configuredMaxMemory } from './config'
-import { ok } from './helpers'
+import { debugHelpLines } from './debug-help'
+import { helpReply, ok } from './helpers'
 import { encodingName, referenceCount } from './object'
 import { currentRdbFile } from './persistence'
 
 /**
- * DEBUG SLEEP | RELOAD | OBJECT (#119, debug.c debugCommand()). Any other
+ * DEBUG SLEEP | RELOAD | OBJECT | HELP (#119, debug.c debugCommand()). Any other
  * subcommand, and a wrong argument count, is one and the same error. From
  * Redis 7.0 the server refuses DEBUG as a whole unless it was started with
  * `enable-debug-command` (`createProtectedCommandPolicy`).
@@ -51,6 +52,9 @@ export const debugCommand = defineCommand({
         (args.length === 2 && profile.has('debug.object-fast')))
     ) {
       return describeObject(args[0], args[1], ctx)
+    }
+    if (name === 'help' && args.length === 0) {
+      return helpReply(debugHelpLines(profile), profile)
     }
     throw subcommandSyntaxError('DEBUG', subcommand, profile)
   },

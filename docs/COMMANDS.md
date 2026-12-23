@@ -283,7 +283,7 @@ real Redis does not have) reports what its `introspection` declares.
 #### FLUSHDB / FLUSHALL
 
 - [x] `FLUSHDB [ASYNC|SYNC]` - Remove all keys from the current database
-- [x] `FLUSHALL [ASYNC|SYNC]` - Remove all keys from all databases
+- [x] `FLUSHALL [ASYNC|SYNC]` - Remove all keys from all databases. Unless CONFIG `save` is empty, it also saves the emptied dataset, as `SAVE` does
 - The optional `ASYNC` / `SYNC` modifier is accepted (case-insensitive) and ignored — the in-memory keyspace is always flushed synchronously. Any other token, or more than one modifier, returns `ERR syntax error`.
 
 > `FLUSHALL`/`FLUSHDB` clear keyspace data but **not** the Lua script cache -
@@ -330,9 +330,10 @@ default, unless it is started with the `enableDebugCommand` option (CLI:
 Redis 6.2 always runs it.
 
 - [x] `DEBUG SLEEP seconds` - Stall every client of the server (on a cluster, of the node) for that long; fractions are fine, and what is no positive number does not sleep
-- [x] `DEBUG RELOAD [NOSAVE] [NOFLUSH] [MERGE]` - Save the dataset, empty the server and load it back: TTLs, functions and scripts stay, encodings are rebuilt, idle times reset, and existing watched keys count as modified. The "file" is kept in memory: `NOSAVE` goes back to what the last `SAVE`, `BGSAVE` or `DEBUG RELOAD` wrote. `NOFLUSH` without `MERGE` answers the load error when a key exists already, where a real server crashes
+- [x] `DEBUG RELOAD [NOSAVE] [NOFLUSH] [MERGE]` - Save the dataset, empty the server and load it back: TTLs, functions and scripts stay, encodings are rebuilt, idle times reset, and existing watched keys count as modified. The "file" is kept in memory: `NOSAVE` goes back to what the last `SAVE`, `BGSAVE` or `DEBUG RELOAD` wrote, or `FLUSHALL` with `save` points. `NOFLUSH` without `MERGE` answers the load error when a key exists already, where a real server crashes
 - [x] `DEBUG OBJECT key [FAST]` - Encoding, refcount, serialized length and access fields of a value, plus the node statistics of a quicklist; `FAST` and the `lfu_*` fields on Valkey 8.0+. The address is made up
-- [ ] `DEBUG HELP` and every other subcommand - Answered as unknown. So is `DEBUG JMAP`, which no supported version has
+- [x] `DEBUG HELP` - The help text of the version, which also lists subcommands this server does not have
+- [ ] Every other subcommand - Answered as unknown. So is `DEBUG JMAP`, which no supported version has
 
 #### LOLWUT
 
@@ -930,7 +931,7 @@ Redis 7.0+, so the `redis-6.2` profile rejects it.
 - [x] `SAVE` - Reply `OK`; the file is kept in memory, for `DEBUG RELOAD NOSAVE` only, since there is no persistence
 - [x] `BGSAVE [SCHEDULE | CANCEL]` - Reply that the background save started (or is scheduled, inside `MULTI` from 7.0); the save is done at once, in memory like `SAVE`'s. `CANCEL` needs Valkey 8.1+
 - [x] `BGREWRITEAOF` - Reply that the rewrite started (or is scheduled, inside `MULTI` from 7.0); there is no append-only file
-- [x] `LASTSAVE` - Return the Unix timestamp of the last successful save (the last `SAVE`, `BGSAVE` or `DEBUG RELOAD`, or the server start time before any)
+- [x] `LASTSAVE` - Return the Unix timestamp of the last successful save (the last `SAVE`, `BGSAVE`, `DEBUG RELOAD` or, with `save` points, `FLUSHALL`, or the server start time before any)
 - [x] `SHUTDOWN [NOSAVE|SAVE] [NOW] [FORCE] [SAFE]` - Close the current connection without a reply, also inside `MULTI` on 6.2; the server itself and its other connections stay up. `NOW` and `FORCE` need 7.0+, `SAFE` Valkey 9.0+ (refused on a cluster master without `FORCE`)
 - [x] `SHUTDOWN ABORT` - Return Redis' no-shutdown-in-progress error
 
