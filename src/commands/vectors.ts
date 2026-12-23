@@ -22,8 +22,20 @@ import type {
   RedisVectorSetElement,
   VectorQuantization,
 } from '../state/data-types'
-import { decodeVector, encodeVector, projectVector } from '../state/vector-set'
-import { array, bulk, integer, randomElement, randomSample } from './helpers'
+import {
+  decodeVector,
+  encodeVector,
+  nearestElements,
+  projectVector,
+} from '../state/vector-set'
+import {
+  array,
+  bulk,
+  integer,
+  randomElement,
+  randomSample,
+  scorePair,
+} from './helpers'
 
 // Vector sets (#347): the vectorset module Redis 8.0 is built with
 // (redis@8.0.0 modules/vector-sets/vset.c). No Valkey has it.
@@ -133,10 +145,42 @@ type VaddArgs = {
 }
 
 /**
- * `parseVector()`: the vector at `index`, with the REDUCE in front of it, and
- * the index after it. `null` for anything it refuses.
+ * `parseVector()`: the vector at `index` and the index after it. `null` for
+ * anything it refuses.
  */
 function parseVector(
+  args: readonly Buffer[],
+  index: number,
+  profile: CompatibilityProfile,
+): { vector: Float32Array; nextIndex: number } | null {
+  const format = args[index]
+  const operand = args[index + 1]
+  if (operand === undefined) return null
+  const next = index + 2
+
+  if (isOption(format, 'fp32')) {
+    if (operand.length % 4 !== 0 || operand.length < 4) return null
+    const vector = new Float32Array(operand.length / 4)
+    for (let i = 0; i < vector.length; i++) {
+      vector[i] = operand.readFloatLE(i * 4)
+    }
+    return { vector, nextIndex: next }
+  }
+
+  if (!isOption(format, 'values')) return null
+  const dim = parseInteger(operand)
+  if (dim === undefined || dim < 1n || dim > args.length - next) return null
+  const vector = new Float32Array(Number(dim))
+  for (let i = 0; i < vector.length; i++) {
+    const value = parseString2dToken(args[next + i], profile)
+    if (value === undefined) return null
+    vector[i] = value
+  }
+  return { vector, nextIndex: next + vector.length }
+}
+
+/** `parseVector()` with the REDUCE that VADD takes in front of the vector. */
+function parseReducedVector(
   args: readonly Buffer[],
   index: number,
   profile: CompatibilityProfile,
@@ -150,31 +194,8 @@ function parseVector(
     reduce = Number(BigInt.asUintN(32, dim))
     next += 2
   }
-
-  const format = args[next]
-  const operand = args[next + 1]
-  if (operand === undefined) return null
-  next += 2
-
-  if (isOption(format, 'fp32')) {
-    if (operand.length % 4 !== 0 || operand.length < 4) return null
-    const vector = new Float32Array(operand.length / 4)
-    for (let i = 0; i < vector.length; i++) {
-      vector[i] = operand.readFloatLE(i * 4)
-    }
-    return { vector, reduce, nextIndex: next }
-  }
-
-  if (!isOption(format, 'values')) return null
-  const dim = parseInteger(operand)
-  if (dim === undefined || dim < 1n || dim > args.length - next) return null
-  const vector = new Float32Array(Number(dim))
-  for (let i = 0; i < vector.length; i++) {
-    const value = parseString2dToken(args[next + i], profile)
-    if (value === undefined) return null
-    vector[i] = value
-  }
-  return { vector, reduce, nextIndex: next + vector.length }
+  const parsed = parseVector(args, next, profile)
+  return parsed && { ...parsed, reduce }
 }
 
 const vaddSchema = moduleArgs<VaddArgs>(
@@ -182,7 +203,7 @@ const vaddSchema = moduleArgs<VaddArgs>(
   4,
   Infinity,
   (args, profile) => {
-    const parsed = parseVector(args, 1, profile)
+    const parsed = parseReducedVector(args, 1, profile)
     if (!parsed) throw new RedisCommandError('invalid vector specification')
 
     const { vector, reduce, nextIndex } = parsed
@@ -477,6 +498,142 @@ export const vinfoCommand = moduleCommand({
   },
 })
 
+// ---------------------------------------------------------------------------
+// VSIM key <ELE element | FP32 blob | VALUES num value [value ...]>
+//      [WITHSCORES] [COUNT n] [EPSILON distance] [EF n] [FILTER-EF n] [TRUTH]
+//      [NOTHREAD]
+// ---------------------------------------------------------------------------
+
+const DEFAULT_COUNT = 10n
+const DEFAULT_SEARCH_EF = 100n
+
+type VsimOptions = {
+  withScores: boolean
+  count: bigint
+  /** The largest distance to reply. */
+  epsilon: number
+  ef: bigint
+}
+
+/** The vector to search with, as long as those of the set, and what follows. */
+function parseVsimQuery(
+  set: VectorSet,
+  query: readonly Buffer[],
+  profile: CompatibilityProfile,
+): { vector: Float32Array; options: readonly Buffer[] } {
+  if (isOption(query[0], 'ele')) {
+    const found = findElement(set, query[1])
+    if (!found) throw new RedisCommandError('element not found in set')
+    const vector = decodeVector(found, set.dim, set.quantization)
+    return { vector: Float32Array.from(vector), options: query.slice(2) }
+  }
+
+  const parsed = parseVector(query, 0, profile)
+  if (!parsed) throw new RedisCommandError('invalid vector specification')
+  const { vector, nextIndex } = parsed
+  const options = query.slice(nextIndex)
+  if (vector.length === set.dim) return { vector, options }
+
+  if (!set.inputDim) {
+    throw new RedisCommandError(
+      `Vector dimension mismatch - got ${vector.length} but set has ${set.dim}`,
+    )
+  }
+  if (vector.length !== set.inputDim) {
+    throw new RedisCommandError(
+      `Input dimension mismatch for projection - got ${vector.length} but projection expects ${set.inputDim}`,
+    )
+  }
+  return { vector: projectVector(vector, set.dim), options }
+}
+
+function parseVsimOptions(
+  args: readonly Buffer[],
+  profile: CompatibilityProfile,
+): VsimOptions {
+  const options: VsimOptions = {
+    withScores: false,
+    count: DEFAULT_COUNT,
+    epsilon: 2,
+    ef: DEFAULT_SEARCH_EF,
+  }
+  const positive = (token: Buffer, name: string): bigint => {
+    const value = parseInteger(token)
+    if (value === undefined || value <= 0n) {
+      throw new RedisCommandError(`invalid ${name}`)
+    }
+    return value
+  }
+  for (let i = 0; i < args.length; i++) {
+    const option = args[i]
+    const hasValue = i + 1 < args.length
+    if (isOption(option, 'withscores')) {
+      options.withScores = true
+    } else if (isOption(option, 'truth') || isOption(option, 'nothread')) {
+      // Every search is a linear scan on the main thread.
+    } else if (isOption(option, 'count') && hasValue) {
+      options.count = positive(args[++i], 'COUNT')
+    } else if (isOption(option, 'epsilon') && hasValue) {
+      const epsilon = parseString2dToken(args[++i], profile)
+      if (epsilon === undefined || epsilon <= 0) {
+        throw new RedisCommandError('invalid EPSILON')
+      }
+      options.epsilon = Math.fround(epsilon)
+    } else if (isOption(option, 'ef') && hasValue) {
+      options.ef = positive(args[++i], 'EF')
+    } else if (isOption(option, 'filter-ef') && hasValue) {
+      // Bounds the work of a FILTER only.
+      positive(args[++i], 'FILTER-EF')
+    } else {
+      // FILTER too, which is not implemented (#349).
+      throw new RedisCommandError('syntax error in VSIM command')
+    }
+  }
+  return options
+}
+
+export const vsimCommand = moduleCommand({
+  name: 'VSIM',
+  // The key is looked up before anything after it is checked.
+  schema: moduleArgs('VSIM', 3, Infinity, ([key, ...query]) => ({
+    key,
+    query,
+  })),
+  flags: ['readonly'],
+  keys: args => [args.key],
+  execute: ({ key, query }, ctx) => {
+    const set = ctx.db.readVectorSet(key)
+    if (!set) return array([])
+
+    const { profile } = ctx.server
+    const { vector, options } = parseVsimQuery(set, query, profile)
+    const { withScores, count, epsilon, ef } = parseVsimOptions(
+      options,
+      profile,
+    )
+
+    // Only among equal scores does it matter that the search keeps EF elements.
+    // A real 8.0.0 crashes on a COUNT or EF it cannot allocate.
+    const limit = clampInt64(ef > count ? ef : count)
+    const found = nearestElements(set, vector, limit)
+    // The reply ends at the first one too far away, which a NaN never is.
+    const tooFar = found.findIndex(({ distance }) => distance > epsilon)
+    const nearest = found
+      .slice(0, tooFar === -1 ? undefined : tooFar)
+      .slice(0, clampInt64(count))
+    if (!withScores) {
+      return array(nearest.map(({ element }) => RedisValue.bulkString(element)))
+    }
+    return RedisResult.create(
+      RedisValue.map(
+        nearest.map(({ element, distance }) =>
+          scorePair({ member: element, score: 1 - distance / 2 }),
+        ),
+      ),
+    )
+  },
+})
+
 export const vectorsCommands = [
   vaddCommand,
   vremCommand,
@@ -487,4 +644,5 @@ export const vectorsCommands = [
   vsetattrCommand,
   vrandmemberCommand,
   vinfoCommand,
+  vsimCommand,
 ]
