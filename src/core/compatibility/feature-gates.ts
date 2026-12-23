@@ -1176,4 +1176,25 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // before, and in Redis, it looks each key up, a keyspace hit (valkey@7.2.11
   // db.c:1135, redis@8.0.0 db.c:1499). Same probes (#725).
   'scan.type-without-lookup': { valkey: '8.0.0' },
+  // ACL users (#342), probed on redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4,
+  // 8.0.0 and valkey-server 8.0.0, 9.0.0. Redis 7.0 rewrote acl.c: `(...)`
+  // selectors, `%R~` / `%W~` patterns and rules for real subcommands, with
+  // ACL GETUSER's patterns as one string (redis@7.0.15 acl.c:2594-2639;
+  // redis@6.2.14 acl.c:1969-2036).
+  'acl.selectors': { redis: '7.0.0', valkey: '7.2.0' },
+  // `acl-pubsub-default`: a new user has no channels; before, all of them.
+  'acl.default-resetchannels': { redis: '7.0.0', valkey: '7.2.0' },
+  // A new user is flagged `sanitize-payload` (redis@7.2.0 acl.c:394; not in
+  // 7.0.15).
+  'acl.default-sanitize-payload': { redis: '7.2.0', valkey: '7.2.0' },
+  // The command rules are kept and reported as they were given
+  // (redis@7.2.0 acl.c:596-604); before, they are worked out from the
+  // commands allowed (redis@7.0.15 acl.c:618-760).
+  'acl.recorded-command-rules': { redis: '7.2.0', valkey: '7.2.0' },
+  // `-NOPERM User <name> has no permissions ...` and the script's `ACL failure
+  // in script: ...` (redis@7.2.0 acl.c:2651-2672); before, `this user ...`.
+  'acl.denial-names-user': { redis: '7.2.0', valkey: '7.2.0' },
+  // COMMANDLOG, which ACL rules can name though this server lacks it
+  // (valkey@8.1.0 commands/commandlog.json).
+  'acl.commandlog': { valkey: '8.1.0' },
 }

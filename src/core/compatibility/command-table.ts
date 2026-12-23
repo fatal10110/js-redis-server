@@ -201,6 +201,12 @@ export function commandTableEntry(
   return patched
 }
 
+/** Every name {@link commandTableEntry} has an entry for on `profile`. */
+export function commandTableNames(profile: CompatibilityProfile): string[] {
+  const source = TABLES.find(table => gateSatisfied(table.gate, profile))
+  return source ? [...resolved(source).keys()] : []
+}
+
 const GEORADIUS_INCOMPLETE_NOTES = {
   1: 'Incomplete because duplicate STORE options use last-wins; fall back to georadiusGetKeys',
   2: 'Incomplete because duplicate STOREDIST options use last-wins; fall back to georadiusGetKeys',

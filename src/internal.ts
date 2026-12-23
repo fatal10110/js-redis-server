@@ -98,6 +98,7 @@ export {
   resolveCompatibilityProfile,
 } from './core/compatibility'
 export {
+  createAclPolicy,
   createAuthPolicy,
   createClusterPolicy,
   createTransactionPolicy,

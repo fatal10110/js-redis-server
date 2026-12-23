@@ -1,25 +1,19 @@
 import type { ExecutionPolicy } from './index'
 import type { CommandDefinition } from '../command-definition'
 import type { RedisExecutionContext } from '../redis-context'
-import { ExecCommandAbortError, NoAuthError } from '../redis-error'
+import { isNoAuthCommand } from '../acl-check'
+import {
+  ExecCommandAbortError,
+  NoAuthError,
+  type RedisCommandError,
+} from '../redis-error'
 import { RedisResult } from '../redis-result'
 
 /**
- * Commands a client may issue before authenticating on a password-protected
- * server. Mirrors Redis' `no-auth` command flag: AUTH/HELLO let the client
- * authenticate, RESET clears connection state (from 7.0, `reset.no-auth`: 6.2
- * refuses it too), QUIT closes the connection.
- * Everything else (including PING) is rejected with NOAUTH until the client
- * authenticates.
- */
-const NO_AUTH_COMMANDS = new Set(['auth', 'hello', 'reset', 'quit'])
-
-/**
- * Enforces `requirepass`: when the server is password-protected and the session
- * has not yet authenticated, every command outside {@link NO_AUTH_COMMANDS} is
- * short-circuited with `-NOAUTH Authentication required.`. When no password is
- * configured the policy is a no-op, so the default `nopass` user can run
- * anything.
+ * Refuses a connection that still has to authenticate: when the default user
+ * has a password (`requirepass`, `ACL SETUSER default >pw`) or is off, every
+ * command but the {@link isNoAuthCommand} ones, PING included, is
+ * short-circuited with `-NOAUTH Authentication required.`.
  *
  * Valkey 9.0 checks this before the command lookup's own errors, so there an
  * unknown command or a wrong arity is NOAUTH too
@@ -44,19 +38,23 @@ function refuseUnauthenticated(
   definition: CommandDefinition<unknown> | undefined,
   ctx: RedisExecutionContext,
 ): RedisResult | undefined {
-  if (!ctx.server.requirepass || ctx.session.isAuthenticated) {
+  if (ctx.session.isAuthenticated || !ctx.server.acl.authRequired) {
     return
   }
 
-  if (
-    definition &&
-    NO_AUTH_COMMANDS.has(definition.name) &&
-    (definition.name !== 'reset' || ctx.executor.profile.has('reset.no-auth'))
-  ) {
+  if (definition && isNoAuthCommand(definition.name, ctx.executor.profile)) {
     return
   }
 
-  const refusal = new NoAuthError()
+  return refuseCommand(definition, new NoAuthError(), ctx)
+}
+
+/** Refuse a command before it runs, as Redis's `rejectCommand` does. */
+export function refuseCommand(
+  definition: CommandDefinition<unknown> | undefined,
+  refusal: RedisCommandError,
+  ctx: RedisExecutionContext,
+): RedisResult {
   if (definition?.name !== 'exec') {
     return RedisResult.fromError(refusal)
   }

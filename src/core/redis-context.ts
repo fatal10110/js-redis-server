@@ -1,3 +1,4 @@
+import type { AclUser } from '../state/acl-users'
 import type { RedisClusterNodeRole } from '../state/cluster-topology'
 import type { RedisDatabase } from '../state/database'
 import type { RedisMonitorCommandEvent } from '../state/monitor-feed'
@@ -103,7 +104,14 @@ export interface RedisClientSession {
   /** Set by ASKING; cleared after the next command (see ClientSession). */
   readonly clusterAsking: boolean
   readonly isAuthenticated: boolean
-  setAuthenticated(value: boolean): void
+  /** Who the connection is logged in as: `default` until it authenticates. */
+  readonly user: AclUser
+  /** Log in as a user whose password was checked. */
+  logIn(user: AclUser): void
+  /** Back to the default user, logged in only if it needs no password. */
+  resetUser(): void
+  /** The user is gone: back to the default one, not authenticated. */
+  logOut(): void
   setProtocolVersion(version: RespVersion): void
   setClusterReadOnly(value: boolean): void
   setClusterAsking(value: boolean): void
@@ -123,6 +131,8 @@ export interface RedisClientSession {
   readonly pubsubShardChannelCount: number
   readonly pubsubPatternCount: number
   readonly pubsubSubscriptionCount: number
+  /** What the connection is subscribed to: channels or patterns. */
+  pubsubTargets(kind: PubSubKind): Buffer[]
   pubsubSubscribe(kind: PubSubKind, targets: readonly Buffer[]): RedisResult[]
   pubsubUnsubscribe(kind: PubSubKind, targets: readonly Buffer[]): RedisResult[]
   resetPubSub(): void

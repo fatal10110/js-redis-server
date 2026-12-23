@@ -3,6 +3,7 @@ import {
   RedisClusterTopology,
   type RedisClusterNode,
 } from './cluster-topology'
+import { AclUsers, type AclUser } from './acl-users'
 import { RedisDatabase } from './database'
 import { KeyspaceNotifier, type KeyspaceNotifyFlags } from './keyspace-notifier'
 import { RedisMonitorFeed } from './monitor-feed'
@@ -162,11 +163,9 @@ export class RedisServerState {
   listenAddress?: { readonly host: string; readonly port: number }
   /** Set while that listener runs. */
   listener?: ServerListener
-  /**
-   * The password of the default user, Redis' `requirepass`, as the bytes
-   * CONFIG GET/SET and AUTH carry; empty when there is none.
-   */
-  defaultUserPassword: Buffer
+  /** The users, their passwords and what each may run (`ACL SETUSER`). */
+  readonly acl: AclUsers
+  private requirepassValue: Buffer
   private readonly startPassword: Buffer
   private readonly luaInstructionLimit?: number
   /** Valkey's `availability-zone`, managed via CONFIG GET/SET. */
@@ -190,13 +189,14 @@ export class RedisServerState {
 
   constructor(options?: RedisServerStateOptions) {
     this.startPassword = Buffer.from(options?.requirepass ?? '')
-    this.defaultUserPassword = this.startPassword
+    this.requirepassValue = this.startPassword
     this.luaInstructionLimit = options?.luaInstructionLimit
     if (this.luaInstructionLimit !== undefined) {
       assertLuaInstructionLimit(this.luaInstructionLimit)
     }
     this.enableDebugCommand = options?.enableDebugCommand ?? 'no'
     this.profile = resolveCompatibilityProfile(options?.compatibility)
+    this.acl = new AclUsers(this.profile, this.startPassword)
     this.stats = new ServerStats(this.profile)
     this.startAvailabilityZone = options?.availabilityZone ?? ''
     this.availabilityZone = this.startAvailabilityZone
@@ -445,9 +445,23 @@ export class RedisServerState {
     return created
   }
 
+  /**
+   * Redis' `requirepass`, as the bytes CONFIG GET and SET carry; empty when
+   * there is none. Setting it sets the default user's password, but AUTH
+   * checks the user ({@link acl}), which ACL SETUSER changes without this.
+   */
+  get defaultUserPassword(): Buffer {
+    return this.requirepassValue
+  }
+
+  set defaultUserPassword(password: Buffer) {
+    this.requirepassValue = password
+    this.acl.setDefaultPassword(password)
+  }
+
   /** The text of {@link defaultUserPassword}; undefined when there is none. */
   get requirepass(): string | undefined {
-    return this.defaultUserPassword.toString() || undefined
+    return this.requirepassValue.toString() || undefined
   }
 
   getDatabase(id: number): RedisDatabase {
@@ -484,6 +498,39 @@ export class RedisServerState {
   }
 
   /**
+   * Remove users, and log out the connections that were logged in as one
+   * (`ACLFreeUserAndKillClients`), for the caller to close. Unknown names are
+   * skipped.
+   */
+  removeAclUsers(names: readonly string[]): {
+    removed: number
+    sessions: RedisClientSession[]
+  } {
+    const users = new Set<AclUser>()
+    for (const name of names) {
+      const user = this.acl.delete(name)
+      if (user) users.add(user)
+    }
+    const sessions = this.getConnectedClients().filter(session =>
+      users.has(session.user),
+    )
+    for (const session of sessions) session.logOut()
+    return { removed: users.size, sessions }
+  }
+
+  /** Back to the default user alone, as it was at startup. */
+  resetAclUsers(): void {
+    const names = this.acl
+      .list()
+      .filter(user => user !== this.acl.defaultUser)
+      .map(user => user.name)
+    for (const session of this.removeAclUsers(names).sessions) {
+      session.kill('acl users reset')
+    }
+    this.acl.resetDefaultUser(this.startPassword)
+  }
+
+  /**
    * Flushes keyspace data only. Redis script cache is server-wide state and
    * remains intact until SCRIPT FLUSH.
    */
@@ -509,15 +556,16 @@ export class RedisServerState {
   }
 
   /**
-   * Put the CONFIG parameters kept on this object back to their values at
-   * startup. The others live with CONFIG, whose `resetConfig` resets both.
+   * Put the CONFIG parameters kept on this object, and the ACL users
+   * `requirepass` is one of, back to their values at startup. The others live with CONFIG, whose `resetConfig` resets both.
    */
   resetSettings(): void {
     this.notifyKeyspaceEvents = new Set()
     this.protoMaxBulkLen = DEFAULT_PROTO_MAX_BULK_LEN
     this.maxClients = DEFAULT_MAX_CLIENTS
     this.availabilityZone = this.startAvailabilityZone
-    this.defaultUserPassword = this.startPassword
+    this.requirepassValue = this.startPassword
+    this.resetAclUsers()
     this.slotStats.enabled = false
   }
 

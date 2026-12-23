@@ -241,6 +241,17 @@ export function containerSubcommandExists(
   return entry !== undefined && gateSatisfied(entry[0], profile)
 }
 
+/** Every real `container|subcommand` name of a 7.0+ profile. */
+export function containerSubcommandNames(
+  profile: CompatibilityProfile,
+): string[] {
+  return Object.entries(CONTAINER_SUBCOMMANDS).flatMap(([container, entries]) =>
+    Object.entries(entries)
+      .filter(([, [since]]) => gateSatisfied(since, profile))
+      .map(([name]) => `${container}|${name}`),
+  )
+}
+
 /**
  * Whether real Redis/Valkey flags the `container|subcommand` table entry
  * `admin`. Covers the subcommands this server has no captured command-table

@@ -20,7 +20,7 @@ use `seed()` and `flush()` explicitly when needed; data is not reset automatical
 | `addresses()`           | `{ host, port }[]` — one entry standalone, every node for cluster. Client-agnostic. |
 | `seed(entries)`         | Preload data (see [Seeding](#seeding)).                                             |
 | `flush()`               | Clear all keyspace data between tests.                                              |
-| `reset()`               | `flush()`, plus `CONFIG SET` values back to those at startup (a moved `port` included) and the script cache emptied.  |
+| `reset()`               | `flush()`, plus `CONFIG SET` values back to those at startup (a moved `port` included), the script cache emptied and the `ACL SETUSER` users removed. |
 | `close()`               | Shut down the server / cluster, dropping clients still connected.                   |
 | `state` / `nodes`       | Escape hatches to the underlying `RedisServerState` / node handles.                 |
 

@@ -10,6 +10,7 @@ import {
 } from '../core/compatibility'
 import type { ExecutionPolicy } from '../core/execution-policies'
 import {
+  createAclPolicy,
   createAuthPolicy,
   createClusterCommandPolicy,
   createNoMultiPolicy,
@@ -24,6 +25,7 @@ import { standaloneClusterCommands } from './cluster'
 import { commandCommand } from './command'
 import { configCommands } from './config'
 import { debugCommand } from './debug'
+import { aclCommand } from './acl'
 import { connectionCommands } from './connection'
 import { geoCommands } from './geo'
 import { hashesCommands } from './hashes'
@@ -52,6 +54,7 @@ import { migrateCommands } from './migrate'
 
 export const redisCommandDefinitions: readonly CommandDefinition[] = [
   ...connectionCommands,
+  aclCommand,
   commandCommand,
   ...configCommands,
   ...transactionCommands,
@@ -127,6 +130,7 @@ export function createRedisCommandExecutor(options?: {
         ? [createAuthPolicy(), createProtectedCommandPolicy()]
         : [createProtectedCommandPolicy(), createAuthPolicy()]),
       createNoMultiPolicy(),
+      createAclPolicy(),
       ...(options?.policies ?? []),
       createSubscribedModePolicy(),
       createMonitorClientPolicy(),
@@ -150,8 +154,8 @@ function filterCompatibleCommands(
   )
 }
 
+export { aclCommand } from './acl'
 export {
-  aclCommand,
   authCommand,
   clientCommand,
   echoCommand,

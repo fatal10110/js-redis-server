@@ -1,7 +1,12 @@
 {
   "acl": [-2, 0, 0, 0],
+  "acl|deluser": [-3, 0, 0, 0],
   "acl|dryrun": [-4, 0, 0, 0],
+  "acl|getuser": [3, 0, 0, 0],
   "acl|help": [2, 0, 0, 0],
+  "acl|list": [2, 0, 0, 0],
+  "acl|setuser": [-3, 0, 0, 0],
+  "acl|users": [2, 0, 0, 0],
   "acl|whoami": [2, 0, 0, 0],
   "append": [3, 1, 1, 1],
   "asking": [1, 0, 0, 0],
