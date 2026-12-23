@@ -364,9 +364,9 @@ and either lets the command through, redirects with `MOVED`, or rejects with
 `CROSSSLOT`/`CLUSTERDOWN`. Slots come from
 [`keyHashSlot`](../src/state/cluster-topology.ts), a port of Redis's own
 function: a key with an empty first hash tag (`{}{foo}`) hashes whole. The
-`cluster-key-slot` package that ioredis and node-redis route with does not do
-that, so those clients get a `MOVED` for such keys, as from a real cluster
-([testing guide](TESTING.md#cluster-mocks)). Replicas never "own" a slot for
+`cluster-key-slot` package that ioredis, and node-redis before 6.3, route with
+does not do that, so those clients get a `MOVED` for such keys, as from a real
+cluster ([testing guide](TESTING.md#cluster-mocks)). Replicas never "own" a slot for
 routing purposes — a keyed command sent directly to a replica is redirected to
 its master, unless the client sent `READONLY` and the command is not a write, or
 it is a shard pub/sub command. A keyless write (`FLUSHALL`, `FUNCTION LOAD`), and

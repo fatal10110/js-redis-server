@@ -1,6 +1,11 @@
 import { after, before, describe, test } from 'node:test'
 import { RedisClusterType } from 'redis'
-import { errorWithMessage, keyInAnotherSlot, randomKey } from '../utils'
+import {
+  connectToNodeRedisSlotOwner,
+  errorWithMessage,
+  keyInAnotherSlot,
+  randomKey,
+} from '../utils'
 import assert from 'node:assert'
 import { TestRunner } from '../test-config'
 
@@ -40,18 +45,25 @@ describe(`Redis commands with node-redis (${testRunner.getBackendName()})`, () =
       assert.strictEqual(val[1], '2')
     })
 
-    test('cross slot error', async () => {
+    test('across slots: split by the cluster client, refused by a node', async () => {
+      assert.ok(redisClient)
       const key1 = randomKey()
       const key2 = keyInAnotherSlot(key1, randomKey)
-      await redisClient?.set(key1, 1)
-      await redisClient?.set(key2, 2)
+      await redisClient.set(key1, 1)
+      await redisClient.set(key2, 2)
 
-      await assert.rejects(
-        () => redisClient?.mGet([key1, key2]),
-        errorWithMessage(
-          "CROSSSLOT Keys in request don't hash to the same slot",
-        ),
-      )
+      assert.deepStrictEqual(await redisClient.mGet([key1, key2]), ['1', '2'])
+      const node = await connectToNodeRedisSlotOwner(redisClient, key1)
+      try {
+        await assert.rejects(
+          () => node.mGet([key1, key2]),
+          errorWithMessage(
+            "CROSSSLOT Keys in request don't hash to the same slot",
+          ),
+        )
+      } finally {
+        node.destroy()
+      }
     })
   })
 })

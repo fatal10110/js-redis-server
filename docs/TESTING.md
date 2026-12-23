@@ -130,13 +130,13 @@ await cluster.connect()
 
 Slots are computed exactly as Redis computes them. That includes a key whose
 first hash tag is empty, such as `{}{foo}`: Redis hashes the whole key (slot
-2263). ioredis and node-redis route with the `cluster-key-slot` package, which
-hashes `{foo` instead (slot 13308). When those two slots belong to different
-masters, the client sends the key to the wrong one and gets `MOVED`, against
-the mock and a real cluster alike. ioredis follows the redirect. node-redis
-looks the slot up again, reaches the same master each time, and fails with
-the `MOVED` error once its redirections run out. With node-redis, avoid keys
-whose first `{...}` is empty.
+2263), and so does node-redis from 6.3 on. ioredis, and node-redis before 6.3,
+route with the `cluster-key-slot` package, which hashes `{foo` instead (slot
+13308). When those two slots belong to different masters, the client sends the
+key to the wrong one and gets `MOVED`, against the mock and a real cluster
+alike. ioredis follows the redirect. node-redis before 6.3 looks the slot up
+again, reaches the same master each time, and fails with the `MOVED` error once
+its redirections run out: there, avoid keys whose first `{...}` is empty.
 
 ### Compatibility profiles
 
@@ -534,6 +534,22 @@ await client.sendCommand(['HSET', 'h', 'f1', 'a']) // escape hatch
 await client.quit() // tears down the in-memory state
 ```
 
+The facade follows node-redis **6.4.0**. What it takes from the installed
+`redis` follows that version instead: the command methods, the error classes,
+the default protocol and, from 6.2 on, how a cluster client spreads commands
+over the nodes ([below](#node-redis-cluster-commands)). The rest is 6.4's
+whatever is installed, so with an older 6.x the real client differs from the
+facade in these points:
+
+| node-redis | The real client, unlike the facade                                                                                                                                                                                   |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| before 6.4 | `multi()` ignores an `abortSignal`, and a type mapping does not reach the replies of `exec()` or of a cluster's `execAsPipeline()`, only their transforms                                                            |
+| before 6.4 | a queued `select()` is selected again after a reconnect only if the whole pipeline succeeded, or, in a transaction, even if it was refused itself; a `SELECT` sent with `addCommand()` never is                      |
+| before 6.4 | the cluster client has no scan iterators                                                                                                                                                                             |
+| before 6.2.1 | a RESP3 double is added up digit by digit, often an ulp or more off: `0.30000000000000004` reads as `0.3000000000000001`                                                                                             |
+| before 6.3 | a cluster key whose first hash tag is empty can fail with `MOVED` ([cluster mocks](#cluster-mocks))                                                                                                                  |
+| before 6.2 | `hScanValuesIterator()` yields the fields, not the values                                                                                                                                                            |
+
 Like a real client, the facade opens at node-redis' default protocol (RESP3
 on node-redis 6) unless given `RESP`. `duplicate()` copies that option, and
 the facade's pub/sub session always runs at the client's current protocol,
@@ -554,8 +570,9 @@ defaults, and `sendCommand(args, options)` takes them for one call. As in
 node-redis, a cluster's `withCommandOptions()` replaces the options where the
 standalone client's adds to them. An `abortSignal` aborted before the
 `setImmediate` that follows the call rejects the command with `AbortError`, and
-the command is not run; a later abort changes nothing. `timeout` and `asap` are
-accepted and change nothing:
+the command is not run; a later abort changes nothing. A `multi()` takes the
+options too: an abort drops the whole batch. `timeout` and `asap` are accepted
+and change nothing, and node-redis 6.4's `rejectInFlight` is not supported:
 
 ```typescript
 import { RESP_TYPES } from 'redis'
@@ -594,11 +611,6 @@ commands still run. On a cluster the whole pipeline goes to one node, and a key
 of another node rejects with its `MOVED`. The queue is kept, so calling `exec()`
 or `execAsPipeline()` again runs it again. `multi().discard()` is the facade's own
 and ends that `multi()`.
-
-RESP3 doubles go through node-redis' digit-by-digit parsing, which is not always
-the nearest number: a score of `0.30000000000000004` reads as
-`0.3000000000000001`. At RESP2 node-redis parses scores exactly, and so does the
-facade.
 
 `zRange()` and `zRangeWithScores()` take node-redis' `{ BY, REV, LIMIT }`
 options and send them the way node-redis does, so `zRange(key, 5, 2, { BY:
@@ -697,22 +709,42 @@ emit `'disconnect'` (never `'end'`) once per close *call* — after `quit()` and
 `disconnect()` return but before their promise settles, and in-line from the
 synchronous `destroy()` — and a redundant close is a silent no-op rather than a
 throw. `quit()` closes each node's client gracefully, so commands already sent
-finish first, a blocked one included. The one deliberate deviation is that a
-command issued on a closed cluster throws `ClientClosedError`, where real
-node-redis v6 crashes with an internal `TypeError` from its own reset slot map.
+finish first, a blocked one included. A command issued on a closed cluster
+throws `ClientClosedError`, as in node-redis from 6.2 on (before, it crashes
+with an internal `TypeError` from its own reset slot map); so does `scan()`,
+where node-redis says `SCAN: no master nodes available`.
 
-Pass `cluster` for a cluster facade; keyed commands route by slot in-process.
-Routing keys come from `CommandExecutor.plan()` — the same extraction
-`ClusterPolicy` uses — so multi-key commands (`MSET`, `RENAME`), numkeys-prefixed
-ones (`EVAL`, `ZUNIONSTORE`) and STORE targets all reach the right node, and a
-key set spanning slots is refused with `CROSSSLOT`. A key whose first hash tag is
-empty can fail with `MOVED`, as in node-redis, which hashes it unlike the server
-(see [Cluster mocks](#cluster-mocks)).
+#### node-redis cluster commands
+
+Pass `cluster` for a cluster facade. As in node-redis 6.2 and later, whose own
+routing code it runs, a command goes to the nodes its policy names:
+
+- A command with keys goes to the owner of the first one's slot.
+- `MGET`, `MSET`, `DEL`, `UNLINK`, `EXISTS` and `TOUCH` with keys of several
+  slots are split into one command per slot and their replies merged, so they do
+  not fail with `CROSSSLOT`, and are not atomic. Any other command whose keys
+  span slots (`MSETNX`, `RENAME`, `SUNION`, ...) is refused with it, and so is
+  `MGET` in a `multi()`.
+- Cluster-wide commands go to every master (`DBSIZE`, `KEYS`, `FLUSHALL`,
+  `PING`, `SCRIPT EXISTS`, `WAIT`, ...) or every node (`CONFIG SET`,
+  `SCRIPT LOAD`, `SCRIPT FLUSH`, ...), with one reply made of theirs: the sum for
+  `DBSIZE`, all the keys for `KEYS`.
+- `SCAN` walks the masters one after the other. Its cursors are the client's own,
+  so any other one is refused by the client: `SCAN: unknown cursor "7". ...`.
+- Any other command without a key (`INFO`, `CLUSTER MYID`, `PUBSUB`, ...) goes to
+  one node, another one each time, whatever `firstKey` it is sent with.
+  node-redis starts at a random node, the facade at the first master.
+
+To see the answer of one server (its `CROSSSLOT`, its `DBSIZE`, its own cursors),
+send the command to a node: `(await cluster.nodeClient(node)).sendCommand(args)`.
+With node-redis 6.0 and 6.1 installed the facade sends each command to one node,
+as those do: a multi-key one across slots fails with `CROSSSLOT`, and a keyless
+one goes to `firstKey`'s owner when it has one.
 
 The cluster facade has node-redis' cluster surface too:
-`sendCommand(firstKey, isReadonly, args)` (a keyed command runs on the owner
-of its own keys, where a real client following `MOVED` ends up; a keyless one
-on `firstKey`'s owner), `masters` (`{ id, host, port, address, readonly }`
+`sendCommand(firstKey, isReadonly, args)` (with a `firstKey` of another node than
+the command's keys it fails with `MaxCommandRedirectionsError`, as in
+node-redis), the scan iterators, `masters` (`{ id, host, port, address, readonly }`
 nodes, at synthetic ports from 7000 that nothing listens on), `slots` (16384
 `{ master }` shards), `nodeByAddress`, `nodeClient(node)`, `isOpen`, `close()`, `multi(routing?)` (the transaction runs on the owner of
 `routing`, else of the first queued command's key), and a synchronous
