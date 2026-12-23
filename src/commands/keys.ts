@@ -285,7 +285,7 @@ const expireOptionsSchema = t.custom<ExpireOptions>((input, index, ctx) => {
       continue
     }
 
-    throw errors.unsupportedOption(token)
+    throw errors.unsupportedOption(input[cursor]!)
   }
 
   return { value: options, nextIndex: cursor }

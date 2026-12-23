@@ -950,8 +950,13 @@ export function redisValueToLuaReply(
       return bigNumberBytes(value)
     case 'verbatim':
       return value.value
-    case 'array':
-      return value.items.map(toLua)
+    case 'array': {
+      // Real servers hand the script the array, and nothing raises. The engine
+      // raises for an error at any depth, even from `redis.pcall`, so the
+      // script gets the error itself (#540).
+      const error = value.items.find(item => item.kind === 'error')
+      return error ? toLua(error) : value.items.map(toLua)
+    }
     case 'set':
       return value.items.map(toLua)
     case 'map':
