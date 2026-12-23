@@ -17,7 +17,7 @@ shapes; see the gate matrix in [Compatibility Profiles](API.md#compatibility-pro
 - [x] `QUIT` - Close the connection once `+OK` is written. With that reply dropped (`CLIENT REPLY OFF` / `SKIP`) and no earlier one still to be written, real servers never close, and neither does the mock: see `CLIENT REPLY`
 - [x] `POST` / `Host:` - Redis 6.2 only, where the cross-protocol guard is two commands that drop the connection without a reply; on every other profile they are no commands, and the failed lookup drops the connection the same way
 - [x] `SELECT index` - Change the selected database
-- [x] `RESET` - Reset connection state (auth, MULTI/WATCH, RESP version, db, cluster read-only flag, client name) to defaults
+- [x] `RESET` - Reset connection state (auth, MULTI/WATCH, RESP version, db, cluster read-only flag, client name, `CLIENT NO-TOUCH`, and from Redis 7.2 / Valkey 7.2 `CLIENT NO-EVICT`) to defaults; the `CLIENT SETINFO` attributes and `CLIENT CAPA` stay
 - [x] `HELLO [protover [AUTH username password] [SETNAME clientname]]` - Switch protocol (RESP2/3), optionally authenticate and set the connection name in one round trip; reports the current cluster node role, and from Valkey 8.1 the `availability-zone` parameter when it is set
 
 #### AUTH
@@ -47,7 +47,8 @@ shapes; see the gate matrix in [Compatibility Profiles](API.md#compatibility-pro
 
 - [x] `CLIENT GETNAME` - Get the connection name
 - [x] `CLIENT SETNAME connection-name` - Set the connection name; empty clears it, and non-empty names must contain only printable non-space ASCII bytes
-- [x] `CLIENT SETINFO LIB-NAME|LIB-VER value` - Record client library metadata
+- [x] `CLIENT SETINFO LIB-NAME|LIB-VER value` - Record client library metadata; empty clears it, and a value must contain only printable non-space ASCII bytes. Redis 7.2+ / Valkey 7.2+
+- [x] `CLIENT CAPA capability [capability ...]` - Valkey 8.0+: declare what the client supports. `redirect` shows as `capa=r` from Valkey 8.1; any other name is ignored. Divergence: a real standalone replica answers such a client's reads (without `READONLY`) and writes with `-REDIRECT host:port`; this server never becomes a replica (see `REPLICAOF`), so nothing is redirected
 - [x] `CLIENT ID` - Return the connection's ID
 - [x] `CLIENT INFO` - Return a single `key=value` line for the current connection
 - [x] `CLIENT LIST [TYPE type | ID client-id [client-id ...]]` - Return one `key=value` line per active client connected to the current server node, or per client of that type or with those ids. From Valkey 8.1 (`valkey-9.0` profile) it takes the `CLIENT KILL` filters below instead, combined, with `SKIPME` off by default
@@ -61,7 +62,7 @@ shapes; see the gate matrix in [Compatibility Profiles](API.md#compatibility-pro
   unknown command), and `flags`, `multi`, `watch`, `idle` follow the
   connection (`P`, `x`, `b`, `t`, `R`, `B`, `d`, `c`, `r`, `e`, `T`), `redir` CLIENT TRACKING's redirect. Buffer, memory and network
   counters read 0. On RESP3 both replies are `txt` verbatim strings.
-- [x] `CLIENT KILL ip:port | [ID client-id] [ADDR ip:port] [LADDR ip:port] [USER username] [TYPE type] [MAXAGE seconds] [SKIPME YES|NO]` - Close matching client connections. A blocked victim is not served any more; a client that kills itself inside `MULTI` gets the `EXEC` reply up to the kill, under a header that counts every command. `MAXAGE` is accepted for Redis 7.4+ / Valkey 8.0+ profiles, `TYPE primary` and the id list of Valkey 8.1+ (`ID id [id ...]`) on Valkey only. Valkey 9.0 adds `NAME`, `IDLE seconds`, `FLAGS`, `DB`, `IP`, `LIB-NAME`, `LIB-VER` and `CAPA`, and a `NOT-` form of every filter but `MAXAGE`, `IDLE` and `SKIPME`; no client has a capability, as `CLIENT CAPA` is not implemented
+- [x] `CLIENT KILL ip:port | [ID client-id] [ADDR ip:port] [LADDR ip:port] [USER username] [TYPE type] [MAXAGE seconds] [SKIPME YES|NO]` - Close matching client connections. A blocked victim is not served any more; a client that kills itself inside `MULTI` gets the `EXEC` reply up to the kill, under a header that counts every command. `MAXAGE` is accepted for Redis 7.4+ / Valkey 8.0+ profiles, `TYPE primary` and the id list of Valkey 8.1+ (`ID id [id ...]`) on Valkey only. Valkey 9.0 adds `NAME`, `IDLE seconds`, `FLAGS`, `DB`, `IP`, `LIB-NAME`, `LIB-VER` and `CAPA`, and a `NOT-` form of every filter but `MAXAGE`, `IDLE` and `SKIPME`
 - [x] `CLIENT NO-EVICT ON|OFF` - Toggle the current connection's no-eviction flag
 - [x] `CLIENT NO-TOUCH ON|OFF` - Toggle the current connection's no-touch flag (`T` in `CLIENT INFO`); Redis 7.2+ / Valkey 7.2+. There is no LRU/LFU state, so it has no other effect
 - [x] `CLIENT PAUSE timeout [WRITE|ALL]` / `CLIENT UNPAUSE` - Server-wide pause: commands of every client but a MONITOR connection are postponed (not refused) until the timeout or UNPAUSE; `WRITE` holds back write and may-replicate commands (and an `EXEC` that queued one), `ALL` (the default) every command, `CLIENT UNPAUSE` included. A new pause keeps the later end time and the stricter mode

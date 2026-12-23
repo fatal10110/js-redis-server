@@ -259,6 +259,8 @@ export type FeatureId =
   | 'info.blocked-failures-counted'
   | 'info.unblocked-rejected'
   | 'scan.type-without-lookup'
+  | 'client.capa'
+  | 'client.reset-clears-no-evict'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

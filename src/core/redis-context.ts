@@ -81,6 +81,8 @@ export type ClientAttributes = {
   libraryVersion: Buffer | null
   noEvict: boolean
   noTouch: boolean
+  /** CLIENT CAPA redirect; nothing unsets it. */
+  redirectCapable: boolean
   /** The client's commands that are blocked on keys. */
   readonly blockedCommands: Set<UnblockableCommand>
   /**

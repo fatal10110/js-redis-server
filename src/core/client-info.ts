@@ -1,6 +1,7 @@
 import type { ClientTrackingTable } from '../state/client-tracking'
 import type { CompatibilityProfile } from './compatibility'
 import type { RedisClientSession } from './redis-context'
+import { asCString } from './subcommand-errors'
 
 /**
  * One CLIENT LIST / CLIENT INFO line, field for field as `catClientInfoString`
@@ -15,7 +16,8 @@ export function clientInfoLine(
   tracking: ClientTrackingTable,
   now: number,
 ): string {
-  const { name, libraryName, libraryVersion } = session.attributes
+  const { name, libraryName, libraryVersion, redirectCapable } =
+    session.attributes
   const redis7 = profile.has('client.list.redis7-fields')
   const fields = [
     `id=${session.clientId}`,
@@ -28,7 +30,7 @@ export function clientInfoLine(
     `flags=${clientFlags(session, tracking)}`,
   ]
   if (profile.has('client.list.capa')) {
-    fields.push('capa=')
+    fields.push(`capa=${redirectCapable ? 'r' : ''}`)
   }
   fields.push(
     `db=${session.selectedDatabase}`,
@@ -61,8 +63,8 @@ export function clientInfoLine(
   }
   if (profile.has('client.setinfo')) {
     fields.push(
-      `lib-name=${libraryName?.toString() ?? ''}`,
-      `lib-ver=${libraryVersion?.toString() ?? ''}`,
+      `lib-name=${cStringText(libraryName)}`,
+      `lib-ver=${cStringText(libraryVersion)}`,
     )
   }
   if (profile.has('client.list.io-thread')) {
@@ -73,6 +75,11 @@ export function clientInfoLine(
   }
 
   return fields.join(' ')
+}
+
+/** An attribute as the line's `%s` prints it: up to the first NUL. */
+function cStringText(attribute: Buffer | null): string {
+  return attribute === null ? '' : asCString(attribute).toString()
 }
 
 /**

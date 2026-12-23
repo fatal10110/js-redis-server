@@ -32,7 +32,7 @@ function omitted(container: string, subcommands: string): string[] {
  * because this package does not implement the subcommand (#864).
  */
 const MOCK_OMITS = new Set([
-  ...omitted('client', 'capa import-source'),
+  ...omitted('client', 'import-source'),
   ...omitted(
     'cluster',
     'addslots addslotsrange bumpepoch cancelslotmigrations count-failure-reports delslots delslotsrange failover flushslots forget getslotmigrations help links meet migrateslots myshardid replicas reset saveconfig set-config-epoch slaves syncslots',

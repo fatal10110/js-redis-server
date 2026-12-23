@@ -185,6 +185,7 @@ export class ClientSession implements RedisClientSession {
     libraryVersion: null,
     noEvict: false,
     noTouch: false,
+    redirectCapable: false,
     blockedCommands: new Set(),
     replicationOffset: 0,
     reply: { off: false, skip: false, skipNext: false },

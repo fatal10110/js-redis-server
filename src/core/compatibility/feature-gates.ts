@@ -1215,4 +1215,10 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // The no-ACL-file error of SAVE and LOAD without `Redis` in it
   // (valkey@8.0.0 acl.c:2966; valkey@7.2.5 acl.c:2890 still has it).
   'acl.valkey-file-wording': { valkey: '8.0.0' },
+  // CLIENT CAPA (valkey@8.0.0 networking.c:4014-4020); no Redis has it (#842).
+  'client.capa': { valkey: '8.0.0' },
+  // RESET turns CLIENT NO-EVICT off (redis@7.2.0 networking.c:1543); 7.0 keeps
+  // it (redis@7.0.15 networking.c:1576). Probed on redis-server 7.0.15, 7.2.4,
+  // 7.4.4, 8.0.0 and valkey-server 8.0.0, 9.0.0 (#810).
+  'client.reset-clears-no-evict': { redis: '7.2.0', valkey: '7.2.0' },
 }
