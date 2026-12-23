@@ -2095,6 +2095,18 @@ export const REDIS_80: Readonly<Record<string, CommandTableEntry>> = {
       },
     ],
   },
+  vsim: {
+    flags: ['readonly', 'module'],
+    categories: [],
+    keySpecs: [
+      {
+        flags: ['RW', 'access', 'update'],
+        beginSearchIndex: 1,
+        lastKey: 0,
+        keyStep: 1,
+      },
+    ],
+  },
   wait: {
     flags: ['blocking'],
     categories: ['@slow', '@blocking', '@connection'],
@@ -2604,6 +2616,7 @@ export const REDIS_74: CommandTableDelta = {
   vrandmember: null,
   vrem: null,
   vsetattr: null,
+  vsim: null,
 }
 
 export const REDIS_72: CommandTableDelta = {

@@ -992,7 +992,7 @@ approximate/exact similarity search. Gated behind the `redis-8.0`+ profiles
 (Valkey has no vector set type).
 
 - [x] `VADD key [REDUCE dim] <FP32 | VALUES num> vector element [CAS] [NOQUANT | Q8 | BIN] [EF build-exploration-factor] [SETATTR attributes] [M numlinks]` - Add an element with its vector
-- [ ] `VSIM key <ELE element | FP32 vector | VALUES num vector> [WITHSCORES] [COUNT num] [EF search-exploration-factor] [FILTER expression] [FILTER-EF max-filtering-effort] [TRUTH] [NOTHREAD]` - Search for similar elements
+- [x] `VSIM key <ELE element | FP32 vector | VALUES num vector> [WITHSCORES] [COUNT num] [EPSILON distance] [EF search-exploration-factor] [FILTER-EF max-filtering-effort] [TRUTH] [NOTHREAD]` - Search for similar elements (`FILTER expression` is not implemented: a syntax error)
 - [x] `VREM key element` - Remove an element
 - [x] `VCARD key` - Return the number of elements
 - [x] `VDIM key` - Return the vector dimension
@@ -1014,6 +1014,16 @@ approximate/exact similarity search. Gated behind the `redis-8.0`+ profiles
 - `DUMP` writes each element as a node without links, which a real server loads
   and holds as unconnected elements; `RESTORE` takes a real server's payload and
   drops its links.
+- `VSIM` always compares the query with every element, what a real server does
+  with `TRUTH`; the scores are its float32 results. Without `TRUTH` a real
+  server searches the graph, so the order of equal scores can differ there, and
+  a large set may miss an element. `EF` counts only among equal scores, as with
+  `TRUTH`; `NOTHREAD` changes nothing.
+- `VSIM` follows redis-server 8.0.0, where `EPSILON` is the largest distance (0
+  to 2) and `WITHATTRIBS` is a syntax error. From 8.0.3 a real server has
+  `WITHATTRIBS`, and from 8.0.4 it compares `EPSILON` with half the distance.
+- A `COUNT` or `EF` too large to allocate crashes redis-server 8.0.0; here it is
+  no limit.
 - As on a real server the commands publish no keyspace events (only `new` for a
   key they create and `keymiss` for a read that finds none), a write command
   dirties a `WATCH` on its key even when it changes nothing, `COPY` answers
