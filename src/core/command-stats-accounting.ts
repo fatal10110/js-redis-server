@@ -15,7 +15,7 @@ export interface CommandStatsAccount {
   finish(result: RedisResult): void
 }
 
-/** Their reply is a script's value, which can hold errors at any depth. */
+/** Their errors can be ones a `redis.call` got, which are counted already. */
 const SCRIPT_COMMANDS: ReadonlySet<string> = new Set([
   'eval',
   'eval_ro',
@@ -49,6 +49,8 @@ export function accountCommandStats(
 ): CommandStatsAccount {
   const { stats, profile } = ctx.server
   const isScript = SCRIPT_COMMANDS.has(plan.definition.name)
+  // The errors inside EXEC's reply are the queued commands' own.
+  const isExec = plan.definition.name === 'exec'
   const reexecutes = profile.has('blocking.reexecute-on-wake')
   let ran = false
   let resumedAt = 0n
@@ -61,7 +63,7 @@ export function accountCommandStats(
   }
 
   const countErrors = (value: RedisValue) => {
-    for (const error of errorsIn(value, isScript ? Infinity : 0)) {
+    for (const error of errorsIn(value, !isExec)) {
       const text = errorText(error)
       if (isScript && passedOn(text, stats.scriptErrors)) {
         stats.command(name).failedCalls++
@@ -180,16 +182,22 @@ function passedOn(text: string, scriptErrors: ReadonlySet<string>): boolean {
   return end !== -1 && scriptErrors.has(text.slice(0, end))
 }
 
-function errorsIn(value: RedisValue, depth: number): ErrorValue[] {
+/**
+ * The errors in a reply: some commands send one inside an array (HPERSIST).
+ * Random picks hold none, and reading `items` would build them all (#706).
+ */
+function errorsIn(value: RedisValue, nested: boolean): ErrorValue[] {
   if (value.kind === 'error') return [value]
-  if (depth === 0) return []
+  if (!nested) return []
   switch (value.kind) {
     case 'array':
+      if (value.picks) return []
+      return value.items.flatMap(item => errorsIn(item, true))
     case 'set':
-      return value.items.flatMap(item => errorsIn(item, depth - 1))
+      return value.items.flatMap(item => errorsIn(item, true))
     case 'map':
       return value.entries.flatMap(entry =>
-        entry.flatMap(v => errorsIn(v, depth - 1)),
+        entry.flatMap(v => errorsIn(v, true)),
       )
     default:
       return []

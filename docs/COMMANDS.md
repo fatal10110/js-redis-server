@@ -131,7 +131,7 @@ unknown-command error.
     - each keyspace line counts the keys with a TTL (`expires`) and gives their exact mean remaining TTL in milliseconds (`avg_ttl`; real Redis reports a sampled estimate that starts at 0), plus the hashes with field TTLs as `subexpiry` on Redis 7.4+ / `keys_with_volatile_items` on Valkey 9.0
   - [x] On RESP3 the reply is a `txt` verbatim string (`=<len>\r\ntxt:...`), as on every real version
   - [x] `commandstats`, `errorstats`, `latencystats` (7.0+) - one line per command or error code since the last `CONFIG RESETSTAT`; a subcommand has its own line from 7.0 (`cmdstat_config|get`). The times are this server's, and the percentiles always 50, 99 and 99.9. Known difference: when a script answers `redis.error_reply()` with the exact text of an error `redis.pcall` gave it, real Redis counts a second error and this server does not
-  - [x] `keysizes` (Redis 8.0) - how many keys of each type have which size
+  - [x] `keysizes` (Redis 8.0) - how many keys of each type have which size. Known difference: the counts of real 8.0.0 drift, below zero too (printed as 2^64 - n), after `APPEND` or `SETRANGE` on a new key, `SPOP` with a count, and a push that serves a `BRPOPLPUSH` blocked on its own key; this server's stay exact
   - [x] `modules` - an empty section; `threads` (Redis 8.0) one line with zeroed counters
   - [x] `default`, `all`, `everything` - the profile's sections in the real order; the last two add `commandstats` and `latencystats`. The sections of the modules bundled with the Redis 8.0 image are not modelled
 

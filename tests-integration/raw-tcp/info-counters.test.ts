@@ -49,8 +49,10 @@ describe(`Raw TCP INFO counters (${testRunner.getBackendName()}, ${activeProfile
   }
 
   function field(text: string, name: string): string | undefined {
-    const escaped = name.replace(/[|]/g, '\\$&')
-    return new RegExp(`^${escaped}:(.*)\r$`, 'm').exec(text)?.[1]
+    return text
+      .split('\r\n')
+      .find(line => line.startsWith(`${name}:`))
+      ?.slice(name.length + 1)
   }
 
   /** `calls,rejected_calls,failed_calls` of a command, if it has a line. */
@@ -243,6 +245,18 @@ describe(`Raw TCP INFO counters (${testRunner.getBackendName()}, ${activeProfile
     )
   })
 
+  test('an error inside the array HPERSIST replies counts (Valkey 9.0)', async () => {
+    if (activeProfile !== 'valkey-9.0') return
+    const key = randomKey()
+    const hpersist = ['HPERSIST', key, 'FIELDS', '1', 'f']
+    const text = await counted('everything', [['SET', key, 'x'], hpersist])
+    await reply('DEL', key)
+    assert.match(text, /\*1\r\n-WRONGTYPE /)
+    assert.strictEqual(calls(text, 'hpersist'), '1,0,1')
+    assert.strictEqual(field(text, 'errorstat_WRONGTYPE'), 'count=1')
+    assert.strictEqual(field(text, 'total_error_replies'), '1')
+  })
+
   test('latencystats has the percentiles of each command that ran', async () => {
     const text = await counted('latencystats', [
       ['PING'],
@@ -293,21 +307,33 @@ describe(`Raw TCP INFO counters (${testRunner.getBackendName()}, ${activeProfile
         (field(section, `db0_distrib_${name}`) ?? '')
           .split(',')
           .filter(bin => bin !== '')
-          .map(bin => bin.split('=') as [string, string]),
+          .map(bin => {
+            const [size, count] = bin.split('=')
+            return [size, BigInt(count)] as const
+          }),
       )
+    // Real 8.0.0's bins can go below zero after other suites' commands, which
+    // prints as 2^64 - n, and one that is back to zero is not printed.
     const added = (name: string) => {
       const old = bins(before, name)
-      return [...bins(after, name)]
-        .map(([bin, n]) => [bin, Number(n) - Number(old.get(bin) ?? 0)])
-        .filter(([, n]) => n !== 0)
-        .map(bin => bin.join('='))
-        .join(',')
+      const now = bins(after, name)
+      const changes: Record<string, number> = {}
+      for (const size of new Set([...old.keys(), ...now.keys()])) {
+        const change = (now.get(size) ?? 0n) - (old.get(size) ?? 0n)
+        if (change !== 0n) changes[size] = Number(BigInt.asIntN(64, change))
+      }
+      return changes
     }
-    assert.strictEqual(added('strings_sizes'), '0=1,1=1,4=1,1K=1')
-    assert.strictEqual(added('lists_items'), '4=1')
-    assert.strictEqual(added('sets_items'), '2=1')
-    assert.strictEqual(added('zsets_items'), '2=1')
-    assert.strictEqual(added('hashes_items'), '1=1')
+    assert.deepStrictEqual(added('strings_sizes'), {
+      0: 1,
+      1: 1,
+      4: 1,
+      '1K': 1,
+    })
+    assert.deepStrictEqual(added('lists_items'), { 4: 1 })
+    assert.deepStrictEqual(added('sets_items'), { 2: 1 })
+    assert.deepStrictEqual(added('zsets_items'), { 2: 1 })
+    assert.deepStrictEqual(added('hashes_items'), { 1: 1 })
     assert.doesNotMatch(after, /stream/)
   })
 })
