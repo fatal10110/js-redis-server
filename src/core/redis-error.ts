@@ -403,8 +403,12 @@ export const errors = Object.freeze({
     new RedisCommandError(
       'GT and LT options at the same time are not compatible',
     ),
-  unsupportedOption: (option: string) =>
-    new RedisCommandError(`Unsupported option ${option}`),
+  unsupportedOption: (option: Buffer) =>
+    new RedisCommandError(
+      textOrBytes(
+        Buffer.concat([Buffer.from('Unsupported option '), echoed(option)]),
+      ),
+    ),
   zaddIncrPair: () =>
     new RedisCommandError(
       'INCR option supports a single increment-element pair',
