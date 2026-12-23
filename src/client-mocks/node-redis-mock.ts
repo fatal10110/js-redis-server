@@ -3106,7 +3106,10 @@ export class NodeRedisMockCluster extends CommandRunner {
    * args, options?)`. Like the command methods it follows the command's
    * policies ({@link dispatch}), so `firstKey` does not send a keyless command
    * to a node of choice: use {@link nodeClient}. A keyed command runs on the
-   * owner of its own keys. With `useReplicas`, `isReadonly` lets a replica
+   * owner of `firstKey`, and rejects with `MaxCommandRedirectionsError` when
+   * another node owns its keys; without a `firstKey` it runs on the owner of
+   * its own keys. A multi-key command split per slot (`MGET`, `DEL`, ...) goes
+   * by its own keys either way. With `useReplicas`, `isReadonly` lets a replica
    * serve it; `options` go over the client's command options.
    */
   async sendCommand(
@@ -3725,9 +3728,9 @@ export class NodeRedisMockCluster extends CommandRunner {
    *  - Every `RedisCommandError` out of `plan()` means "no keys we can route
    *    on" — an unregistered name, or an argument list the schema rejects.
    *    True while no registered command declares keys it cannot extract. Such
-   *    a command goes to the first master and the normal pipeline turns it
-   *    into the canonical error reply, exactly as the standalone client does,
-   *    rather than growing a second error path here.
+   *    a command without a `firstKey` goes to the next node in turn, and the
+   *    normal pipeline turns it into the canonical error reply, exactly as the
+   *    standalone client does, rather than growing a second error path here.
    *
    * Planning is not free — `session.execute` plans the command again, so a
    * cluster command pays two schema parses. A `routingKeysFor()` seam on the
