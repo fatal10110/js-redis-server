@@ -814,6 +814,30 @@ function luaVersionNum(version: string): number {
 }
 
 /**
+ * What a 6.2 script gets for a verbatim reply after `redis.setresp(3)` (#838).
+ * `redisProtocolToLuaType` has no case for one there and pushes nothing
+ * (redis@6.2.14:src/scripting.c:235-246), so Lua takes the function the script
+ * called, `redis.call` or `redis.pcall`, as the call's result. The engine
+ * (lua-redis-wasm 2.1.0) cannot hand a script a function, so it gets this
+ * table, marked by a format no command sends and without the text, which 6.2
+ * scripts cannot reach. {@link luaReplyToRedisValue} knows it by the mark and
+ * answers the null a returned function is. The engine keeps a format of three
+ * bytes as it is, but not a NUL in it.
+ */
+const CALLED_FUNCTION = {
+  verbatim_string: { format: Buffer.from('\x01fn'), string: Buffer.alloc(0) },
+}
+
+function isCalledFunction(value: ReplyValue): boolean {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    'verbatim_string' in value &&
+    value.verbatim_string.format.equals(CALLED_FUNCTION.verbatim_string.format)
+  )
+}
+
+/**
  * Converts a script's return value (or a rendered script error) to a reply.
  * `profile` is the server's: before 7.0 a returned `{big_number=}` or
  * `{verbatim_string=}` table is not a typed reply but an ordinary table with
@@ -821,7 +845,8 @@ function luaVersionNum(version: string): number {
  * (`script.big-number-verbatim-returns`). The engine converts those tables on
  * every profile and drops the rest of the table, so a 6.2 table that also has
  * an array part or a `set`/`map` field is not reproduced. Without a profile
- * the 7.0+ conversion applies.
+ * the 7.0+ conversion applies. {@link CALLED_FUNCTION} is the exception: 6.2
+ * sends a returned function as a null.
  */
 export function luaReplyToRedisValue(
   value: ReplyValue,
@@ -871,7 +896,7 @@ export function luaReplyToRedisValue(
     profile &&
     !profile.has('script.big-number-verbatim-returns')
   ) {
-    return RedisValue.array([])
+    return isCalledFunction(value) ? RedisValue.null() : RedisValue.array([])
   }
 
   if ('big_number' in value) {
@@ -1086,7 +1111,7 @@ export function redisValueToLuaReply(
 ): ReplyValue {
   const toLua = (item: RedisValue) => redisValueToLuaReply(item, resp, profile)
   if (resp === 3) {
-    const typed = resp3TypedLuaReply(value, toLua)
+    const typed = resp3TypedLuaReply(value, toLua, profile)
     if (typed !== undefined) {
       return typed
     }
@@ -1154,10 +1179,14 @@ export function redisValueToLuaReply(
  * (SMEMBERS, SINTER, SUNION, SDIFF, SPOP with a count) and `verbatim` (INFO)
  * are reachable. No command a script may call emits `boolean` or `big-number`
  * yet, so those branches just mirror `encodeResp3` for when one does.
+ *
+ * Before 7.0 a verbatim string is {@link CALLED_FUNCTION}; without a profile
+ * the 7.0+ table applies.
  */
 function resp3TypedLuaReply(
   value: RedisValue,
   toLua: (item: RedisValue) => ReplyValue,
+  profile: DoubleFormatProfile | undefined,
 ): ReplyValue | undefined {
   switch (value.kind) {
     case 'double':
@@ -1167,6 +1196,9 @@ function resp3TypedLuaReply(
     case 'big-number':
       return { big_number: bigNumberBytes(value) }
     case 'verbatim':
+      if (profile && !profile.has('script.big-number-verbatim-returns')) {
+        return CALLED_FUNCTION
+      }
       return {
         verbatim_string: {
           format: verbatimFormatBytes(value),

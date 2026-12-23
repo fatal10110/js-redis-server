@@ -415,7 +415,8 @@ After `redis.setresp(3)` a set reply (`SMEMBERS`, `SINTER`, `SUNION`,
 `SDIFF`, `SPOP` with a count) reaches the script as a `{set=…}` table, as in
 Redis. The script gaps that still need Lua engine work (6.2's error handler, `redis.call` number arguments on
 6.2 / 7.0, `set_repl` / `replicate_commands`, an error inside an array reply,
-which Valkey 9.0's `HPERSIST` gives for a wrong type) are tracked in
+which Valkey 9.0's `HPERSIST` gives for a wrong type, and the function a 6.2
+script gets for a verbatim reply after `redis.setresp(3)`) are tracked in
 [#540](https://github.com/fatal10110/js-redis-server/issues/540).
 
 `createIoredisMock` drives the real `ioredis` you installed, and creates it

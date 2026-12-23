@@ -260,6 +260,9 @@ export const setbitCommand = defineCommand({
 
 type GetBitArgs = { key: Buffer; offset: Buffer }
 
+const getBitOffset = (args: GetBitArgs, ctx: RedisExecutionContext) =>
+  parseBitOffset(args.offset, ctx.server.protoMaxBulkLen, 'read')
+
 export const getbitCommand = defineCommand({
   name: 'getbit',
   schema: t.custom(
@@ -276,12 +279,9 @@ export const getbitCommand = defineCommand({
   ),
   flags: ['readonly', 'fast'],
   keys: args => [args.key],
+  checkBeforeLookup: getBitOffset,
   execute: (args, ctx) => {
-    const offset = parseBitOffset(
-      args.offset,
-      ctx.server.protoMaxBulkLen,
-      'read',
-    )
+    const offset = getBitOffset(args, ctx)
     const existing = ensureStringOrMissing(ctx.db, args.key)
     if (!existing) {
       return integer(0)
@@ -770,17 +770,18 @@ function applyOverflow(
   return ((((value - min) % range) + range) % range) + min
 }
 
+/**
+ * Validated here, not in the schema: a field offset is bounded by the live
+ * `proto-max-bulk-len`, and the whole list is rejected before anything runs.
+ */
+const bitFieldOps = (args: BitFieldArgs, ctx: RedisExecutionContext) =>
+  parseBitFieldOps(args.tokens, args.readonly, ctx.server.protoMaxBulkLen)
+
 function executeBitField(
   args: BitFieldArgs,
   ctx: RedisExecutionContext,
 ): RedisResult {
-  // Validated here, not in the schema: a field offset is bounded by the live
-  // `proto-max-bulk-len`, and the whole list is rejected before anything runs.
-  const ops = parseBitFieldOps(
-    args.tokens,
-    args.readonly,
-    ctx.server.protoMaxBulkLen,
-  )
+  const ops = bitFieldOps(args, ctx)
 
   const existing = ensureStringOrMissing(ctx.db, args.key)
   const hasWrite = ops.some(op => op.kind !== 'GET')
@@ -855,7 +856,7 @@ function executeBitField(
 
 // Only the key is resolved here — Redis checks BITFIELD's arity before the
 // command runs and everything else inside it, so the operation list is carried
-// through as raw tokens and validated by `executeBitField`.
+// through as raw tokens and validated by `bitFieldOps`.
 function bitFieldSchema(readonly: boolean): CommandSchema<BitFieldArgs> {
   return t.custom(
     { min: 1, keys: [0] },
@@ -879,6 +880,7 @@ export const bitfieldCommand = defineCommand({
   schema: bitFieldSchema(false),
   flags: ['write', 'denyoom'],
   keys: args => [args.key],
+  checkBeforeLookup: bitFieldOps,
   execute: executeBitField,
 })
 
@@ -888,6 +890,7 @@ export const bitfieldRoCommand = defineCommand({
   schema: bitFieldSchema(true),
   flags: ['readonly', 'fast'],
   keys: args => [args.key],
+  checkBeforeLookup: bitFieldOps,
   execute: executeBitField,
 })
 

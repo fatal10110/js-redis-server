@@ -1,6 +1,10 @@
 import { describe, test } from 'node:test'
 import assert from 'node:assert'
-import { redisValueToLuaReply } from '../src/core/lua-runtime'
+import { resolveCompatibilityProfile } from '../src/core/compatibility'
+import {
+  luaReplyToRedisValue,
+  redisValueToLuaReply,
+} from '../src/core/lua-runtime'
 import { RedisValue } from '../src/core/redis-value'
 
 /**
@@ -31,6 +35,22 @@ describe('redisValueToLuaReply', () => {
       redisValueToLuaReply(RedisValue.verbatim('txt', b('hi')), 3),
       { verbatim_string: { format: b('txt'), string: b('hi') } },
     )
+  })
+
+  test('a RESP3 verbatim comes back from a 6.2 script as a null (#838)', () => {
+    const verbatim = RedisValue.verbatim('txt', b('hi'))
+    for (const [name, expected] of [
+      ['redis-6.2', RedisValue.null()],
+      ['redis-7.0', RedisValue.verbatim(b('txt'), b('hi'))],
+    ] as const) {
+      const profile = resolveCompatibilityProfile(name)
+      const reply = redisValueToLuaReply(verbatim, 3, profile)
+      assert.deepStrictEqual(luaReplyToRedisValue(reply, profile), expected)
+      assert.deepStrictEqual(
+        redisValueToLuaReply(verbatim, 2, profile),
+        b('hi'),
+      )
+    }
   })
 
   test('RESP2 flattens the same kinds', () => {
