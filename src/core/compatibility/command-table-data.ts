@@ -519,6 +519,10 @@ export const REDIS_80: Readonly<Record<string, CommandTableEntry>> = {
       { flags: ['RO', 'access'], beginSearchIndex: 1, lastKey: 0, keyStep: 1 },
     ],
   },
+  failover: {
+    flags: ['admin', 'noscript', 'stale'],
+    categories: ['@admin', '@slow', '@dangerous'],
+  },
   fcall: {
     flags: [
       'noscript',
@@ -1458,6 +1462,10 @@ export const REDIS_80: Readonly<Record<string, CommandTableEntry>> = {
       { flags: ['OW', 'insert'], beginSearchIndex: 2, lastKey: 0, keyStep: 1 },
     ],
   },
+  replicaof: {
+    flags: ['admin', 'noscript', 'stale', 'no_async_loading'],
+    categories: ['@admin', '@slow', '@dangerous'],
+  },
   reset: {
     flags: ['noscript', 'loading', 'stale', 'fast', 'no_auth', 'allow_busy'],
     categories: ['@fast', '@connection'],
@@ -1475,6 +1483,10 @@ export const REDIS_80: Readonly<Record<string, CommandTableEntry>> = {
     keySpecs: [
       { flags: ['OW', 'update'], beginSearchIndex: 1, lastKey: 0, keyStep: 1 },
     ],
+  },
+  role: {
+    flags: ['noscript', 'loading', 'stale', 'fast'],
+    categories: ['@admin', '@fast', '@dangerous'],
   },
   rpop: {
     flags: ['write', 'fast'],
@@ -1669,6 +1681,10 @@ export const REDIS_80: Readonly<Record<string, CommandTableEntry>> = {
     flags: ['readonly', 'fast'],
     categories: ['@read', '@set', '@fast'],
     keySpecs: [{ flags: ['RO'], beginSearchIndex: 1, lastKey: 0, keyStep: 1 }],
+  },
+  slaveof: {
+    flags: ['admin', 'noscript', 'stale', 'no_async_loading'],
+    categories: ['@admin', '@slow', '@dangerous'],
   },
   slowlog: { flags: [], categories: ['@slow'] },
   'slowlog|get': {
@@ -1898,6 +1914,16 @@ export const REDIS_80: Readonly<Record<string, CommandTableEntry>> = {
   unwatch: {
     flags: ['noscript', 'loading', 'stale', 'fast', 'allow_busy'],
     categories: ['@fast', '@transaction'],
+  },
+  wait: {
+    flags: ['blocking'],
+    categories: ['@slow', '@blocking', '@connection'],
+    tips: ['request_policy:all_shards', 'response_policy:agg_min'],
+  },
+  waitaof: {
+    flags: ['blocking'],
+    categories: ['@slow', '@blocking', '@connection'],
+    tips: ['request_policy:all_shards', 'response_policy:agg_min'],
   },
   watch: {
     flags: ['noscript', 'loading', 'stale', 'fast', 'allow_busy'],
@@ -2407,6 +2433,8 @@ export const REDIS_72: CommandTableDelta = {
       { flags: ['RO', 'access'], beginSearchIndex: 2, lastKey: -1, keyStep: 1 },
     ],
   },
+  wait: { flags: [], categories: ['@slow', '@connection'] },
+  waitaof: { flags: ['noscript'], categories: ['@slow', '@connection'] },
 }
 
 export const REDIS_70: CommandTableDelta = {
@@ -2426,6 +2454,8 @@ export const REDIS_70: CommandTableDelta = {
   msetnx: { tips: ['request_policy:multi_shard', 'response_policy:agg_min'] },
   randomkey: { tips: ['request_policy:all_shards', 'nondeterministic_output'] },
   scan: { tips: ['nondeterministic_output', 'request_policy:special'] },
+  wait: { flags: ['noscript'] },
+  waitaof: null,
 }
 
 export const REDIS_62: CommandTableDelta = {
@@ -2580,7 +2610,9 @@ export const REDIS_62: CommandTableDelta = {
   randomkey: { flags: ['readonly', 'random'] },
   readonly: { flags: ['fast'], categories: ['@keyspace', '@fast'] },
   readwrite: { flags: ['fast'], categories: ['@keyspace', '@fast'] },
+  replicaof: { flags: ['admin', 'noscript', 'stale'] },
   reset: { flags: ['noscript', 'loading', 'stale', 'fast'] },
+  role: { categories: ['@fast', '@dangerous'] },
   save: { flags: ['admin', 'noscript'] },
   scan: { flags: ['readonly', 'random'] },
   script: {
@@ -2598,6 +2630,7 @@ export const REDIS_62: CommandTableDelta = {
   shutdown: { flags: ['admin', 'noscript', 'loading', 'stale'] },
   sinter: { flags: ['readonly', 'sort_for_script'] },
   sintercard: null,
+  slaveof: { flags: ['admin', 'noscript', 'stale'] },
   slowlog: {
     flags: ['admin', 'random', 'loading', 'stale'],
     categories: ['@admin', '@slow', '@dangerous'],
@@ -2623,6 +2656,7 @@ export const REDIS_62: CommandTableDelta = {
   time: { flags: ['random', 'loading', 'stale', 'fast'] },
   ttl: { flags: ['readonly', 'random', 'fast'] },
   unwatch: { flags: ['noscript', 'loading', 'stale', 'fast'] },
+  wait: { categories: ['@keyspace', '@slow'] },
   watch: { flags: ['noscript', 'loading', 'stale', 'fast'] },
   xack: { flags: ['write', 'random', 'fast'] },
   xadd: { flags: ['write', 'denyoom', 'random', 'fast'] },
@@ -2706,6 +2740,14 @@ export const VALKEY_80: CommandTableDelta = {
       { flags: ['OW', 'update'], beginSearchIndex: 1, lastKey: 0, keyStep: 1 },
       { flags: ['RO', 'access'], beginSearchIndex: 2, lastKey: -1, keyStep: 1 },
     ],
+  },
+  wait: {
+    flags: ['blocking'],
+    categories: ['@slow', '@blocking', '@connection'],
+  },
+  waitaof: {
+    flags: ['blocking'],
+    categories: ['@slow', '@blocking', '@connection'],
   },
   watch: {
     flags: ['noscript', 'loading', 'stale', 'fast', 'no_multi', 'allow_busy'],

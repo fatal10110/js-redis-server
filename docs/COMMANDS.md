@@ -316,16 +316,16 @@ Redis 6.2 always runs it.
 
 #### Replication / node role
 
-- [ ] `ROLE` - Return the replication role of the instance (master/replica/sentinel)
-- [ ] `REPLICAOF host port` / `SLAVEOF host port` - Configure replication source (or `NO ONE` to promote)
-- [ ] `WAIT numreplicas timeout` - Block until N replicas acknowledge prior writes, or timeout
-- [ ] `WAITAOF numlocal numreplicas timeout` - Block until AOF fsync acknowledgment (Redis 7.2+)
-- [ ] `FAILOVER [TO host port [FORCE]] [ABORT] [TIMEOUT milliseconds]` - Coordinate a replication failover
-- [ ] `SYNC` / `PSYNC` / `REPLCONF` - Internal replication protocol commands
+- [x] `ROLE` - Return the role of the server: a cluster replica reports its master's address, a cluster master its replicas, a standalone server a master without replicas
+- [x] `REPLICAOF host port` / `SLAVEOF host port` (or `NO ONE`) - Checked and answered with `OK`, but the server stays a master, where a real one becomes a replica; refused in cluster mode
+- [x] `WAIT numreplicas timeout` - Block until N replicas have the client's writes, or the timeout; a cluster master has replicas, which lag by `replicaUpdateDelayMs`
+- [x] `WAITAOF numlocal numreplicas timeout` - Like `WAIT`, for the append-only file (Redis 7.2+ / Valkey 7.2+). Nothing is written to disk: a server with `appendonly yes` counts as synced at once
+- [x] `FAILOVER [TO host port [FORCE]] [ABORT] [TIMEOUT milliseconds]` - Options are checked, then refused as on a real server: without replicas, or in cluster mode
+- [ ] `SYNC` / `PSYNC` / `REPLCONF` - Internal replication protocol commands: not implemented by design
 
-> Not implemented by design: this mock has no replication topology to
-> coordinate. `ROLE` could report a static `master` result cheaply; the rest
-> require an actual replica link.
+> `INFO replication`, `ROLE` and `CLUSTER SHARDS` report one replication offset.
+> It counts the changes a master sent its replicas, where a real server counts
+> bytes, and stays 0 without replicas.
 
 #### SWAPDB
 

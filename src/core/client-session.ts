@@ -185,6 +185,7 @@ export class ClientSession implements RedisClientSession {
     noEvict: false,
     noTouch: false,
     blockedCommands: new Set(),
+    replicationOffset: 0,
     reply: { off: false, skip: false, skipNext: false },
   }
   readonly clientAddress?: string
@@ -1099,6 +1100,21 @@ export class ClientSession implements RedisClientSession {
       }
     }
     holdOwnPushes()
+    // Where the server's replication offset was when the command started;
+    // undefined once it blocked. A blocked command is over for the client's
+    // offset: neither what others write meanwhile nor what serves it counts.
+    // One that CLIENT PAUSE holds back starts when it gets the turn again.
+    let startOffset: number | undefined
+    const endCallOnBlock = () => {
+      if (
+        startOffset === undefined ||
+        this.attributes.blockedCommands.size === 0
+      ) {
+        return
+      }
+      this.rememberReplicationOffset(startOffset)
+      startOffset = undefined
+    }
     const turnAccess: TurnAccess = {
       get: () => turn,
       set: nextTurn => {
@@ -1106,8 +1122,12 @@ export class ClientSession implements RedisClientSession {
         this.ownMonitorLines = nextTurn ? ownLines : null
         if (nextTurn) {
           holdOwnPushes()
+          if (startOffset !== undefined) {
+            startOffset = this.server.replication.offset
+          }
         } else {
           flushOwnPushes()
+          endCallOnBlock()
         }
       },
     }
@@ -1123,6 +1143,8 @@ export class ClientSession implements RedisClientSession {
       this.lastInteraction = Date.now()
       const ctx = this.createExecutionContext(turnAccess)
       const droppedFromStart = dropsReply(this)
+      const wasInTransaction = this.sessionMode === 'transaction'
+      startOffset = this.server.replication.offset
       // CLIENT REPLY OFF / SKIP drop the reply of every command processed,
       // refused ones included, as real Redis checks before writing any reply.
       result = applyClientReplyMode(
@@ -1135,6 +1157,13 @@ export class ClientSession implements RedisClientSession {
       // MULTI, where the flag holds until EXEC or DISCARD is done.
       if (commandName !== 'asking' && this.sessionMode !== 'transaction') {
         this.clusterAskingMode = false
+      }
+      // Not for a command MULTI queued.
+      if (
+        startOffset !== undefined &&
+        (!wasInTransaction || this.sessionMode !== 'transaction')
+      ) {
+        this.rememberReplicationOffset(startOffset)
       }
     } finally {
       this.lastInteraction = Date.now()
@@ -1350,6 +1379,18 @@ export class ClientSession implements RedisClientSession {
    */
   endInput(): void {
     this.inputEnd.abort()
+  }
+
+  /** After a command that started at the server's replication offset `before`. */
+  private rememberReplicationOffset(before: number): void {
+    const { profile, replication } = this.server
+    if (
+      replication.offset === before &&
+      profile.has('replication.client-offset-of-writes')
+    ) {
+      return
+    }
+    this.attributes.replicationOffset = replication.offset
   }
 
   /** Tear down the session: abort in-flight work and reset all per-connection state. */

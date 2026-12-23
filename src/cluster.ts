@@ -12,6 +12,7 @@ import {
   type RedisFunctionLibrary,
   type RedisMutationEvent,
   type RedisScriptCache,
+  type ReplicationState,
   type ScriptCacheChange,
   type Unsubscribe,
 } from './state'
@@ -237,6 +238,7 @@ function createClusterNodeStates(
   availabilityZone?: string,
 ): Map<string, RedisServerState> {
   const states = new Map<string, RedisServerState>()
+  const followedMasters = new Set<RedisServerState>()
 
   for (const node of nodes) {
     states.set(
@@ -264,6 +266,11 @@ function createClusterNodeStates(
       throw new Error(`Replica ${node.id} references missing master state`)
     }
 
+    // Ahead of the first link, so a change is counted before it is sent.
+    if (!followedMasters.has(master)) {
+      followedMasters.add(master)
+      countReplicatedChanges(master)
+    }
     replicationLinks.push(
       ...createReplicationLinks(master, replica, replicaUpdateDelayMs),
     )
@@ -273,12 +280,38 @@ function createClusterNodeStates(
   return states
 }
 
+/** Moves a master's replication offset with each change its replicas get. */
+function countReplicatedChanges(master: RedisServerState): void {
+  const { replication } = master
+  const count = () => replication.moveTo(replication.offset + 1)
+  for (const database of master.databases) {
+    database.subscribe(event => {
+      if (isPropagated(event)) count()
+    })
+  }
+  master.functionRegistry.subscribe(count)
+  if (!master.profile.has('script.load-stays-on-node')) {
+    master.scriptCache.subscribe(count)
+  }
+}
+
+/** Whether real Redis sends its replicas a command for `event`. */
+function isPropagated(event: RedisMutationEvent): boolean {
+  return (
+    !event.unpropagated &&
+    event.type !== 'notify' &&
+    event.type !== 'new' &&
+    event.type !== 'keymiss'
+  )
+}
+
 function createReplicationLinks(
   master: RedisServerState,
   replica: RedisServerState,
   delayMs: number,
 ): ReplicationLink[] {
   const functions = master.functionRegistry
+  const offsets = { master: master.replication, replica: replica.replication }
   return [
     ...master.databases.map((masterDb, index) => {
       const replicaDb = replica.getDatabase(index)
@@ -287,6 +320,7 @@ function createReplicationLinks(
         listener => masterDb.subscribe(listener),
         event => replicaDb.applyReplicated(event),
         delayMs,
+        offsets,
       )
     }),
     // FUNCTION LOAD / DELETE / RESTORE / FLUSH replicate like any write.
@@ -296,10 +330,18 @@ function createReplicationLinks(
         functions.subscribe(() => listener({ libraries: functions.list() })),
       ({ libraries }) => replica.functionRegistry.replaceAll(libraries),
       delayMs,
+      offsets,
     ),
     ...(master.profile.has('script.load-stays-on-node')
       ? []
-      : [createScriptLink(master.scriptCache, replica.scriptCache, delayMs)]),
+      : [
+          createScriptLink(
+            master.scriptCache,
+            replica.scriptCache,
+            delayMs,
+            offsets,
+          ),
+        ]),
   ]
 }
 
@@ -312,6 +354,7 @@ function createScriptLink(
   master: RedisScriptCache,
   replica: RedisScriptCache,
   delayMs: number,
+  offsets: ReplicationOffsets,
 ): ReplicationLink {
   return new StateReplicationLink<ScriptCacheChange>(
     () => master.list().forEach(script => replica.load(script)),
@@ -321,6 +364,7 @@ function createScriptLink(
       else replica.flush()
     },
     delayMs,
+    offsets,
   )
 }
 
@@ -335,6 +379,11 @@ function syncDatabase(master: RedisDatabase, replica: RedisDatabase): void {
   }
 }
 
+type ReplicationOffsets = {
+  readonly master: ReplicationState
+  readonly replica: ReplicationState
+}
+
 /** Applies every change of a master's state to a replica, `delayMs` later. */
 class StateReplicationLink<TEvent extends object> implements ReplicationLink {
   private unsubscribe?: Unsubscribe
@@ -347,6 +396,7 @@ class StateReplicationLink<TEvent extends object> implements ReplicationLink {
     ) => Unsubscribe,
     private readonly apply: (event: TEvent) => void,
     private readonly delayMs: number,
+    private readonly offsets: ReplicationOffsets,
   ) {
     this.reopen()
   }
@@ -356,6 +406,7 @@ class StateReplicationLink<TEvent extends object> implements ReplicationLink {
       return
     }
     this.sync()
+    this.offsets.replica.moveTo(this.offsets.master.offset)
     this.unsubscribe = this.subscribe(event => this.replicate(event))
   }
 
@@ -369,8 +420,11 @@ class StateReplicationLink<TEvent extends object> implements ReplicationLink {
   }
 
   private replicate(event: TEvent): void {
+    const { master, replica } = this.offsets
+    const { offset } = master
     if (this.delayMs === 0) {
       this.apply(event)
+      replica.moveTo(offset)
       return
     }
 
@@ -381,6 +435,7 @@ class StateReplicationLink<TEvent extends object> implements ReplicationLink {
     const timer = setTimeout(() => {
       this.timers.delete(timer)
       this.apply(snapshot)
+      replica.moveTo(offset)
     }, this.delayMs)
     this.timers.add(timer)
   }

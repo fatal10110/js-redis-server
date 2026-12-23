@@ -35,6 +35,7 @@ import { monitorCommands } from './monitor'
 import { objectCommand } from './object'
 import { persistenceCommands } from './persistence'
 import { pubsubCommands } from './pubsub'
+import { replicationCommands } from './replication'
 import { scanCommands } from './scan'
 import { scriptsCommands } from './scripts'
 import { setsCommands } from './sets'
@@ -53,6 +54,7 @@ export const redisCommandDefinitions: readonly CommandDefinition[] = [
   ...transactionCommands,
   ...monitorCommands,
   ...persistenceCommands,
+  ...replicationCommands,
   ...stringsCommands,
   ...lcsCommands,
   ...bitmapsCommands,
