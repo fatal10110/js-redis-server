@@ -75,3 +75,4 @@ export type {
   ServerListener,
 } from './server-state'
 export { RedisServerState } from './server-state'
+export type { ReplicationState } from './replication-state'

@@ -46,8 +46,7 @@ import {
 import type { FeatureId } from '../core/compatibility'
 import { configuredMaxMemory } from './config'
 import { dbIndexSchema } from './db-index'
-
-const MASTER_REPLID = '0000000000000000000000000000000000000000'
+import { infoReplicationLines } from './replication'
 
 const INVALID_CLIENT_NAME_MESSAGE =
   'Client names cannot contain spaces, newlines or special characters.'
@@ -176,16 +175,7 @@ function infoSections(ctx: RedisExecutionContext): InfoSection[] {
     },
     {
       names: ['replication'],
-      build: () => [
-        '# Replication',
-        'role:master',
-        'connected_slaves:0',
-        'master_failover_state:no-failover',
-        `master_replid:${MASTER_REPLID}`,
-        'master_repl_offset:0',
-        'second_repl_offset:-1',
-        'repl_backlog_active:0',
-      ],
+      build: () => infoReplicationLines(server),
     },
     {
       names: ['cpu'],

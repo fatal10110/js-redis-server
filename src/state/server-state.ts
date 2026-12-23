@@ -1,4 +1,4 @@
-import { RedisClusterTopology } from './cluster-topology'
+import { RedisClusterTopology, type RedisClusterNode } from './cluster-topology'
 import { RedisDatabase } from './database'
 import { KeyspaceNotifier, type KeyspaceNotifyFlags } from './keyspace-notifier'
 import { RedisMonitorFeed } from './monitor-feed'
@@ -9,6 +9,7 @@ import { RedisFunctionRegistry } from './function-registry'
 import { SerialTurnQueue } from '../core/turn-queue'
 import { ClientPauseState } from './client-pause'
 import { PersistenceState } from './persistence-state'
+import { ReplicationState } from './replication-state'
 import { ClientTrackingTable } from './client-tracking'
 import type { RedisClientSession } from '../core/redis-context'
 import {
@@ -104,6 +105,8 @@ export class RedisServerState {
   readonly clientPause = new ClientPauseState()
   /** SAVE, BGSAVE, BGREWRITEAOF, LASTSAVE and the file of DEBUG RELOAD. */
   readonly persistence = new PersistenceState()
+  /** The replication id and offset ROLE, INFO and WAIT go by. */
+  readonly replication = new ReplicationState()
   /** CLIENT TRACKING: the keys tracking clients read, and their modes. */
   readonly clientTracking = new ClientTrackingTable(() =>
     this.getConnectedClients(),
@@ -139,6 +142,9 @@ export class RedisServerState {
   /** Valkey's `availability-zone`, managed via CONFIG GET/SET. */
   availabilityZone: string
   private readonly startAvailabilityZone: string
+  /** This server's node id, and the state of every node of its cluster. */
+  private clusterNodeId?: string
+  private clusterNodeStates: ReadonlyMap<string, RedisServerState> = new Map()
   /** The other nodes of this server's cluster; none on a standalone server. */
   private clusterPeers: readonly RedisServerState[] = []
   /** The peers of this node's shard: its master and that master's replicas. */
@@ -227,7 +233,8 @@ export class RedisServerState {
 
   /**
    * Join the nodes of a cluster, by node id, so {@link publish} reaches all of
-   * them and {@link spublish} those of the shard.
+   * them and {@link spublish} those of the shard, and each node can report the
+   * replication of its shard.
    */
   static connectClusterNodes(
     nodes: ReadonlyMap<string, RedisServerState>,
@@ -236,11 +243,25 @@ export class RedisServerState {
       const masterOf = (nodeId: string) =>
         node.clusterTopology.getNode(nodeId)?.masterId ?? nodeId
       const peers = [...nodes].filter(([peerId]) => peerId !== id)
+      node.clusterNodeId = id
+      node.clusterNodeStates = nodes
       node.clusterPeers = peers.map(([, peer]) => peer)
       node.shardPeers = peers
         .filter(([peerId]) => masterOf(peerId) === masterOf(id))
         .map(([, peer]) => peer)
     }
+  }
+
+  /** This server in its cluster's topology; undefined on a standalone one. */
+  get clusterNode(): RedisClusterNode | undefined {
+    return this.clusterNodeId === undefined
+      ? undefined
+      : this.clusterTopology.getNode(this.clusterNodeId)
+  }
+
+  /** The state of a node of this server's cluster. */
+  clusterNodeState(nodeId: string): RedisServerState | undefined {
+    return this.clusterNodeStates.get(nodeId)
   }
 
   /**
