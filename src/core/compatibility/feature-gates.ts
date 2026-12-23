@@ -335,7 +335,7 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   'cluster.migrating-mixed-keys-tryagain': { redis: '7.0.3', valkey: '7.2.0' },
   // CLUSTER SETSLOT takes optional arguments after its action from valkey
   // 8.0 (`clusterParseSetSlotCommand`, TIMEOUT), so `SETSLOT 1 STABLE x` is
-  // +OK there; redis wants the exact argument count. TIMEOUT itself is #652.
+  // +OK there; redis wants the exact argument count.
   'cluster.setslot-extra-args-ignored': { valkey: '8.0.0' },
   // SORT BY/GET in cluster mode: compare each pattern's slot against the sort
   // key's slot (`patternHashSlot()`) instead of refusing every pattern, and use
@@ -1128,6 +1128,15 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // LIB-VER and CAPA, and the NOT-* forms (valkey@9.0.0 networking.c:4458;
   // valkey@8.1.0 has none) (#647).
   'client.valkey90-filters': { valkey: '9.0.0' },
+  // CLUSTER SLOT-STATS and `cluster-slot-stats-enabled` (valkey@8.0.0
+  // cluster_slot_stats.c, config.c). Redis 8.2 has a SLOT-STATS too, not
+  // checked. Probed, like the next two, on valkey 8.0.0 and 9.0.0 clusters of
+  // one and two nodes (#652).
+  'cluster.slot-stats': { valkey: '8.0.0' },
+  // CLUSTER FLUSHSLOT (valkey@9.0.0 cluster.c:1613).
+  'cluster.flushslot': { valkey: '9.0.0' },
+  // CLUSTER REPLICATE NO ONE (valkey@9.0.0 cluster_legacy.c:7691).
+  'cluster.replicate-no-one': { valkey: '9.0.0' },
   // GEOSEARCH / GEOSEARCHSTORE BYPOLYGON, and its name in the error for a
   // missing BY clause (valkey@9.0.0 geo.c:645-693; valkey@8.0.0 and every
   // Redis answer `syntax error`) (#646).

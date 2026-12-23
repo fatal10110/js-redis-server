@@ -1360,7 +1360,10 @@ export class ClientSession implements RedisClientSession {
       session: this,
       executor: this.executor,
       ...(transactionReplay ? { transactionReplay } : {}),
-      ...(this.nodeRole ? { nodeRole: this.nodeRole } : {}),
+      // A replica may have become a master (CLUSTER REPLICATE NO ONE).
+      ...(this.nodeRole
+        ? { nodeRole: this.server.clusterNode?.role ?? this.nodeRole }
+        : {}),
       ...(monitor ? { monitor } : {}),
       signal: this.signal,
       park:

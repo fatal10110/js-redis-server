@@ -8,6 +8,12 @@ export type PolicyResult = RedisResult | void
 export type CommandDispatch = {
   /** CLIENT PAUSE held the command back before it ran. */
   postponed?: boolean
+  /**
+   * On a cluster node, the slot the command counts for in CLUSTER SLOT-STATS:
+   * its keys', when they share one, or for EXEC its queue's. Set even when the
+   * command is then redirected, and only while the slots are counted.
+   */
+  slot?: number
 }
 
 export interface ExecutionPolicy {

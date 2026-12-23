@@ -27,7 +27,8 @@ import { cloneRedisDataValue, type RedisDataValue } from './data-types'
  *
  * `viaScript` marks a change made by a script's `redis.call`: real Redis
  * makes it on the script's own client, so a BCAST NOLOOP caller still hears
- * of it (redis@7.2.4:src/tracking.c `trackingRememberKeyToBroadcast`).
+ * of it (redis@7.2.4:src/tracking.c `trackingRememberKeyToBroadcast`). CLUSTER
+ * FLUSHSLOT sets it as well: its deletions are signalled for no client.
  *
  * `replicaEvents` names what a replica publishes for the change instead of the
  * event's own name, where real Redis propagates it as other commands

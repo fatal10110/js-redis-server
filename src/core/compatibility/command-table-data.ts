@@ -270,6 +270,10 @@ export const REDIS_80: Readonly<Record<string, CommandTableEntry>> = {
     categories: ['@slow'],
     tips: ['nondeterministic_output'],
   },
+  'cluster|replicate': {
+    flags: ['admin', 'stale', 'no_async_loading'],
+    categories: ['@admin', '@slow', '@dangerous'],
+  },
   'cluster|setslot': {
     flags: ['admin', 'stale', 'no_async_loading'],
     categories: ['@admin', '@slow', '@dangerous'],
@@ -2579,6 +2583,7 @@ export const REDIS_62: CommandTableDelta = {
   'cluster|keyslot': null,
   'cluster|myid': null,
   'cluster|nodes': null,
+  'cluster|replicate': null,
   'cluster|setslot': null,
   'cluster|shards': null,
   'cluster|slots': null,
@@ -2776,6 +2781,11 @@ export const VALKEY_80: CommandTableDelta = {
   'cluster|info': { flags: ['loading', 'stale'] },
   'cluster|myid': { flags: ['loading', 'stale'] },
   'cluster|nodes': { flags: ['loading', 'stale'] },
+  'cluster|slot-stats': {
+    flags: ['loading', 'stale'],
+    categories: ['@slow'],
+    tips: ['nondeterministic_output', 'request_policy:all_shards'],
+  },
   georadius: {
     keySpecs: [
       { flags: ['RO', 'access'], beginSearchIndex: 1, lastKey: 0, keyStep: 1 },
@@ -2839,6 +2849,10 @@ export const VALKEY_80: CommandTableDelta = {
 
 export const VALKEY_90: CommandTableDelta = {
   'client|reply': { flags: ['noscript', 'loading', 'stale', 'no_multi'] },
+  'cluster|flushslot': {
+    flags: ['write', 'admin', 'no_async_loading'],
+    categories: ['@keyspace', '@write', '@admin', '@slow', '@dangerous'],
+  },
   delifeq: {
     flags: ['write', 'fast'],
     categories: ['@write', '@string', '@fast'],

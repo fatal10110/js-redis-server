@@ -123,7 +123,10 @@ export function createRedisCluster(options: RedisClusterOptions): RedisCluster {
   for (const node of nodes) {
     const handle: RedisClusterNodeHandle = {
       id: node.id,
-      role: node.role,
+      // A replica may become a master (CLUSTER REPLICATE NO ONE).
+      get role() {
+        return topology.getNode(node.id)?.role ?? node.role
+      },
       host: node.host,
       port: node.port,
       server: node.state,
