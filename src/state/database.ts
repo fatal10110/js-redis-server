@@ -370,7 +370,7 @@ export class RedisDatabase {
       case 'write':
       case 'propagate': {
         const { type, value, valueType, expiresAt } = event
-        dropUnpropagatedConsumers(value)
+        dropUnpropagated(value)
         this.store({
           key,
           value,
@@ -1101,6 +1101,20 @@ export class RedisDatabase {
   }
 
   /**
+   * {@link entriesSnapshot} for a full resync, which brings the replicas the
+   * read counters of the stream groups as well.
+   */
+  resyncSnapshot(): KeyspaceEntry[] {
+    for (const { value } of this.entries.values()) {
+      if (value.type !== 'stream') continue
+      for (const group of value.groups.values()) {
+        delete group.replicaEntriesRead
+      }
+    }
+    return this.entriesSnapshot()
+  }
+
+  /**
    * Active expiry: evict expired keys, then purge expired fields of the
    * hashes whose earliest field deadline is due. Returns the number of keys
    * removed: none on a replica, whose master does this.
@@ -1329,12 +1343,18 @@ function keyId(key: Buffer): string {
   return key.toString('hex')
 }
 
-// The consumers real Redis does not propagate until an entry goes to them.
-function dropUnpropagatedConsumers(value: RedisDataValue): void {
+// Turns a master's value into its replica's: without the consumers real Redis
+// does not propagate until an entry goes to them, and with the read counters
+// it did propagate.
+function dropUnpropagated(value: RedisDataValue): void {
   if (value.type !== 'stream') return
-  for (const { consumers } of value.groups.values()) {
-    for (const [id, consumer] of consumers) {
-      if (consumer.unpropagated) consumers.delete(id)
+  for (const group of value.groups.values()) {
+    for (const [id, consumer] of group.consumers) {
+      if (consumer.unpropagated) group.consumers.delete(id)
+    }
+    if (group.replicaEntriesRead !== undefined) {
+      group.entriesRead = group.replicaEntriesRead
+      delete group.replicaEntriesRead
     }
   }
 }

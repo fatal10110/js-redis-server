@@ -4,13 +4,16 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { buildClusterNodes } from '../src/cluster'
 import { ClientSession } from '../src/internal'
 import type { CompatibilitySpec, RedisMutationEvent } from '../src/internal'
+import type { RedisStreamData } from '../src/state/data-types'
 
 // Real Redis propagates in-place consumer-group / last-id changes to its
 // replicas (XGROUP subcommands, XSETID and XACK as themselves; XREADGROUP,
 // XCLAIM and XAUTOCLAIM as idempotent XCLAIM / XGROUP SETID / XGROUP
 // CREATECONSUMER, see streamPropagateXCLAIM in t_stream.c), so after each of
 // them the replica's stream equals the master's — with no XADD in between to
-// piggyback the group state on a full-value write.
+// piggyback the group state on a full-value write. The read counters are left
+// out where XREADGROUP does not propagate them, before Redis 7.4:
+// tests-integration/compatibility/replica-entries-read.test.ts has those.
 
 function setup(
   options: { compatibility?: CompatibilitySpec; delayMs?: number } = {},
@@ -70,8 +73,19 @@ async function seed(run: ReturnType<typeof setup>['run']) {
   }
 }
 
+function dropReadCounters(stream: RedisStreamData | null) {
+  for (const group of stream?.groups.values() ?? []) {
+    group.entriesRead = null
+    delete group.replicaEntriesRead
+  }
+}
+
 describe('stream consumer-group replication', () => {
-  for (const compatibility of ['redis-8.0', 'redis-6.2'] as const) {
+  for (const compatibility of [
+    'redis-8.0',
+    'redis-7.2',
+    'redis-6.2',
+  ] as const) {
     test(`replica follows in-place group changes (${compatibility})`, async () => {
       const harness = setup({ compatibility })
       try {
@@ -79,9 +93,13 @@ describe('stream consumer-group replication', () => {
         for (const [command, ...args] of steps) {
           const reply = await harness.run(command, ...args)
           assert.notStrictEqual(reply.value.kind, 'error', command)
+          const streams = [harness.replicaDb, harness.masterDb].map(db =>
+            db.getStream(key),
+          )
+          if (compatibility !== 'redis-8.0') streams.forEach(dropReadCounters)
           assert.deepStrictEqual(
-            harness.replicaDb.getStream(key),
-            harness.masterDb.getStream(key),
+            streams[0],
+            streams[1],
             `${command} ${args.join(' ')}`,
           )
         }

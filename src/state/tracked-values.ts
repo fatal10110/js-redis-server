@@ -782,6 +782,7 @@ export class TrackedStreamData {
   ): void {
     group.lastDeliveredId = cloneStreamId(lastDeliveredId)
     group.entriesRead = entriesRead
+    delete group.replicaEntriesRead
     this.tracker.markCommitted()
   }
 
@@ -801,7 +802,8 @@ export class TrackedStreamData {
       count: number | null
       noack: boolean
       lagRules: StreamLagRules
-      // Whether a delivery propagates the group's last id as XGROUP SETID.
+      // Whether a delivery propagates the group's last id and read counter as
+      // XGROUP SETID; its XCLAIMs carry the last id alone.
       propagatesGroupId: boolean
       // Whether a replica announces a consumer the delivery creates on it.
       announcesConsumer: boolean
@@ -820,6 +822,7 @@ export class TrackedStreamData {
 
     if (id === '>') {
       const { entries } = this.stream
+      const { entriesRead } = group
       const start = firstEntryAfter(this.stream, group.lastDeliveredId)
       for (let i = start; i < entries.length; i++) {
         const entry = entries[i]
@@ -848,7 +851,10 @@ export class TrackedStreamData {
         this.tracker.markPropagated()
         this.propagateConsumer(consumer, options.announcesConsumer)
         if (options.propagatesGroupId) {
+          delete group.replicaEntriesRead
           this.announceOnReplica('xgroup-setid')
+        } else if (group.replicaEntriesRead === undefined) {
+          group.replicaEntriesRead = entriesRead
         }
       }
       return delivered
@@ -909,7 +915,8 @@ export class TrackedStreamData {
       ? ensureConsumer(group, consumerName, now)
       : null
     // A LASTID behind the group's last-delivered id is ignored. It goes to the
-    // replicas with an entry's XCLAIM, else as XGROUP SETID.
+    // replicas with an entry's XCLAIM, else as XGROUP SETID, which brings them
+    // the read counter too.
     let propagatesLastId = false
     if (
       options.lastId &&
@@ -974,6 +981,7 @@ export class TrackedStreamData {
         this.propagateConsumer(consumer, options.announcesConsumer)
       }
     } else if (propagatesLastId) {
+      delete group.replicaEntriesRead
       this.announceOnReplica('xgroup-setid')
     }
     return claimed

@@ -35,7 +35,7 @@ import {
 } from '../state/rdb/payload'
 
 // Behavior-driving parameters whose authoritative value lives on the server
-// state (not the inert defaults map below), so other subsystems can read them.
+// state (not in its map of config values), so other subsystems can read them.
 const KEYSPACE_NOTIFY_PARAM = 'notify-keyspace-events'
 const PROTO_MAX_BULK_LEN_PARAM = 'proto-max-bulk-len'
 
@@ -290,6 +290,8 @@ function parseSaveParams(
   return pairs.join(' ')
 }
 
+const DEFAULT_SAVE_POINTS = '3600 1 300 100 60 10000'
+
 const INT_MIN = -2147483648n
 const INT_MAX = 2147483647n
 const UINT_MAX = 4294967295n
@@ -317,13 +319,13 @@ type ConfigKind =
     }
   | { type: 'save' }
   | { type: 'string' }
-  // Hand-parsed, and backed by server state rather than the config store.
+  // Hand-parsed, and backed by a field of the server state, not `configValues`.
   | { type: 'notify-keyspace-events' }
   | { type: 'proto-max-bulk-len' }
   | { type: 'requirepass' }
 
 interface ConfigParam {
-  /** The name on Redis 7.0+ and Valkey, and the config store's key. */
+  /** The name on Redis 7.0+ and Valkey, and the key in `configValues`. */
   name: string
   /**
    * The 6.2 name of a parameter Redis 7.0 renamed, as `ziplist` to `listpack`.
@@ -338,7 +340,7 @@ interface ConfigParam {
   since?: FeatureId
   /** The feature gate of the release that removed the parameter. */
   until?: FeatureId
-  /** Reads a value the server state owns, rather than the config store. */
+  /** Reads a value kept in a field of the server state, not `configValues`. */
   current?: (server: RedisServerState) => string
   /** Applies a validated value to the server state. */
   apply?: (server: RedisServerState, value: string) => void
@@ -590,7 +592,7 @@ const CONFIG_PARAMS: readonly ConfigParam[] = [
   },
   {
     name: 'save',
-    defaultValue: '3600 1 300 100 60 10000',
+    defaultValue: DEFAULT_SAVE_POINTS,
     kind: { type: 'save' },
   },
   {
@@ -661,32 +663,11 @@ function configNames(profile: CompatibilityProfile): Map<string, ConfigName> {
   return names
 }
 
-// Per-server backing store, lazily seeded from CONFIG_PARAMS. Keyed on the
-// server object so concurrent in-process servers (e.g. the mock cluster used in
-// tests) never share mutable config state.
-const configStores = new WeakMap<object, Map<string, string>>()
-
-function getConfigStore(ctx: RedisExecutionContext): Map<string, string> {
-  return configStoreFor(ctx.server)
-}
-
-function configStoreFor(server: object): Map<string, string> {
-  let store = configStores.get(server)
-  if (store === undefined) {
-    store = new Map(
-      CONFIG_PARAMS.map(param => [param.name, param.defaultValue]),
-    )
-    configStores.set(server, store)
-  }
-  return store
-}
-
 /**
  * Puts every parameter CONFIG SET can change back to its value at startup, the
  * listener included: rejects when its port has been taken since.
  */
 export async function resetConfig(server: RedisServerState): Promise<void> {
-  configStores.delete(server)
   server.resetSettings()
   const { listener } = server
   if (listener !== undefined && server.port !== listener.startPort) {
@@ -701,8 +682,10 @@ const SET_MAX_INTSET_ENTRIES_DEFAULT = 512
  * intset (#504). CONFIG SET only stores a validated, normalized integer; the
  * guard is belt and braces.
  */
-export function configuredSetMaxIntsetEntries(server: object): number {
-  const raw = configStoreFor(server).get('set-max-intset-entries') ?? ''
+export function configuredSetMaxIntsetEntries(
+  server: RedisServerState,
+): number {
+  const raw = server.configValues.get('set-max-intset-entries') ?? ''
   if (!/^[0-9]+$/.test(raw)) {
     return SET_MAX_INTSET_ENTRIES_DEFAULT
   }
@@ -713,11 +696,11 @@ export function configuredSetMaxIntsetEntries(server: object): number {
  * The live `zset-max-listpack-entries` / `zset-max-listpack-value`, which
  * decide whether a sorted set is a listpack (#512).
  */
-export function configuredZsetListpackLimits(server: object): {
+export function configuredZsetListpackLimits(server: RedisServerState): {
   maxEntries: number
   maxValue: number
 } {
-  const store = configStoreFor(server)
+  const store = server.configValues
   const read = (name: string, fallback: number): number => {
     const raw = store.get(name) ?? ''
     return /^[0-9]+$/.test(raw) ? Number(raw) : fallback
@@ -734,8 +717,10 @@ export function configuredZsetListpackLimits(server: object): {
  * stream-node-max-bytes / -entries are not configurable in the mock and keep
  * their defaults.
  */
-export function configuredEncodingLimits(server: object): EncodingLimits {
-  const store = configStoreFor(server)
+export function configuredEncodingLimits(
+  server: RedisServerState,
+): EncodingLimits {
+  const store = server.configValues
   const read = (name: string, fallback: number): number => {
     const raw = store.get(name) ?? ''
     return /^-?[0-9]+$/.test(raw) ? Number(raw) : fallback
@@ -770,21 +755,26 @@ export function configuredEncodingLimits(server: object): EncodingLimits {
 }
 
 /** The live `hll-sparse-max-bytes`: the longest sparse HyperLogLog (#664). */
-export function configuredHllSparseMaxBytes(server: object): number {
-  return Number(configStoreFor(server).get('hll-sparse-max-bytes'))
+export function configuredHllSparseMaxBytes(server: RedisServerState): number {
+  return Number(server.configValues.get('hll-sparse-max-bytes') ?? '3000')
 }
 
 /** The live `appendonly`, which WAITAOF goes by. */
-export function appendOnlyEnabled(server: object): boolean {
-  return configStoreFor(server).get('appendonly') === 'yes'
+export function appendOnlyEnabled(server: RedisServerState): boolean {
+  return server.configValues.get('appendonly') === 'yes'
+}
+
+/** Whether the live `save` has any save points. */
+export function hasSavePoints(server: RedisServerState): boolean {
+  return (server.configValues.get('save') ?? DEFAULT_SAVE_POINTS) !== ''
 }
 
 /** The live `maxmemory` (bytes) and `maxmemory-policy`, which INFO reports. */
-export function configuredMaxMemory(server: object): {
+export function configuredMaxMemory(server: RedisServerState): {
   maxMemory: bigint
   policy: string
 } {
-  const store = configStoreFor(server)
+  const store = server.configValues
   return {
     maxMemory: BigInt(store.get('maxmemory') ?? '0'),
     policy: store.get('maxmemory-policy') ?? 'noeviction',
@@ -808,7 +798,7 @@ function configValue(ctx: RedisExecutionContext, param: ConfigParam): string {
     case 'proto-max-bulk-len':
       return ctx.server.protoMaxBulkLen.toString()
     default:
-      return getConfigStore(ctx).get(param.name) ?? param.defaultValue
+      return ctx.server.configValues.get(param.name) ?? param.defaultValue
   }
 }
 
@@ -1165,7 +1155,6 @@ function applyConfigUpdates(
   updates: readonly ConfigUpdate[],
   ctx: RedisExecutionContext,
 ): RedisResult {
-  const store = getConfigStore(ctx)
   for (const update of updates) {
     switch (update.kind) {
       case 'proto-max-bulk-len':
@@ -1181,7 +1170,7 @@ function applyConfigUpdates(
         if (update.param.apply !== undefined) {
           update.param.apply(ctx.server, update.value)
         } else {
-          store.set(update.param.name, update.value)
+          ctx.server.configValues.set(update.param.name, update.value)
         }
         break
     }

@@ -65,7 +65,7 @@ shapes; see the gate matrix in [Compatibility Profiles](API.md#compatibility-pro
 - [x] `CLIENT KILL ip:port | [ID client-id] [ADDR ip:port] [LADDR ip:port] [USER username] [TYPE type] [MAXAGE seconds] [SKIPME YES|NO]` - Close matching client connections. A blocked victim is not served any more; a client that kills itself inside `MULTI` gets the `EXEC` reply up to the kill, under a header that counts every command. `MAXAGE` is accepted for Redis 7.4+ / Valkey 8.0+ profiles, `TYPE primary` and the id list of Valkey 8.1+ (`ID id [id ...]`) on Valkey only. Valkey 9.0 adds `NAME`, `IDLE seconds`, `FLAGS`, `DB`, `IP`, `LIB-NAME`, `LIB-VER` and `CAPA`, and a `NOT-` form of every filter but `MAXAGE`, `IDLE` and `SKIPME`
 - [x] `CLIENT NO-EVICT ON|OFF` - Toggle the current connection's no-eviction flag
 - [x] `CLIENT NO-TOUCH ON|OFF` - Toggle the current connection's no-touch flag (`T` in `CLIENT INFO`); Redis 7.2+ / Valkey 7.2+. There is no LRU/LFU state, so it has no other effect
-- [x] `CLIENT PAUSE timeout [WRITE|ALL]` / `CLIENT UNPAUSE` - Server-wide pause: commands of every client but a MONITOR connection are postponed (not refused) until the timeout or UNPAUSE; `WRITE` holds back write and may-replicate commands (and an `EXEC` that queued one), `ALL` (the default) every command, `CLIENT UNPAUSE` included. A new pause keeps the later end time and the stricter mode
+- [x] `CLIENT PAUSE timeout [WRITE|ALL]` / `CLIENT UNPAUSE` - Server-wide pause: commands of every client but a MONITOR connection are postponed (not refused) until the timeout or UNPAUSE; `WRITE` holds back write and may-replicate commands (and an `EXEC` that queued one), `ALL` (the default) every command, `CLIENT UNPAUSE` included. A write sent after the transaction was aborted does not count as queued (after a refused command; from Redis 7.0 also after a `WATCH`ed key was touched), and on Valkey 8.0+ neither does one sent before. A new pause keeps the later end time and the stricter mode. Divergence for a postponed blocking command with a timeout, see the note below the `CLIENT` list
 - [x] `CLIENT UNBLOCK client-id [TIMEOUT|ERROR]` - End the wait of a client blocked in `BLPOP`, `BZPOPMIN`, `XREAD BLOCK` or any other blocking command: it gets that command's timeout reply, or an `UNBLOCKED` error with `ERROR`. `1` if the client was blocked, else `0`, also for one `CLIENT PAUSE` holds back (Redis 6.2 - 8.0 and Valkey 8.0 crash there)
 - [x] `CLIENT REPLY ON|OFF|SKIP` - `OFF` drops every reply until `ON`, `SKIP` drops the next command's reply; pushes (pub/sub messages, those of the client's own `EXEC` included) are still delivered, MONITOR lines are not. `QUIT`, a `CLIENT KILL` of itself or a protocol error whose reply is dropped leaves the connection open (`flags=c`) with its input ignored; a later push is lost, and on Redis closes it. Divergence inside `MULTI`, see the note below the `CLIENT` list
 - [x] `CLIENT HELP` - Return subcommand help
@@ -104,6 +104,16 @@ shapes; see the gate matrix in [Compatibility Profiles](API.md#compatibility-pro
 >   `EXEC`) real answers `*4\r\n+OK\r\n$1\r\nb\r\n` (the replies of `OFF` and
 >   `PING a` omitted), while the mock includes the reply of every command
 >   between them: `*4\r\n+OK\r\n$1\r\na\r\n+OK\r\n$1\r\nb\r\n`.
+
+> **A blocking command `CLIENT PAUSE` postponed (documented divergence).** When
+> a blocking command with a timeout (`BLPOP key 0.1`, `XREAD BLOCK 100 ...`)
+> was postponed by a pause and then blocks, some versions never time it out: it
+> waits until a key serves it. These are Redis 7.2.5 and every later 7.2 patch,
+> 7.4.0 - 7.4.5 and 8.0.0 - 8.0.3, and Valkey 7.2.6 - 7.2.9, 8.0.0 - 8.0.4 and
+> 8.1.0 - 8.1.1, so the servers the `redis-7.4`, `redis-8.0` and `valkey-8.0`
+> presets stand for. The mock answers the timeout reply (`*-1\r\n` on RESP2) on
+> every profile, as the other versions do: upstream fixed it as a bug (Redis
+> 7.4.6 and 8.0.4), and a command that never times out would hang a test run.
 
 `CLIENT` is flagged `noscript`. From Lua, every subcommand is rejected with
 `This Redis command is not allowed from script`, with two exceptions on Redis
@@ -285,7 +295,7 @@ real Redis does not have) reports what its `introspection` declares.
 #### FLUSHDB / FLUSHALL
 
 - [x] `FLUSHDB [ASYNC|SYNC]` - Remove all keys from the current database
-- [x] `FLUSHALL [ASYNC|SYNC]` - Remove all keys from all databases
+- [x] `FLUSHALL [ASYNC|SYNC]` - Remove all keys from all databases. Unless CONFIG `save` is empty, it also saves the emptied dataset, as `SAVE` does
 - The optional `ASYNC` / `SYNC` modifier is accepted (case-insensitive) and ignored — the in-memory keyspace is always flushed synchronously. Any other token, or more than one modifier, returns `ERR syntax error`.
 
 > `FLUSHALL`/`FLUSHDB` clear keyspace data but **not** the Lua script cache -
@@ -332,9 +342,10 @@ default, unless it is started with the `enableDebugCommand` option (CLI:
 Redis 6.2 always runs it.
 
 - [x] `DEBUG SLEEP seconds` - Stall every client of the server (on a cluster, of the node) for that long; fractions are fine, and what is no positive number does not sleep
-- [x] `DEBUG RELOAD [NOSAVE] [NOFLUSH] [MERGE]` - Save the dataset, empty the server and load it back: TTLs, functions and scripts stay, encodings are rebuilt, idle times reset, and existing watched keys count as modified. The "file" is kept in memory: `NOSAVE` goes back to what the last `SAVE`, `BGSAVE` or `DEBUG RELOAD` wrote. `NOFLUSH` without `MERGE` answers the load error when a key exists already, where a real server crashes
+- [x] `DEBUG RELOAD [NOSAVE] [NOFLUSH] [MERGE]` - Save the dataset, empty the server and load it back: TTLs, functions and scripts stay, encodings are rebuilt, idle times reset, and existing watched keys count as modified. The "file" is kept in memory: `NOSAVE` goes back to what the last `SAVE`, `BGSAVE` or `DEBUG RELOAD` wrote, or `FLUSHALL` with `save` points. `NOFLUSH` without `MERGE` answers the load error when a key exists already, where a real server crashes
 - [x] `DEBUG OBJECT key [FAST]` - Encoding, refcount, serialized length and access fields of a value, plus the node statistics of a quicklist; `FAST` and the `lfu_*` fields on Valkey 8.0+. The address is made up
-- [ ] `DEBUG HELP` and every other subcommand - Answered as unknown. So is `DEBUG JMAP`, which no supported version has
+- [x] `DEBUG HELP` - The help text of the version, which also lists subcommands this server does not have
+- [ ] Every other subcommand - Answered as unknown. So is `DEBUG JMAP`, which no supported version has
 
 #### LOLWUT
 
@@ -932,7 +943,7 @@ Redis 7.0+, so the `redis-6.2` profile rejects it.
 - [x] `SAVE` - Reply `OK`; the file is kept in memory, for `DEBUG RELOAD NOSAVE` only, since there is no persistence
 - [x] `BGSAVE [SCHEDULE | CANCEL]` - Reply that the background save started (or is scheduled, inside `MULTI` from 7.0); the save is done at once, in memory like `SAVE`'s. `CANCEL` needs Valkey 8.1+
 - [x] `BGREWRITEAOF` - Reply that the rewrite started (or is scheduled, inside `MULTI` from 7.0); there is no append-only file
-- [x] `LASTSAVE` - Return the Unix timestamp of the last successful save (the last `SAVE`, `BGSAVE` or `DEBUG RELOAD`, or the server start time before any)
+- [x] `LASTSAVE` - Return the Unix timestamp of the last successful save (the last `SAVE`, `BGSAVE`, `DEBUG RELOAD` or, with `save` points, `FLUSHALL`, or the server start time before any)
 - [x] `SHUTDOWN [NOSAVE|SAVE] [NOW] [FORCE] [SAFE]` - Close the current connection without a reply, also inside `MULTI` on 6.2; the server itself and its other connections stay up. `NOW` and `FORCE` need 7.0+, `SAFE` Valkey 9.0+ (refused on a cluster master without `FORCE`)
 - [x] `SHUTDOWN ABORT` - Return Redis' no-shutdown-in-progress error
 

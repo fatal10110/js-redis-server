@@ -21,11 +21,12 @@ const queuedWrites = new WeakSet<RedisClientSession>()
  * postponed, not refused, and runs once the pause is lifted. An ALL pause
  * holds back every command, CLIENT UNPAUSE included; a WRITE pause the
  * commands flagged write or may-replicate, and an EXEC whose transaction
- * queued one. The check comes after the auth, subscribed, cluster and
- * MONITOR checks (so their refusals, like unknown commands and wrong arity,
- * are answered at once) and before MULTI queues the command. Scripts and
- * EXEC's replay never reach it. The wait parks the command, which hands the
- * server turn to the other clients; `dispatch.postponed` records it for MONITOR.
+ * queued one and was not aborted before (#823). The check comes after the
+ * auth, subscribed, cluster and MONITOR checks (so their refusals, like
+ * unknown commands and wrong arity, are answered at once) and before MULTI
+ * queues the command. Scripts and EXEC's replay never reach it. The wait parks
+ * the command, which hands the server turn to the other clients;
+ * `dispatch.postponed` records it for MONITOR.
  */
 export function createClientPausePolicy(): ExecutionPolicy {
   return {
@@ -89,7 +90,11 @@ function isPostponed(plan: CommandPlan, ctx: RedisExecutionContext): boolean {
   }
 
   if (plan.definition.name === 'exec') {
-    return ctx.session.mode === 'transaction' && queuedWrites.has(ctx.session)
+    return (
+      ctx.session.mode === 'transaction' &&
+      queuedWrites.has(ctx.session) &&
+      !emptiedQueue(ctx)
+    )
   }
   return isWriteCommand(plan, ctx.executor.profile)
 }
@@ -101,10 +106,35 @@ function trackQueuedWrite(plan: CommandPlan, ctx: RedisExecutionContext): void {
   }
   if (
     !plan.definition.flags.includes('transaction') &&
+    !stopsQueueing(ctx) &&
     isWriteCommand(plan, ctx.executor.profile)
   ) {
     queuedWrites.add(ctx.session)
   }
+}
+
+/**
+ * `queueMultiCommand` answers +QUEUED but leaves the command, and its flags,
+ * out of a transaction EXEC will abort anyway: one with a refused command,
+ * and from 7.0 one whose WATCHed key was touched (multi.c).
+ */
+function stopsQueueing({ session, executor }: RedisExecutionContext): boolean {
+  return (
+    session.isTransactionDirty() ||
+    (session.isWatchDirty() &&
+      executor.profile.has('transaction.watch-dirty-stops-queue'))
+  )
+}
+
+/**
+ * Valkey 8.0 also drops what was queued before the refused command or the
+ * touch (`resetClientMultiState` in `flagTransaction` and `touchWatchedKey`).
+ */
+function emptiedQueue({ session, executor }: RedisExecutionContext): boolean {
+  return (
+    (session.isTransactionDirty() || session.isWatchDirty()) &&
+    executor.profile.has('transaction.refusal-empties-queue')
+  )
 }
 
 /**

@@ -137,6 +137,12 @@ export type RedisStreamConsumerGroup = {
   lastDeliveredId: StreamId
   // The group's logical read counter (int64 in real Redis); null is unknown.
   entriesRead: bigint | null
+  /**
+   * The counter the replicas hold, once a read left it behind: before Redis
+   * 7.4 and Valkey 8.0 a delivery is propagated without its counter. Absent
+   * where they hold `entriesRead`, and on a replica.
+   */
+  replicaEntriesRead?: bigint | null
   consumers: Map<string, RedisStreamConsumer>
   pending: Map<string, RedisStreamPendingEntry>
 }
@@ -317,6 +323,9 @@ export function cloneRedisDataValue(
                 seq: group.lastDeliveredId.seq,
               },
               entriesRead: group.entriesRead,
+              ...(group.replicaEntriesRead !== undefined && {
+                replicaEntriesRead: group.replicaEntriesRead,
+              }),
               consumers: new Map(
                 Array.from(group.consumers, ([consumerId, consumer]) => [
                   consumerId,
