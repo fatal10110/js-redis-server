@@ -23,6 +23,12 @@ export class PersistenceState {
     this.lastSave = this.unixTimeSeconds()
   }
 
+  /** Forget the last save, as at startup. */
+  reset(): void {
+    this.rdbFile = undefined
+    this.lastSave = this.unixTimeSeconds()
+  }
+
   saved(file: RdbFile): void {
     this.rdbFile = file
     this.lastSave = this.unixTimeSeconds()

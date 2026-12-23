@@ -156,7 +156,8 @@ export async function blockOnKeys<TResult>(
 ): Promise<TResult | null> {
   const { keys, type, wakesOn, timeoutMs, attempt } = options
   const { clock } = ctx.server
-  const deadline = timeoutMs === undefined ? undefined : clock.now() + timeoutMs
+  const deadline =
+    timeoutMs === undefined ? undefined : clock.waitTime() + timeoutMs
   const db = ctx.db
   const reexecutes = ctx.server.profile.has('blocking.reexecute-on-wake')
   const readyKeys = readyKeysOf(ctx.server)
@@ -245,7 +246,9 @@ export async function blockOnKeys<TResult>(
   try {
     while (true) {
       const remaining =
-        deadline === undefined ? undefined : Math.max(0, deadline - clock.now())
+        deadline === undefined
+          ? undefined
+          : Math.max(0, deadline - clock.waitTime())
       if (remaining === 0) return null
       // A longer wait is parked in timer-sized steps (Node fires a longer
       // delay at once).
@@ -263,7 +266,7 @@ export async function blockOnKeys<TResult>(
         }
       })
 
-      const parkedAt = clock.now()
+      const parkedAt = clock.waitTime()
       let woken: true | null
       try {
         woken = await ctx.park({
@@ -289,7 +292,7 @@ export async function blockOnKeys<TResult>(
         if (parkMs === remaining) return null
         // A park that gave up long before its step (the non-blocking park
         // of MULTI / EXEC) is a timeout too: parking again would spin.
-        if (parkMs !== undefined && clock.now() - parkedAt < parkMs / 2) {
+        if (parkMs !== undefined && clock.waitTime() - parkedAt < parkMs / 2) {
           return null
         }
       }
@@ -341,7 +344,7 @@ export async function parkUntil(
 ): Promise<void> {
   const { blockedCommands } = ctx.session.attributes
   const { clock } = ctx.server
-  const deadline = timeoutMs === 0 ? Infinity : clock.now() + timeoutMs
+  const deadline = timeoutMs === 0 ? Infinity : clock.waitTime() + timeoutMs
   let wake!: () => void
   const waitFor = new Promise<true>(resolve => {
     wake = () => resolve(true)
@@ -359,13 +362,13 @@ export async function parkUntil(
   blockedCommands.add(command)
   try {
     let woken: true | null = null
-    while (woken === null && clock.now() < deadline) {
+    while (woken === null && clock.waitTime() < deadline) {
       woken = await ctx.park({
         waitFor,
         timeoutMs:
           deadline === Infinity
             ? undefined
-            : Math.min(deadline - clock.now(), MAX_TIMER_DELAY_MS),
+            : Math.min(deadline - clock.waitTime(), MAX_TIMER_DELAY_MS),
         signal: ctx.signal,
       })
     }

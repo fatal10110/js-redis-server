@@ -21,11 +21,9 @@ export class ClientPauseState {
   /** Postponed commands still waiting (their session not aborted). */
   private waiters = 0
 
-  constructor(private readonly clock = new ServerClock()) {
-    clock.onMove(() => {
-      if (this.mode !== null) this.armTimer()
-    })
-  }
+  private stopFollowingClock: (() => void) | undefined
+
+  constructor(private readonly clock = new ServerClock()) {}
 
   /** The active pause's mode, or `null` when nothing is paused. */
   get mode(): ClientPauseMode | null {
@@ -52,6 +50,8 @@ export class ClientPauseState {
   unpause(): void {
     this.pausedMode = null
     this.endMs = 0
+    this.stopFollowingClock?.()
+    this.stopFollowingClock = undefined
     clearTimeout(this.timer)
     this.timer = undefined
     this.waiters = 0
@@ -96,6 +96,9 @@ export class ClientPauseState {
   }
 
   private armTimer(): void {
+    this.stopFollowingClock ??= this.clock.onMove(() => {
+      if (this.mode !== null) this.armTimer()
+    })
     clearTimeout(this.timer)
     const delay = Math.min(
       Math.max(this.endMs - this.clock.now(), 0),

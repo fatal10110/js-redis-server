@@ -218,8 +218,9 @@ move one clock, shared by every node of a cluster, and it runs on from there:
 
 To the mock it is a step of the system clock: deadlines keep their absolute
 time, so moving back puts them further away. `mock.reset()` returns to the real
-time, `mock.flush()` does not. What takes real time still does: `DEBUG SLEEP`,
-the connections of `MIGRATE` and a cluster's `replicaUpdateDelayMs`.
+time, `mock.flush()` does not; a command still blocked at the reset keeps the
+time it had left. What takes real time still does: `DEBUG SLEEP`, the
+connections of `MIGRATE` and a cluster's `replicaUpdateDelayMs`.
 
 A blocking command times out only if it has reached the mock before the move.
 Ask a second client whether it has:

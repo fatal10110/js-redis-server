@@ -309,6 +309,32 @@ describe('advanceTime: idle times and timestamps', () => {
   })
 })
 
+test('ACL LOG ages follow the clock', async () => {
+  const client = await newMock()
+  await mock.advanceTime(HOUR)
+  await client.command('AUTH', 'nobody', 'wrong').catch(() => {})
+  await mock.advanceTime(HOUR)
+
+  const [entry] = (await client.command('ACL', 'LOG')) as RedisNativeReply[]
+  assertNear(fields(entry)['age-seconds'], 3600, 5)
+})
+
+test('CLUSTER NODES pong times follow the clock', async () => {
+  await newMock({ cluster: { masters: 2 } })
+  const socket = new Redis(mock.port, mock.host)
+  sockets.push(socket)
+  await mock.advanceTime(HOUR)
+
+  const nodes = String(await socket.cluster('NODES'))
+  const pong = Math.max(
+    ...nodes
+      .trim()
+      .split('\n')
+      .map(line => Number(line.split(' ')[5])),
+  )
+  assertNear(pong, Date.now() + HOUR - 5_000, 10_000)
+})
+
 describe('setTime', () => {
   test('moves to a time and goes on from there', async () => {
     const client = await newMock()
@@ -375,6 +401,48 @@ describe('the clock of a mock', () => {
 
     assertNear(mock.state!.clock.now(), Date.now() - 1_000)
     assert.strictEqual(String(await client.command('PING')), 'PONG')
+  })
+
+  for (const command of [
+    ['BLPOP', 'l', '3600'],
+    ['WAIT', '1', '3600000'],
+  ] satisfies [string, ...string[]][]) {
+    test(
+      `reset() leaves a blocked ${command[0]} the time it had left`,
+      TIMEOUT,
+      async () => {
+        const client = await newMock()
+        await mock.advanceTime(10 * HOUR)
+        let done = false
+        const pending = connect()
+          .command(...command)
+          .then(() => {
+            done = true
+          })
+        await untilBlocked(client)
+
+        await mock.reset()
+        await mock.advanceTime(HOUR - 60_000)
+        await new Promise(resolve => setImmediate(resolve))
+        assert.strictEqual(done, false)
+        await mock.advanceTime(60_000)
+        await pending
+      },
+    )
+  }
+
+  test('reset() puts LASTSAVE back on every node', async () => {
+    await newMock({ cluster: { masters: 2 } })
+    await mock.advanceTime(10 * HOUR)
+    const nodes = servers().map(server => connect(server))
+    for (const node of nodes) await node.command('SAVE')
+
+    await mock.reset()
+
+    for (const node of nodes) {
+      const now = Math.floor(Date.now() / 1000)
+      assertNear(await node.command('LASTSAVE'), now - 5, 5)
+    }
   })
 
   test('reads Date.now() anew, so a faked Date still moves it', t => {

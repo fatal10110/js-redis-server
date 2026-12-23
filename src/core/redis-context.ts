@@ -302,11 +302,11 @@ export function createDefaultParkHandler(
 
       if (request.timeoutMs !== undefined) {
         const expire = () => settle(() => resolve(null))
-        const deadline = clock.now() + request.timeoutMs
+        const deadline = clock.waitTime() + request.timeoutMs
         timer = setTimeout(expire, request.timeoutMs)
         stopFollowingClock = clock.onMove(() => {
           clearTimeout(timer)
-          const left = deadline - clock.now()
+          const left = deadline - clock.waitTime()
           if (left <= 0) {
             expire()
             return

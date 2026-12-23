@@ -15,11 +15,21 @@ const MAX_TIME_MS = 8.64e15
  */
 export class ServerClock {
   private offsetMs = 0
+  private waitOffsetMs = 0
   private readonly listeners = new Set<() => void>()
 
   /** Unix time in milliseconds. */
   now(): number {
     return Date.now() + this.offsetMs
+  }
+
+  /**
+   * The time blocked commands count their timeout on, from an arbitrary origin.
+   * It moves with {@link advance} and {@link setTime} but not with
+   * {@link reset}, which leaves a wait the time it had left.
+   */
+  waitTime(): number {
+    return Date.now() + this.waitOffsetMs
   }
 
   /** Unix time in microseconds; see {@link monitorTimestampMicros}. */
@@ -41,10 +51,12 @@ export class ServerClock {
     if (!Number.isInteger(ms) || ms < 0 || ms > MAX_TIME_MS) {
       throw new Error(`Invalid time ${ms}`)
     }
-    this.move(ms - Date.now())
+    const offsetMs = ms - Date.now()
+    this.waitOffsetMs += offsetMs - this.offsetMs
+    this.move(offsetMs)
   }
 
-  /** Back to the real time. */
+  /** Back to the real time; {@link waitTime} goes on as it was. */
   reset(): void {
     this.move(0)
   }

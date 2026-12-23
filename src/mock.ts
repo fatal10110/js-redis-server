@@ -418,10 +418,10 @@ async function resetServers(
       server.runInTurn(async () => {
         server.flushAllDatabases()
         server.scriptCache.flush()
-        server.persistence.rdbFile = undefined
         // A pause left over would end by the moved clock, maybe hours away.
         server.clientPause.unpause()
         server.clock.reset()
+        server.persistence.reset()
         await resetConfig(server)
       }),
     ),
