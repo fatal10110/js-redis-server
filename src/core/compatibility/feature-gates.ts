@@ -1221,4 +1221,11 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // it (redis@7.0.15 networking.c:1576). Probed on redis-server 7.0.15, 7.2.4,
   // 7.4.4, 8.0.0 and valkey-server 8.0.0, 9.0.0 (#810).
   'client.reset-clears-no-evict': { redis: '7.2.0', valkey: '7.2.0' },
+  // The SCAN family reads its cursor with string2ull() (redis@7.4.0 db.c:990,
+  // valkey@8.0.0 db.c:933), not strtoul() (redis@7.2.4 db.c:885, valkey 7.2.5
+  // alike). Probed on the pinned version of every profile (#869).
+  'scan.cursor-string2ull': { redis: '7.4.0', valkey: '8.0.0' },
+  // DECRBY refuses the lowest int64 before it reads the key (redis@7.0.0
+  // t_string.c:647; not in redis@6.2.14 t_string.c:638) (#872).
+  'decrby.min-refused': { redis: '7.0.0', valkey: '7.2.0' },
 }

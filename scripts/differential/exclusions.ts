@@ -64,6 +64,14 @@ export const EXCLUSIONS: readonly Exclusion[] = [
       Number(after(args, 'COUNT') ?? 10) < 1000,
   },
   {
+    // `SSCAN s -1` (#869): -1 is the last cursor there is, 2^64 - 1.
+    reason: 'before 7.4 a scan from -1 visits one bucket of the hash table',
+    matches: (name, args, profile) =>
+      !profile.has('scan.cursor-string2ull') &&
+      ((name === 'SCAN' && args[1] === '-1') ||
+        (name === 'SSCAN' && args[2] === '-1')),
+  },
+  {
     // Without ALPHA, equal weights fall back to comparing the elements.
     reason: 'SORT leaves equal weights, and BY nosort all, in hash order',
     matches: (name, args) => {

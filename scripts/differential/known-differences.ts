@@ -119,14 +119,6 @@ function onlyPastHset(
   return found
 }
 
-/** SCAN and its family, with a cursor Redis takes for a number before 7.4. */
-const lenientScans = ({ commands }: Difference) =>
-  commands.filter(
-    args =>
-      ['', '-1'].includes(args[/^scan$/i.test(args[0]) ? 1 : 2]) &&
-      /^[hsz]?scan$/i.test(args[0]),
-  )
-
 export const KNOWN_DIFFERENCES: readonly KnownDifference[] = [
   {
     issue: 860,
@@ -215,32 +207,6 @@ export const KNOWN_DIFFERENCES: readonly KnownDifference[] = [
       mock.includes('@user_script:'),
   },
   {
-    issue: 869,
-    what: 'an empty or negative cursor',
-    profiles: ['redis-6.2', 'redis-7.0', 'redis-7.2'],
-    sameState: true,
-    matches: it => {
-      const scans = lenientScans(it)
-      if (!it.events) {
-        return scans.length > 0 && it.mock === '-ERR invalid cursor'
-      }
-      const { real, mock } = besidesRefused(it)
-      const keys = scans.map(args => args[1])
-      return onlyAdds(real, mock, 'keymiss', keys)
-    },
-  },
-  {
-    issue: 870,
-    what: 'WITHSCORE of a missing member',
-    profiles: [
-      ...['redis-7.2', 'redis-7.4', 'redis-8.0'],
-      ...['valkey-8.0', 'valkey-9.0'],
-    ],
-    sameState: true,
-    matches: it =>
-      runs(it, /^Z(REV)?RANK$/) && it.real === '*-1' && it.mock === '$-1',
-  },
-  {
     issue: 871,
     what: 'SET IFEQ',
     profiles: ['valkey-9.0'],
@@ -248,15 +214,6 @@ export const KNOWN_DIFFERENCES: readonly KnownDifference[] = [
       runs(it, /^SET$/) &&
       it.args.some(arg => /^ifeq$/i.test(arg)) &&
       it.mock === '-ERR syntax error',
-  },
-  {
-    issue: 872,
-    what: 'DECRBY by the lowest integer',
-    profiles: ['redis-6.2'],
-    matches: it =>
-      runs(it, /^DECRBY$/) &&
-      it.args.at(-1) === '-9223372036854775808' &&
-      it.mock === '-ERR decrement would overflow',
   },
 ]
 

@@ -261,6 +261,8 @@ export type FeatureId =
   | 'scan.type-without-lookup'
   | 'client.capa'
   | 'client.reset-clears-no-evict'
+  | 'scan.cursor-string2ull'
+  | 'decrby.min-refused'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

@@ -223,6 +223,8 @@ Current profile gates:
 | `CLIENT SETINFO` | `redis-7.2+` | `valkey-8.0+` |
 | `CLIENT CAPA` | never | `valkey-8.0+` |
 | `RESET` turns `CLIENT NO-EVICT` off (before: keeps it) | `redis-7.2+` | `valkey-8.0+` |
+| The `SCAN` family refuses an empty or negative cursor and takes leading whitespace (before: scans from it, and refuses the whitespace) | `redis-7.4+` | `valkey-8.0+` |
+| `DECRBY key -9223372036854775808` is `decrement would overflow` (before: adds it, as 6.2 wraps the negation) | `redis-7.0+` | `valkey-8.0+` |
 | `ssub`, `multi-mem`, `rbs`, `rbp` and `resp` in `CLIENT LIST` / `CLIENT INFO`, and `cmd` naming `container\|subcommand` (6.2: the container); `lib-name` / `lib-ver` follow `CLIENT SETINFO` | `redis-7.0+` | `valkey-8.0+` |
 | `watch` in `CLIENT LIST` / `CLIENT INFO` | `redis-7.4+` | `valkey-8.0+` |
 | `io-thread` in `CLIENT LIST` / `CLIENT INFO` | `redis-8.0+` | never |

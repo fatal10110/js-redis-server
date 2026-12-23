@@ -3,6 +3,7 @@ import { defineCommand } from '../core/command-definition'
 import { t } from '../core/command-schema'
 import { RedisCommandError, errors } from '../core/redis-error'
 import { redisGlobMatch } from '../core/glob'
+import { parseInt64 } from '../core/int64'
 import { RedisResult } from '../core/redis-result'
 import { RedisValue } from '../core/redis-value'
 import type { CompatibilityProfile } from '../core/compatibility'
@@ -16,6 +17,8 @@ import { hashEncoding } from '../state/hash-encoding'
 import { setEncoding } from '../state/set-encoding'
 import { zsetEncoding, zsetScanOrder } from '../state/zset-encoding'
 import { array, parseClampedInt64Token, scoreBuffer } from './helpers'
+
+const UINT64_MAX = 2n ** 64n - 1n
 
 type ScanMatcher = (value: Buffer) => boolean
 
@@ -234,7 +237,10 @@ export const scanCommands = [
 
 function createScanOptionsSchema() {
   return t.custom<ScanOptions>({ min: 1 }, (input, index, ctx) => {
-    const cursor = parseCursor(readRequired(input, index, ctx.commandName))
+    const cursor = parseCursor(
+      readRequired(input, index, ctx.commandName),
+      ctx.profile,
+    )
     const options = parseScanOptions(input, index + 1, 'scan', ctx.profile)
 
     return {
@@ -251,7 +257,10 @@ function createKeyedScanSchema() {
     // The cursor, unlike the options, is checked before the key is looked up
     // (`parseScanCursorOrReply` comes first in h/s/zscanCommand), so
     // `HSCAN missing abc` is `invalid cursor` rather than an empty scan.
-    const cursor = parseCursor(readRequired(input, index + 1, ctx.commandName))
+    const cursor = parseCursor(
+      readRequired(input, index + 1, ctx.commandName),
+      ctx.profile,
+    )
 
     return {
       value: { key, cursor, options: input.slice(index + 2) },
@@ -361,20 +370,34 @@ function readRequired(
   return value
 }
 
-function parseCursor(raw: Buffer): bigint {
-  const value = raw.toString()
-  // Redis parses the cursor as an unsigned 64-bit integer (strict_strtoull):
-  // a leading sign or a value past UINT64_MAX is rejected as `invalid cursor`.
-  if (!/^\d+$/.test(value)) {
+/**
+ * `parseScanCursorOrReply()`. The cursor is a C string, read by strtoul() with
+ * its optional sign: a negative one wraps modulo 2^64.
+ *
+ * Before Redis 7.4 / Valkey 8.0 only leading whitespace is refused, so an
+ * empty cursor is 0 (redis@7.2.4 db.c:885-902). string2ull() after it refuses
+ * an empty cursor and a negative int64 in its canonical form, and takes
+ * leading whitespace (redis@7.4.4 util.c:510-522) (#869).
+ */
+function parseCursor(raw: Buffer, profile: CompatibilityProfile): bigint {
+  const nul = raw.indexOf(0)
+  const value = raw.toString('latin1', 0, nul < 0 ? raw.length : nul)
+  const strict = profile.has('scan.cursor-string2ull')
+  if (value === '' && !strict) return 0n
+
+  const [, space, sign, digits] =
+    /^([ \t\n\v\f\r]*)([+-]?)(\d+)$/.exec(value) ?? []
+  if (digits === undefined || (space !== '' && !strict)) {
     throw errors.invalidCursor()
   }
 
-  const parsed = BigInt(value)
-  if (parsed > 0xffffffffffffffffn) {
+  const magnitude = BigInt(digits)
+  const negativeInt64 = (parseInt64(value) ?? 0n) < 0n
+  if (magnitude > UINT64_MAX || (strict && negativeInt64)) {
     throw errors.invalidCursor()
   }
 
-  return parsed
+  return sign === '-' ? BigInt.asUintN(64, -magnitude) : magnitude
 }
 
 function parseCount(raw: Buffer): number {
