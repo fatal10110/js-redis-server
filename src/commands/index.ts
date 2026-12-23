@@ -152,16 +152,24 @@ function filterCompatibleCommands(
 
 export {
   aclCommand,
+  authCommand,
   clientCommand,
+  echoCommand,
+  helloCommand,
+  infoCommand,
+  lastsaveCommand,
   pingCommand,
   quitCommand,
+  resetCommand,
   selectCommand,
   shutdownCommand,
   slowlogCommand,
+  timeCommand,
   connectionCommands,
 } from './connection'
 export { monitorCommand, monitorCommands } from './monitor'
 export {
+  askingCommand,
   createClusterCommands,
   readonlyCommand,
   readwriteCommand,
@@ -169,6 +177,48 @@ export {
 } from './cluster'
 export { commandCommand } from './command'
 export { configCommand, configCommands } from './config'
+export { objectCommand } from './object'
+export { memoryCommand } from './memory'
+export { latencyCommand } from './latency'
+export { lolwutCommand } from './lolwut'
+export { debugCommand } from './debug'
+export {
+  bgrewriteaofCommand,
+  bgsaveCommand,
+  persistenceCommands,
+  saveCommand,
+} from './persistence'
+export {
+  failoverCommand,
+  replicaofCommand,
+  replicationCommands,
+  roleCommand,
+  slaveofCommand,
+  waitCommand,
+  waitaofCommand,
+} from './replication'
+export {
+  dumpCommand,
+  dumpRestoreCommands,
+  restoreAskingCommand,
+  restoreCommand,
+} from './dump-restore'
+export { migrateCommand, migrateCommands } from './migrate'
+export { lcsCommand, lcsCommands, stralgoCommand } from './lcs'
+export {
+  vaddCommand,
+  vcardCommand,
+  vdimCommand,
+  vembCommand,
+  vectorsCommands,
+  vgetattrCommand,
+  vinfoCommand,
+  vlinksCommand,
+  vrandmemberCommand,
+  vremCommand,
+  vsetattrCommand,
+  vsimCommand,
+} from './vectors'
 export {
   getCommand,
   setCommand,
@@ -242,6 +292,7 @@ export {
   renamenxCommand,
   sortCommand,
   sortRoCommand,
+  swapdbCommand,
   touchCommand,
   ttlCommand,
   typeCommand,
@@ -303,6 +354,10 @@ export {
   hdelCommand,
   hincrbyfloatCommand,
   hincrbyCommand,
+  hexpireCommand,
+  hexpireatCommand,
+  hpexpireCommand,
+  hpexpireatCommand,
   hpersistCommand,
   hpttlCommand,
   httlCommand,
@@ -362,6 +417,7 @@ export {
   xreadgroupCommand,
   xrevrangeCommand,
   xrangeCommand,
+  xsetidCommand,
   streamsCommands,
   xtrimCommand,
 } from './streams'
@@ -398,4 +454,20 @@ export {
   bzpopmaxCommand,
   zmpopCommand,
   bzmpopCommand,
+  zdiffCommand,
+  zdiffstoreCommand,
+  zinterCommand,
+  zintercardCommand,
+  zinterstoreCommand,
+  zlexcountCommand,
+  zmscoreCommand,
+  zrandmemberCommand,
+  zrangebylexCommand,
+  zrangestoreCommand,
+  zremrangebylexCommand,
+  zremrangebyrankCommand,
+  zrevrangebylexCommand,
+  zrevrangebyscoreCommand,
+  zunionCommand,
+  zunionstoreCommand,
 } from './zsets'

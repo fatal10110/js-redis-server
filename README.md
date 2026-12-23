@@ -142,7 +142,8 @@ Also available: `createNodeRedisMock()` provides a node-redis-shaped facade
 (not the real node-redis client, but node-redis' own command methods);
 `createInMemoryClient()` exposes a
 client-independent `command()` API with native JavaScript replies and no RESP
-encoding. [Socketless APIs and examples](https://github.com/fatal10110/js-redis-server/blob/main/docs/TESTING.md#experimental-socketless-client-mocks)
+encoding, and `createInMemoryRedis()` opens several such connections to one
+keyspace. [Socketless APIs and examples](https://github.com/fatal10110/js-redis-server/blob/main/docs/TESTING.md#experimental-socketless-client-mocks)
 
 ## Capabilities and limits
 

@@ -1001,7 +1001,7 @@ approximate/exact similarity search. Gated behind the `redis-8.0`+ profiles
 - [x] `VEMB key element [RAW]` - Return an element's vector
 - [x] `VGETATTR key element` - Return an element's JSON attributes
 - [x] `VSETATTR key element json` - Set an element's JSON attributes
-- [ ] `VLINKS key element [WITHSCORES]` - Return an element's HNSW graph neighbors
+- [x] `VLINKS key element [WITHSCORES]` - Return an element's HNSW graph neighbors (approximated: its nearest elements, see the notes)
 - [x] `VRANDMEMBER key [count]` - Return one or more random elements
 - [x] `VINFO key` - Return vector set metadata
 
@@ -1024,6 +1024,13 @@ approximate/exact similarity search. Gated behind the `redis-8.0`+ profiles
 - `VSIM` follows redis-server 8.0.0, where `EPSILON` is the largest distance (0
   to 2) and `WITHATTRIBS` is a syntax error. From 8.0.3 a real server has
   `WITHATTRIBS`, and from 8.0.4 it compares `EPSILON` with half the distance.
+- `VLINKS` is an approximation, as there is no graph to read links from: it
+  always replies one level, the `2 * M` elements nearest to the given one (as
+  many as level 0 of a real graph holds), nearest first. A real server draws the
+  number of levels at random, replies the links of each from the highest to
+  level 0 in no defined order, and links an element to a varied choice of near
+  ones rather than to the nearest. The scores of `WITHSCORES` are the float32
+  results of a real server for the same two elements.
 - A `COUNT` or `EF` too large to allocate crashes redis-server 8.0.0; here it is
   no limit.
 - As on a real server the commands publish no keyspace events (only `new` for a

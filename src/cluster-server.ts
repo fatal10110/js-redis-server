@@ -16,6 +16,7 @@ export type RedisClusterNodeHandle = {
   role: 'master' | 'replica'
   host: string
   port: number
+  /** The node's state: what `RedisServerHandle` and `RedisMock` call `state`. */
   server: RedisServerState
 }
 
@@ -105,10 +106,10 @@ export class RedisCluster {
 /**
  * Builds an **un-started** cluster — call {@link RedisCluster.listen} yourself.
  *
- * @deprecated Prefer {@link createRedisServer} with the `cluster` option, which
- * builds *and* starts the cluster in one call (and is symmetric with
- * `createRedisMock({ cluster })`). This low-level builder remains for callers
- * that need to control when `listen()` runs.
+ * Prefer {@link createRedisServer} with the `cluster` option, which builds *and*
+ * starts the cluster in one call (and is symmetric with
+ * `createRedisMock({ cluster })`). This low-level builder is for callers that
+ * need to control when `listen()` runs.
  */
 export function createRedisCluster(options: RedisClusterOptions): RedisCluster {
   const host = options.host || DEFAULT_HOST

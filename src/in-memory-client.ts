@@ -40,6 +40,7 @@ export type RedisCommandArgument = string | number | Buffer
 export type RedisNativeReply = NativeRedisReply<Error>
 
 export type InMemoryRedisClientOptions = {
+  /** The state to serve: `mock.state`, or `server` of a cluster node handle. */
   server: RedisServerState
   executor: CommandExecutor
   /** Initial selected database (default 0). */

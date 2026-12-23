@@ -34,6 +34,10 @@ export type RedisClusterOptions = {
    */
   host?: string
   databasesPerNode?: number
+  /**
+   * How long after a write on a master its replicas apply it, in milliseconds.
+   * Defaults to 0: they apply it at once.
+   */
   replicaUpdateDelayMs?: number
   enableDebugCommand?: EnableDebugCommand
   compatibility?: CompatibilitySpec

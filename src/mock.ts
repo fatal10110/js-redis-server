@@ -97,6 +97,7 @@ export type CreateRedisServerClusterOptions = {
 export type RedisServerHandle = {
   host: string
   port: number
+  /** The data and settings of the server; `server` is its TCP listener. */
   state: RedisServerState
   server: Resp2Server
   close(): Promise<void>

@@ -10,6 +10,8 @@ export type {
   RedisStreamData,
   RedisStringData,
   StoredView,
+  StreamId,
+  VectorQuantization,
 } from './data-types'
 export {
   cloneRedisDataValue,

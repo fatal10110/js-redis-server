@@ -192,7 +192,7 @@ export type RedisVectorSetData = {
   /** Numbers the vector sets the server created, from 0. */
   uid: number
   quantization: VectorQuantization
-  /** The HNSW M; there is no graph, so it is only reported and compared. */
+  /** The HNSW M; there is no graph, but it bounds what VLINKS replies. */
   m: number
   dim: number
   /** The dimension of the vectors VADD takes with REDUCE; 0 without. */

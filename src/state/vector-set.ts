@@ -232,20 +232,21 @@ export type VectorNeighbor = {
 
 /**
  * `hnsw_ground_truth_with_filter()`: the `limit` elements nearest to `query`,
- * nearest first, found by comparing it with every element.
+ * nearest first, found by comparing it with every element. A `query` that is an
+ * element of the set is not compared with itself.
  */
 export function nearestElements(
   set: StoredView<RedisVectorSetData>,
-  query: Float32Array,
+  query: StoredView<EncodedVector>,
   limit: number,
 ): VectorNeighbor[] {
-  const encoded = encodeVector(query, set.quantization)
   // `pq_push()`: the farthest first. Which of two equal distances is ahead, and
   // where a NaN goes, follows from the comparisons and from the order of the
   // scan, the newest element first.
   const queue: VectorNeighbor[] = []
   for (const stored of Array.from(set.elements.values()).reverse()) {
-    const distance = vectorDistance(encoded, stored, set.dim, set.quantization)
+    if (stored === query) continue
+    const distance = vectorDistance(query, stored, set.dim, set.quantization)
     const neighbor = { element: stored.element, distance }
     if (queue.length < limit) {
       let i = queue.length
