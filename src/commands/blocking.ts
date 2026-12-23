@@ -1,6 +1,8 @@
 import type {
   RedisClientSession,
   RedisExecutionContext,
+  UnblockReason,
+  UnblockableCommand,
 } from '../core/redis-context'
 import type { CompatibilityProfile } from '../core/compatibility/profile'
 import { INT64_MAX } from '../core/int64'
@@ -9,7 +11,7 @@ import {
   longDoubleTimesThousand,
   parseLongDoubleMagnitude,
 } from '../core/long-double-token'
-import { errors } from '../core/redis-error'
+import { RedisCommandError, errors } from '../core/redis-error'
 import type { RedisDataValue } from '../state/data-types'
 import type { RedisMutationEvent } from '../state/mutation-events'
 import type { RedisServerState } from '../state/server-state'
@@ -23,11 +25,26 @@ const MAX_TIMER_DELAY_MS = 2 ** 31 - 1
  * counted by INFO's `blocked_clients`).
  */
 export function isClientBlocked(session: RedisClientSession): boolean {
-  return session.attributes.blockedCommands > 0
+  return session.attributes.blockedCommands.size > 0
+}
+
+/**
+ * CLIENT UNBLOCK: end the wait of a client blocked on keys, `false` when it is
+ * not. A client CLIENT PAUSE holds back is not blocked on keys, so it is left
+ * alone, as on Valkey 9.0 (blockedClientMayTimeout, valkey@9.0.0
+ * blocked.c:258); redis 6.2.14 - 8.0.0 and valkey 8.0.0 crash there.
+ */
+export function unblockClient(
+  session: RedisClientSession,
+  reason: UnblockReason,
+): boolean {
+  const commands = [...session.attributes.blockedCommands]
+  for (const command of commands) command.unblock(reason)
+  return commands.length > 0
 }
 
 /** A command inside {@link blockOnKeys}, as the ready keys see it. */
-type BlockedCommand = {
+type BlockedCommand = UnblockableCommand & {
   /** Try to serve the command now that `key` is ready. */
   serve(key: Buffer): void
 }
@@ -151,7 +168,9 @@ export async function blockOnKeys<TResult>(
   const db = ctx.db
   const reexecutes = ctx.server.profile.has('blocking.reexecute-on-wake')
   const readyKeys = readyKeysOf(ctx.server)
-  const outcomes: Array<{ result: TResult } | { error: unknown }> = []
+  const { blockedCommands } = ctx.session.attributes
+  // `null` is the timeout.
+  const outcomes: Array<{ result: TResult | null } | { error: unknown }> = []
   const command: BlockedCommand = {
     serve(key) {
       // Woken, then killed: a client that is gone takes nothing.
@@ -165,6 +184,22 @@ export async function blockOnKeys<TResult>(
         // this command's reply.
         outcomes.push({ error })
       }
+    },
+    unblock(reason) {
+      // Out of the blocked state at once, not when the command resumes: the
+      // rest of an EXEC must not see the client as blocked.
+      blockedCommands.delete(command)
+      outcomes.push(
+        reason === 'timeout'
+          ? { result: null }
+          : {
+              error: new RedisCommandError(
+                'client unblocked via CLIENT UNBLOCK',
+                'UNBLOCKED',
+              ),
+            },
+      )
+      wake?.()
     },
   }
 
@@ -196,9 +231,9 @@ export async function blockOnKeys<TResult>(
   // Blocked from here until the command finishes: a wake that finds nothing
   // ready re-parks without the client ever leaving the blocked state, and
   // the flag is cleared before the reply is written.
-  // A client sends one command at a time, so the count is 1 in practice; it is
-  // a count so nesting can never clear the flag early.
-  ctx.session.attributes.blockedCommands++
+  // A client sends one command at a time, so there is one in practice; it is
+  // a set so nesting can never clear the flag early.
+  blockedCommands.add(command)
   try {
     while (true) {
       const remaining =
@@ -252,7 +287,7 @@ export async function blockOnKeys<TResult>(
       }
     }
   } finally {
-    ctx.session.attributes.blockedCommands--
+    blockedCommands.delete(command)
     readyKeys.forget(command)
     for (const unsub of unsubs) {
       try {

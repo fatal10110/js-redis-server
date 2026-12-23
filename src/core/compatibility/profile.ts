@@ -206,6 +206,7 @@ export type FeatureId =
   | 'monitor.skips-postponed'
   | 'monitor.skips-postponed-fixed'
   | 'object.embedded-key'
+  | 'client.unblock-extra-args'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

@@ -225,4 +225,37 @@ describe(`Sorted Set Lex Range Commands Integration (${testRunner.getBackendName
       await redisClient?.del(key)
     }
   })
+
+  // Rank order (m1 B a q) is not lex order: the range is walked by rank from
+  // its first match, not filtered (#790).
+  test('lex ranges over mixed scores walk the rank order', async () => {
+    const key = `{lex:${randomKey()}}`
+    const dest = `${key}:dest`
+    await redisClient?.zadd(key, 1, 'm1', 2, 'B', 3, 'a', 4, 'q')
+    try {
+      assert.deepStrictEqual(await redisClient?.zrangebylex(key, '[a', '(z'), [
+        'm1',
+        'B',
+        'a',
+        'q',
+      ])
+      assert.deepStrictEqual(
+        await redisClient?.zrevrangebylex(key, '(z', '[a'),
+        ['q', 'a'],
+      )
+      assert.deepStrictEqual(
+        await redisClient?.zrange(key, '(z', '[a', 'BYLEX', 'REV'),
+        ['q', 'a'],
+      )
+      assert.strictEqual(await redisClient?.zlexcount(key, '[a', '(z'), 4)
+      assert.strictEqual(
+        await redisClient?.zrangestore(dest, key, '[a', '(z', 'BYLEX'),
+        4,
+      )
+      assert.strictEqual(await redisClient?.zremrangebylex(key, '[a', '(z'), 4)
+      assert.strictEqual(await redisClient?.exists(key), 0)
+    } finally {
+      await redisClient?.del(key, dest)
+    }
+  })
 })

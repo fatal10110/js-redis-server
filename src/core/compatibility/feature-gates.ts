@@ -1030,4 +1030,9 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // Probed on redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and
   // valkey-server 8.0.0, 8.1.0, 9.0.0 (#117).
   'object.embedded-key': { valkey: '8.1.0' },
+  // CLIENT UNBLOCK reads its reason only when it is the last argument and
+  // ignores it, and the rest, otherwise (valkey@9.0.0 networking.c:5232);
+  // before, more than one is a syntax error. Probed on redis-server 6.2.14,
+  // 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey-server 8.0.0, 8.1.0, 9.0.0 (#725).
+  'client.unblock-extra-args': { valkey: '8.1.0' },
 }

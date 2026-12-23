@@ -296,13 +296,11 @@ describe('MONITOR: commands sent on the monitoring connection (#456)', () => {
     actor.close()
   })
 
-  // The captured table lists only the CLIENT subcommands this server has, so
-  // a lookup miss must not fall back to the mock's own CLIENT flags: UNBLOCK
-  // gets CLIENT's unknown-subcommand reply. The tracking subcommands run on a
-  // monitor as on real 7.2.1 (TRACKINGINFO `*6`, GETREDIR `:-1`, TRACKING off
+  // CLIENT UNBLOCK and the tracking subcommands run on a monitor as on real
+  // servers (UNBLOCK `:0`, TRACKINGINFO `*6`, GETREDIR `:-1`, TRACKING off
   // `+OK`, CACHING its own error).
   for (const profile of ['redis-6.2', 'redis-7.2', 'valkey-9.0'] as const) {
-    test(`${profile}: CLIENT subcommands outside the captured table are not refused`, async () => {
+    test(`${profile}: CLIENT subcommands are not refused`, async () => {
       const monitor = createServer(profile).session()
       await startMonitor(monitor)
 
@@ -310,10 +308,7 @@ describe('MONITOR: commands sent on the monitoring connection (#456)', () => {
         'client',
         buffers('UNBLOCK', '99999'),
       )
-      assert.match(
-        errorText(unblock),
-        /^(unknown subcommand|Unknown subcommand or wrong number of arguments for) '/,
-      )
+      assert.deepStrictEqual(unblock.value, { kind: 'integer', value: 0 })
       const getredir = await monitor.execute('client', buffers('GETREDIR'))
       assert.deepStrictEqual(getredir.value, { kind: 'integer', value: -1 })
       const tracking = await monitor.execute(

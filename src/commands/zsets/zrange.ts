@@ -9,8 +9,8 @@ import { RedisResult } from '../../core/redis-result'
 import { array, integer, parseClampedInt64Token, scorePairs } from '../helpers'
 import {
   applyLexLimit,
-  lexMemberWithinBounds,
   type LexLimit,
+  membersInLexRange,
   parseLexBoundArg,
 } from './lex'
 import { storedZsetByInsertion } from '../../state/zset-encoding'
@@ -196,11 +196,7 @@ function selectZrangeMembers(
   const max = parseLexBoundArg(maxTok)
   const zset = ctx.db.readSortedSet(args.key)
   if (!zset) return []
-  const matched = getSortedMembers(zset).filter(m =>
-    lexMemberWithinBounds(m.member, min, max),
-  )
-  if (args.rev) matched.reverse()
-  return applyLexLimit(matched, args.limit)
+  return membersInLexRange(zset, min, max, args)
 }
 
 function buildStoredMembers(
