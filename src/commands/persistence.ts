@@ -54,13 +54,14 @@ export const bgsaveCommand = defineCommand({
       )
     }
 
-    persistence.saved()
     if (deferred || persistence.child === 'aof') {
       persistence.saveScheduled = true
       return simpleString('Background saving scheduled')
     }
     if (ctx.transactionReplay) {
       persistence.child = 'rdb'
+    } else {
+      persistence.saved()
     }
     return simpleString('Background saving started')
   },

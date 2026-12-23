@@ -18,6 +18,9 @@ export class PersistenceState {
 
   /** The EXEC is over: its background jobs run, and are done. */
   finishBackgroundJobs(): void {
+    if (this.child === 'rdb' || this.saveScheduled) {
+      this.saved()
+    }
     this.child = null
     this.saveScheduled = false
   }

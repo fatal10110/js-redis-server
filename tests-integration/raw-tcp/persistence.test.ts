@@ -1,5 +1,6 @@
 import { after, afterEach, before, describe, test } from 'node:test'
 import assert from 'node:assert'
+import { setTimeout as delay } from 'node:timers/promises'
 import { TestRunner } from '../test-config'
 import { activeProfile, commandFrame, eventually } from '../utils'
 import { legacy, SCRIPT_LIB } from '../profile-wording'
@@ -75,6 +76,14 @@ describe(`Raw TCP persistence commands (${testRunner.getBackendName()}, ${active
     return respNumber(await conn.readFrame())
   }
 
+  /** Saves, and returns LASTSAVE once a new save would change it. */
+  async function saveInAnEarlierSecond(): Promise<number> {
+    await expectWhenIdle(['SAVE'], '+OK\r\n')
+    const saved = await lastSave()
+    await delay(1100)
+    return saved
+  }
+
   test('each command answers its own status', async () => {
     await expectWhenIdle(['SAVE'], '+OK\r\n')
     await expectWhenIdle(['BGSAVE'], SAVE_STARTED)
@@ -110,6 +119,38 @@ describe(`Raw TCP persistence commands (${testRunner.getBackendName()}, ${active
       })
     }
   })
+
+  test('a BGSAVE inside MULTI moves LASTSAVE only after EXEC', async () => {
+    const start = await eventually(async () => {
+      const saved = await saveInAnEarlierSecond()
+      await expectExec(
+        [['BGSAVE'], ['LASTSAVE']],
+        [legacy ? SAVE_STARTED : SAVE_SCHEDULED, `:${saved}\r\n`],
+      )
+      return saved
+    })
+    await eventually(async () => {
+      const last = await lastSave()
+      assert.ok(last > start, `LASTSAVE still ${last} after EXEC`)
+    })
+  })
+
+  test(
+    'a BGSAVE cancelled in its own MULTI does not move LASTSAVE',
+    { skip: !valkey9 },
+    async () => {
+      await eventually(async () => {
+        const saved = await saveInAnEarlierSecond()
+        await expectExec(
+          [['BGSAVE'], ['BGSAVE', 'CANCEL']],
+          [SAVE_SCHEDULED, '+Scheduled background saving cancelled\r\n'],
+        )
+        // Real servers start a scheduled save from a timer.
+        await delay(300)
+        assert.strictEqual(await lastSave(), saved)
+      })
+    },
+  )
 
   test('scripts cannot call them', async () => {
     for (const command of ['SAVE', 'BGSAVE', 'BGREWRITEAOF']) {
