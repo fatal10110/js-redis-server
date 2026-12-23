@@ -9,7 +9,8 @@ import { RawRedisConnection } from './raw-connection'
  * VSIM (#348), captured from redis-server 8.0.0, the only profile that has it.
  * Without TRUTH a real server searches a graph with random levels, which leaves
  * the order of equal scores open: the tests that depend on it say TRUTH. A
- * COUNT or EF near INT64_MAX crashes a real 8.0.0: never send one here.
+ * COUNT or EF near INT64_MAX crashes a real 8.0.0: never send one here. CI runs
+ * the newest 8.0 patch: what a patch changed is in tests/vsim.test.ts.
  */
 const testRunner = new TestRunner()
 
@@ -100,13 +101,13 @@ describe(
       )
       const near = [...values('1 0'), 'withscores', 'EPSILON']
       assert.strictEqual(
-        await reply3('VSIM', key, ...near, '1'),
-        '%3\r\n$1\r\na\r\n,1\r\n$1\r\nd\r\n,0.8535533845424652\r\n' +
-          '$1\r\nb\r\n,0.5\r\n',
+        await reply3('VSIM', key, ...near, '0.4'),
+        '%2\r\n$1\r\na\r\n,1\r\n$1\r\nd\r\n,0.8535533845424652\r\n',
       )
       const opposite = await setOf({ c: '-1 0' })
-      assert.strictEqual(await reply3('VSIM', opposite, ...near, '1'), '%0\r\n')
-      assert.strictEqual(await reply('VSIM', opposite, ...near, '1'), '*0\r\n')
+      const none = ['VSIM', opposite, ...near, '0.4']
+      assert.strictEqual(await reply3(...none), '%0\r\n')
+      assert.strictEqual(await reply(...none), '*0\r\n')
     })
 
     test('ELE searches with the stored vector of an element', async () => {
@@ -199,7 +200,7 @@ describe(
           bulks('a', '0.5', 'b', '0.5', 'c', 'nan'),
         )
         assert.strictEqual(
-          await search('1 0', 'EPSILON', '0.5'),
+          await search('1 0', 'EPSILON', '0.4'),
           bulks('a', '1'),
         )
         assert.strictEqual(
@@ -251,8 +252,8 @@ describe(
       const key = await compass()
       const search = (epsilon: string) =>
         reply('VSIM', key, ...values('1 0'), 'EPSILON', epsilon)
-      assert.strictEqual(await search('0.5'), bulks('a', 'd'))
-      assert.strictEqual(await search('1'), bulks('a', 'd', 'b'))
+      assert.strictEqual(await search('0.1'), bulks('a'))
+      assert.strictEqual(await search('0.4'), bulks('a', 'd'))
       assert.strictEqual(await search('inf'), bulks('a', 'd', 'b', 'c'))
     })
 
@@ -308,7 +309,6 @@ describe(
           assert.strictEqual(await search(option), SYNTAX)
         }
         assert.strictEqual(await search('WITHSCORES', '1'), SYNTAX)
-        assert.strictEqual(await search('WITHATTRIBS'), SYNTAX)
         assert.strictEqual(await search('FOO', 'COUNT', '0'), SYNTAX)
         assert.strictEqual(
           await search('FILTER-EF', '1', 'COUNT', '1'),

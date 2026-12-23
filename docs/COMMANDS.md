@@ -1012,6 +1012,9 @@ approximate/exact similarity search. Gated behind the `redis-8.0`+ profiles
   server searches the graph, so the order of equal scores can differ there, and
   a large set may miss an element. `EF` counts only among equal scores, as with
   `TRUTH`; `NOTHREAD` changes nothing.
+- `VSIM` follows redis-server 8.0.0, where `EPSILON` is the largest distance (0
+  to 2) and `WITHATTRIBS` is a syntax error. From 8.0.3 a real server has
+  `WITHATTRIBS`, and from 8.0.4 it compares `EPSILON` with half the distance.
 - A `COUNT` or `EF` too large to allocate crashes redis-server 8.0.0; here it is
   no limit.
 - As on a real server the commands publish no keyspace events (only `new` for a
