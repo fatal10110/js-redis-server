@@ -6,6 +6,7 @@ import {
   RedisDatabase,
   RedisClusterTopology,
   RedisServerState,
+  type EnableDebugCommand,
   type RedisClusterNode,
   type RedisClusterNodeRole,
   type RedisFunctionLibrary,
@@ -33,6 +34,7 @@ export type RedisClusterOptions = {
   host?: string
   databasesPerNode?: number
   replicaUpdateDelayMs?: number
+  enableDebugCommand?: EnableDebugCommand
   compatibility?: CompatibilitySpec
   logger?: Pick<Logger, 'error'>
 }
@@ -120,6 +122,7 @@ export function buildClusterNodes(options: RedisClusterOptions): ClusterNodes {
     topology,
     options.databasesPerNode ?? 1,
     options.replicaUpdateDelayMs ?? 0,
+    options.enableDebugCommand,
     profile,
     replicationLinks,
   )
@@ -225,6 +228,7 @@ function createClusterNodeStates(
   topology: RedisClusterTopology,
   databaseCount: number,
   replicaUpdateDelayMs: number,
+  enableDebugCommand: EnableDebugCommand | undefined,
   profile: CompatibilityProfile,
   replicationLinks: ReplicationLink[],
 ): Map<string, RedisServerState> {
@@ -236,6 +240,7 @@ function createClusterNodeStates(
       new RedisServerState({
         databaseCount,
         clusterTopology: topology,
+        enableDebugCommand,
         compatibility: profile,
         activeExpiryIntervalMs: node.role === 'replica' ? false : undefined,
         replica: node.role === 'replica',

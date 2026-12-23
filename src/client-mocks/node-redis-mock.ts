@@ -24,6 +24,7 @@ import {
   REDIS_CLUSTER_SLOT_COUNT,
   RedisServerState,
   RedisClusterTopology,
+  type EnableDebugCommand,
 } from '../state'
 import {
   FacadeConnection,
@@ -295,6 +296,8 @@ export type NodeRedisMockClientOptions = {
 }
 
 type NodeRedisMockServerOptions = NodeRedisMockClientOptions & {
+  /** Allow DEBUG (Redis' `enable-debug-command`); defaults to `no`. */
+  enableDebugCommand?: EnableDebugCommand
   /** Redis/Valkey version to emulate (defaults to `redis-8.0`). */
   compatibility?: CompatibilitySpec
 }
@@ -446,16 +449,21 @@ export async function createNodeRedisMock(
   // node-redis' error classes are resolved by each client's constructor (see
   // redisErrors()), so every construction path — this factory or a direct
   // `new`/`create()` — gets the real WatchError/ErrorReply/ClientClosedError.
-  const { compatibility } = options
+  const { compatibility, enableDebugCommand } = options
   if (options.cluster) {
     return NodeRedisMockCluster.create(
       options.cluster,
       { RESP: options.RESP, socket: options.socket },
       compatibility,
+      enableDebugCommand,
     )
   }
   const databaseCount = options.databaseCount ?? DEFAULT_DATABASE_COUNT
-  const state = new RedisServerState({ databaseCount, compatibility })
+  const state = new RedisServerState({
+    databaseCount,
+    enableDebugCommand,
+    compatibility,
+  })
   const executor = createRedisCommandExecutor({ compatibility })
   return new NodeRedisMockClient({
     state,
@@ -2410,6 +2418,7 @@ export class NodeRedisMockCluster extends CommandRunner {
     options: NodeRedisMockClusterOptions,
     clientOptions: NodeRedisMockClientOptions = {},
     compatibility?: CompatibilitySpec,
+    enableDebugCommand?: EnableDebugCommand,
   ): NodeRedisMockCluster {
     const { topology, nodes, replicationLinks } = buildClusterNodes({
       masters: options.masters,
@@ -2418,6 +2427,7 @@ export class NodeRedisMockCluster extends CommandRunner {
       // but each node gets its own `host:port` — the identity node-redis'
       // `masters` / `slots` nodes and CLUSTER SLOTS / NODES / MOVED carry.
       basePort: CLUSTER_BASE_PORT,
+      enableDebugCommand,
       compatibility,
     })
     const masters = nodes.filter(node => node.role === 'master')

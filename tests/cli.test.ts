@@ -30,6 +30,17 @@ describe('CLI argument parsing', () => {
     assert.strictEqual(options.debug, false)
   })
 
+  test('parses --enable-debug-command', () => {
+    assert.strictEqual(parseArgs([]).enableDebugCommand, undefined)
+    assert.strictEqual(
+      parseArgs(['--enable-debug-command', 'local']).enableDebugCommand,
+      'local',
+    )
+    assert.throws(() => parseArgs(['--enable-debug-command', 'on']), {
+      message: 'Invalid value for --enable-debug-command: on',
+    })
+  })
+
   test('parses cluster mode and options', () => {
     const options = parseArgs([
       '--cluster',

@@ -103,6 +103,9 @@ General:
   --host <address>       Address to bind (default 127.0.0.1; 0.0.0.0 accepts
                          connections on every interface)
   --compat <preset>       Compatibility profile (or REDIS_COMPAT env)
+  --enable-debug-command <no|local|yes>
+                         Allow the DEBUG command (default no; always allowed
+                         as Redis 6.2)
   -d, --debug            Enable debug logging and error stack traces
   -h, --help             Show help
 ```
@@ -243,6 +246,7 @@ Current profile gates:
 | GEO coordinate text (`GEOPOS`, `WITHCOORD`) spelled by `d2string()` (`13.361389338970184`) instead of `%.17Lf` trimmed (`13.36138933897018433`); a `,` double on RESP3 on every profile | `redis-8.0+` | unsupported (every Valkey keeps `%.17Lf`) |
 | Double reply text (`ZSCORE`, `ZINCRBY`, `ZMSCORE`, `WITHSCORES`, RESP3 `,` doubles, scores read by `redis.call`, `ZSCAN` of a listpack; a skiplist's `ZSCAN` is `%.17Lg` on every profile) spelled by `d2string()` / `fpconv_dtoa` (`0.1`, `1.23e-5`, `4611686018427387904`) instead of 6.2 / 7.0's `%.17g` (`0.10000000000000001`, `1.2300000000000001e-05`, `4.6116860184273879e+18`) | `redis-7.2+` | `valkey-8.0+` |
 | Lua scripts resolve a `noscript` container's (`CLIENT`, `ACL`, `SCRIPT`, `CONFIG`, `FUNCTION`) subcommand before refusing it: `<container> HELP` runs, and an unknown subcommand fails lookup (see the container-subcommand row). 6.2 refuses every subcommand. (The mock has no `CONFIG HELP` yet, so that one call still errors.) | `redis-7.0+` | `valkey-8.0+` |
+| `DEBUG` refused unless `enableDebugCommand` allows it, ahead of the password check except on Valkey 9.0 (6.2 always runs it) | `redis-7.0+` | `valkey-8.0+` |
 | `RESET` accepted before `AUTH` on a `requirepass` server (6.2 answers `NOAUTH`) | `redis-7.0+` | `valkey-8.0+` |
 | `QUIT` from a Lua script is refused as `noscript` (6.2 has no `QUIT` table entry: unknown command) | `redis-7.0+` | `valkey-8.0+` |
 | `BLPOP` / `BRPOP` / `BLMOVE` / `BZPOPMIN` / `BZPOPMAX` callable from a Lua script, without blocking: with nothing to pop they answer the timeout reply at once, even with timeout 0 (6.2 / 7.0 refuse them as `noscript`; `BLMPOP` / `BZMPOP` run this way from 7.0) | `redis-7.2+` | `valkey-8.0+` |
@@ -335,6 +339,7 @@ createRedisServer(options: CreateRedisServerClusterOptions): Promise<RedisCluste
 | `host`          | `string`                | `'127.0.0.1'` | Address to bind ([details](#bind-host)).     |
 | `port`          | `number`                | `0`           | Bind port (`0` = OS-assigned).               |
 | `databaseCount` | `number`                | `16`          | Logical database count (matches real Redis). |
+| `enableDebugCommand` | `'no' \| 'local' \| 'yes'` | `'no'` | Who may run `DEBUG`; Redis 6.2 ignores it. |
 | `compatibility` | `CompatibilitySpec`     | `'redis-8.0'` | Redis / Valkey compatibility profile.        |
 | `logger`        | `Pick<Logger, 'error'>` | `undefined`   | Internal errors; else `console.error`.       |
 
@@ -346,6 +351,7 @@ createRedisServer(options: CreateRedisServerClusterOptions): Promise<RedisCluste
 | `host`             | `string`                                 | `'127.0.0.1'` | Address to bind ([details](#bind-host)).         |
 | `basePort`         | `number`                                 | `0`           | Cluster base port (`0` = each node OS-assigned). |
 | `databasesPerNode` | `number`                                 | `1`           | Databases per cluster node.                      |
+| `enableDebugCommand` | `'no' \| 'local' \| 'yes'` | `'no'` | Who may run `DEBUG`; Redis 6.2 ignores it. |
 | `compatibility`    | `CompatibilitySpec`                      | `'redis-8.0'` | Redis / Valkey compatibility profile.            |
 | `logger`           | `Pick<Logger, 'error'>`                  | `undefined`   | Internal errors; else `console.error`.           |
 

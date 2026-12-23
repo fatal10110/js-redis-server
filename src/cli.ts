@@ -2,6 +2,7 @@ import { createRedisServer } from './mock'
 import { formatHostPort } from './core/network-address'
 import type { Logger } from './logger'
 import type { CompatibilitySpec } from './core/compatibility'
+import type { EnableDebugCommand } from './state'
 
 type Mode = 'single' | 'cluster'
 
@@ -12,6 +13,7 @@ export type CliOptions = {
   slaves: number
   basePort: number
   host?: string
+  enableDebugCommand?: EnableDebugCommand
   compatibility?: CompatibilitySpec
   help: boolean
   debug: boolean
@@ -91,6 +93,18 @@ export function parseArgs(args: string[]): CliOptions {
         throw new Error('Missing value for --host')
       }
       options.host = value
+      continue
+    }
+
+    if (arg === '--enable-debug-command') {
+      const value = args[++i]
+      if (!value) {
+        throw new Error('Missing value for --enable-debug-command')
+      }
+      if (value !== 'no' && value !== 'local' && value !== 'yes') {
+        throw new Error(`Invalid value for --enable-debug-command: ${value}`)
+      }
+      options.enableDebugCommand = value
       continue
     }
 
@@ -175,6 +189,9 @@ General:
   --host <address>       Address to bind (default 127.0.0.1; 0.0.0.0 accepts
                          connections on every interface)
   --compat <preset>       Compatibility profile (or REDIS_COMPAT env)
+  --enable-debug-command <no|local|yes>
+                         Allow the DEBUG command (default no; always allowed
+                         as Redis 6.2)
   -d, --debug            Enable debug logging and error stack traces
   -h, --help             Show help
 `)
@@ -187,6 +204,7 @@ async function runSingle(options: CliOptions, logger: Logger) {
   const { server } = await createRedisServer({
     port: options.port,
     host: options.host,
+    enableDebugCommand: options.enableDebugCommand,
     compatibility: resolveCliCompatibility(options),
     logger,
   })
@@ -213,6 +231,7 @@ async function runCluster(options: CliOptions, logger: Logger) {
     cluster: { masters: options.masters, replicas: options.slaves },
     basePort: options.basePort,
     host: options.host,
+    enableDebugCommand: options.enableDebugCommand,
     compatibility: resolveCliCompatibility(options),
     logger,
   })

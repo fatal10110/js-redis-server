@@ -362,6 +362,21 @@ function quicklistNodes(
   return nodes
 }
 
+/** The nodes RPUSH builds for `values`, as their lengths and sizes. */
+export function quicklistNodeSizes(
+  values: readonly Buffer[],
+  format: RdbFormat,
+  limits: EncodingLimits,
+): RedisListNode[] {
+  const pack = format.listpacks ? encodeListpack : encodeZiplist
+  return quicklistNodes(values, format, limits.listMaxListpackSize).map(
+    node => ({
+      count: node.values.length,
+      bytes: node.plain ? node.values[0].length : pack(node.values).length,
+    }),
+  )
+}
+
 function ziplistEntryLength(value: Buffer, prevEntry: number): number {
   // prevlen + encoding + data, as encodeZiplist() lays the entry out.
   return encodeZiplist([value]).length - 11 + (prevEntry < 254 ? 0 : 4)

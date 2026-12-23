@@ -231,12 +231,15 @@ or subcommand, wrong arity), so there is no plan for `beforeExecute`;
 lets it run notes what the executor must know: the `CLIENT PAUSE` policy sets
 `dispatch.postponed`, and some versions then leave the command out of `MONITOR`.
 
-[`createRedisCommandExecutor`](../src/commands/index.ts) always prepends
-[`AuthPolicy`](../src/core/execution-policies/auth-policy.ts) first and appends
+[`createRedisCommandExecutor`](../src/commands/index.ts) always puts
+[`ProtectedCommandPolicy`](../src/core/execution-policies/protected-command-policy.ts)
+and [`AuthPolicy`](../src/core/execution-policies/auth-policy.ts) first and appends
 [`TransactionPolicy`](../src/core/execution-policies/transaction-policy.ts)
 last; the [`createClusterPolicy`](../src/core/execution-policies/cluster-policy.ts) policy is
 inserted between them only for cluster nodes (see [`createRedisCluster`](../src/cluster-server.ts)).
-Order matters: `AuthPolicy` rejects unauthenticated clients with `NOAUTH`
+Order matters: `ProtectedCommandPolicy` refuses `DEBUG` unless
+`enable-debug-command` allows it, even before the password check (after it on
+Valkey 9.0), and `AuthPolicy` rejects unauthenticated clients with `NOAUTH`
 before any routing or queueing happens (only `AUTH`/`HELLO`/`RESET`/`QUIT` pass
 when `requirepass` is set and the session is unauthenticated, `RESET` only from
 7.0; on Valkey 9.0 also ahead of the lookup's unknown-command and arity errors,
@@ -591,6 +594,10 @@ derived from the profile's `rdb.version-*` gates. DUMP derives a list's
 nodes from its content and the CONFIG encoding limits, not from the nodes the
 list records, so a list may be restored with other nodes than it had. RESTORE
 records the nodes of the payload.
+
+[`src/state/rdb/file.ts`](../src/state/rdb/file.ts) saves and loads the whole
+server that way for `DEBUG RELOAD`. The result is an object on
+`RedisServerState` (`rdbFile`), never a file on disk.
 
 A stream value keeps the layout of its listpack nodes next to its entries
 ([`src/state/stream-nodes.ts`](../src/state/stream-nodes.ts)): `~` trimming

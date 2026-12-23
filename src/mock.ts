@@ -8,7 +8,7 @@ import {
 import type { CommandExecutor } from './core/command-executor'
 import { connectableHost, formatHostPort } from './core/network-address'
 import { Resp2Server } from './core/transports/resp2/server'
-import { RedisServerState } from './state'
+import { RedisServerState, type EnableDebugCommand } from './state'
 import { seedCluster, seedStandalone, type SeedEntry } from './seed'
 import type { Logger } from './logger'
 import {
@@ -30,6 +30,11 @@ export type CreateRedisServerOptions = {
   port?: number
   /** Logical database count. Defaults to 16, matching real Redis. */
   databaseCount?: number
+  /**
+   * Whether clients may run DEBUG (Redis' `enable-debug-command`): `yes`,
+   * `local` (loopback clients) or `no`, the default. Always on for Redis 6.2.
+   */
+  enableDebugCommand?: EnableDebugCommand
   compatibility?: CompatibilitySpec
   logger?: Pick<Logger, 'error'>
 }
@@ -46,6 +51,11 @@ export type CreateRedisServerClusterOptions = {
   basePort?: number
   /** Databases per cluster node. Defaults to 1. */
   databasesPerNode?: number
+  /**
+   * Whether clients may run DEBUG (Redis' `enable-debug-command`): `yes`,
+   * `local` (loopback clients) or `no`, the default. Always on for Redis 6.2.
+   */
+  enableDebugCommand?: EnableDebugCommand
   compatibility?: CompatibilitySpec
   logger?: Pick<Logger, 'error'>
 }
@@ -60,15 +70,18 @@ export type RedisServerHandle = {
 
 /** Build a standalone keyspace + command pipeline (no transport). */
 function createStandalonePipeline(
-  databaseCount?: number,
-  compatibility?: CompatibilitySpec,
+  options: Pick<
+    CreateRedisServerOptions,
+    'databaseCount' | 'enableDebugCommand' | 'compatibility'
+  >,
 ): {
   state: RedisServerState
   executor: CommandExecutor
 } {
-  const profile = resolveCompatibilityProfile(compatibility)
+  const profile = resolveCompatibilityProfile(options.compatibility)
   const state = new RedisServerState({
-    databaseCount: databaseCount ?? DEFAULT_DATABASE_COUNT,
+    databaseCount: options.databaseCount ?? DEFAULT_DATABASE_COUNT,
+    enableDebugCommand: options.enableDebugCommand,
     compatibility: profile,
   })
   return {
@@ -105,6 +118,7 @@ export async function createRedisServer(
       basePort: options.basePort ?? 0,
       host: options.host,
       databasesPerNode: options.databasesPerNode,
+      enableDebugCommand: options.enableDebugCommand,
       compatibility: options.compatibility,
       logger: options.logger,
     })
@@ -112,10 +126,7 @@ export async function createRedisServer(
     return cluster
   }
 
-  const { state, executor } = createStandalonePipeline(
-    options.databaseCount,
-    options.compatibility,
-  )
+  const { state, executor } = createStandalonePipeline(options)
   const server = new Resp2Server({
     server: state,
     executor,
@@ -153,6 +164,11 @@ export type CreateRedisMockOptions = {
   port?: number
   /** Cluster base port. Defaults to `0` (each node OS-assigned). */
   basePort?: number
+  /**
+   * Whether clients may run DEBUG (Redis' `enable-debug-command`): `yes`,
+   * `local` (loopback clients) or `no`, the default. Always on for Redis 6.2.
+   */
+  enableDebugCommand?: EnableDebugCommand
   compatibility?: CompatibilitySpec
   logger?: Pick<Logger, 'error'>
 }
@@ -187,7 +203,8 @@ export interface RedisMock {
   flush(): Promise<void>
   /**
    * {@link RedisMock.flush}, and also put the `CONFIG SET` parameters back to
-   * their defaults and empty the script cache.
+   * their defaults, empty the script cache and forget what `DEBUG RELOAD`
+   * saved.
    */
   reset(): Promise<void>
   close(): Promise<void>
@@ -223,10 +240,7 @@ export const createValkeyMock = createRedisMock
 async function createTcpStandaloneMock(
   options: CreateRedisMockOptions,
 ): Promise<RedisMock> {
-  const { state, executor } = createStandalonePipeline(
-    options.databaseCount,
-    options.compatibility,
-  )
+  const { state, executor } = createStandalonePipeline(options)
   const server = new Resp2Server({
     server: state,
     executor,
@@ -264,6 +278,7 @@ async function createClusterMock(
     replicasPerMaster: cluster.replicas ?? 0,
     basePort: options.basePort ?? 0,
     host: options.host,
+    enableDebugCommand: options.enableDebugCommand,
     compatibility: options.compatibility,
     logger: options.logger,
   })
@@ -303,6 +318,7 @@ async function resetServers(
         server.flushAllDatabases()
         server.scriptCache.flush()
         resetConfig(server)
+        server.rdbFile = undefined
       }),
     ),
   )

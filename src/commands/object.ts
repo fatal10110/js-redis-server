@@ -45,10 +45,7 @@ const INSPECT = new Map<string, Inspect>([
     (value, _key, ctx) =>
       bulk(Buffer.from(encodingName(value, ctx.server.profile))),
   ],
-  [
-    'refcount',
-    (value, _key, ctx) => integer(isShared(value, ctx) ? SHARED_REFCOUNT : 1),
-  ],
+  ['refcount', (value, _key, ctx) => integer(referenceCount(value, ctx))],
   [
     'idletime',
     (_value, key, ctx) => {
@@ -68,7 +65,10 @@ const INSPECT = new Map<string, Inspect>([
 ])
 
 /** `strEncoding()`: 6.2 has ziplists where later versions have listpacks. */
-function encodingName(value: Value, profile: CompatibilityProfile): string {
+export function encodingName(
+  value: Value,
+  profile: CompatibilityProfile,
+): string {
   const encoding = encodingOf(value)
   return encoding === 'listpack' && !profile.has('rdb.version-10')
     ? 'ziplist'
@@ -90,6 +90,13 @@ function encodingOf(value: Value): string {
     case 'stream':
       return 'stream'
   }
+}
+
+export function referenceCount(
+  value: Value,
+  ctx: RedisExecutionContext,
+): number {
+  return isShared(value, ctx) ? SHARED_REFCOUNT : 1
 }
 
 /**

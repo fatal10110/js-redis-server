@@ -6,6 +6,7 @@ import type { Unsubscribe } from './mutation-events'
 import { RedisPubSubBroker } from './pubsub-broker'
 import { RedisScriptCache } from './script-cache'
 import { RedisFunctionRegistry } from './function-registry'
+import type { RdbFile } from './rdb/file'
 import { SerialTurnQueue } from '../core/turn-queue'
 import { ClientPauseState } from './client-pause'
 import { ClientTrackingTable } from './client-tracking'
@@ -40,8 +41,17 @@ export type RedisServerStateOptions = {
    * the default user is `nopass` and no authentication is enforced.
    */
   requirepass?: string
+  /** See {@link EnableDebugCommand}. Defaults to `no`, like the real server. */
+  enableDebugCommand?: EnableDebugCommand
   compatibility?: CompatibilitySpec
 }
+
+/**
+ * Redis `enable-debug-command`, set at startup: whether clients may run DEBUG.
+ * `local` allows those connected over loopback. Redis 6.2 has no such option
+ * and always allows it.
+ */
+export type EnableDebugCommand = 'no' | 'local' | 'yes'
 
 const DEFAULT_ACTIVE_EXPIRY_INTERVAL_MS = 100
 
@@ -60,6 +70,7 @@ export class RedisServerState {
   readonly functionRegistry: RedisFunctionRegistry
   readonly clusterTopology: RedisClusterTopology
   readonly requirepass?: string
+  readonly enableDebugCommand: EnableDebugCommand
   readonly profile: CompatibilityProfile
   /**
    * The server's single serialization turn. Every command on every database —
@@ -98,6 +109,8 @@ export class RedisServerState {
    * refused as it is accepted, those already open stay.
    */
   maxClients = DEFAULT_MAX_CLIENTS
+  /** What DEBUG RELOAD saved last; nothing else writes an RDB file. */
+  rdbFile?: RdbFile
   /** INFO's `rejected_connections`: those refused over {@link maxClients}. */
   rejectedConnections = 0
   /**
@@ -119,6 +132,7 @@ export class RedisServerState {
 
   constructor(options?: RedisServerStateOptions) {
     this.requirepass = options?.requirepass
+    this.enableDebugCommand = options?.enableDebugCommand ?? 'no'
     this.profile = resolveCompatibilityProfile(options?.compatibility)
     const databaseCount = options?.databaseCount ?? 1
     if (!Number.isInteger(databaseCount) || databaseCount < 1) {

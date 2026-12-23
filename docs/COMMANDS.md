@@ -297,10 +297,15 @@ real Redis does not have) reports what its `introspection` declares.
 
 #### DEBUG
 
-- [ ] `DEBUG SLEEP seconds` - Block the server for the given number of seconds (useful for timeout testing)
-- [ ] `DEBUG RELOAD` - Save and reload the RDB in-process
-- [ ] `DEBUG OBJECT key` - Return internal encoding and refcount metadata for a key
-- [ ] `DEBUG JMAP` - Force a GC cycle
+From Redis 7.0 and on Valkey the server refuses `DEBUG`, as real servers do by
+default, unless it is started with the `enableDebugCommand` option (CLI:
+`--enable-debug-command`) set to `yes`, or to `local` for loopback clients.
+Redis 6.2 always runs it.
+
+- [x] `DEBUG SLEEP seconds` - Stall every client of the server (on a cluster, of the node) for that long; fractions are fine, and what is no positive number does not sleep
+- [x] `DEBUG RELOAD [NOSAVE] [NOFLUSH] [MERGE]` - Save the dataset, empty the server and load it back: TTLs, functions and scripts stay, encodings are rebuilt, idle times reset, and existing watched keys count as modified. The "file" is kept in memory and only `DEBUG RELOAD` writes it, so `NOSAVE` goes back to the last one. `NOFLUSH` without `MERGE` answers the load error when a key exists already, where a real server crashes
+- [x] `DEBUG OBJECT key [FAST]` - Encoding, refcount, serialized length and access fields of a value, plus the node statistics of a quicklist; `FAST` and the `lfu_*` fields on Valkey 8.0+. The address is made up
+- [ ] `DEBUG HELP` and every other subcommand - Answered as unknown. So is `DEBUG JMAP`, which no supported version has
 
 #### LOLWUT
 
