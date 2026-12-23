@@ -41,6 +41,18 @@ export type CreateRedisServerOptions = {
    * report; every node of a cluster gets it.
    */
   availabilityZone?: string
+  /**
+   * Password of the server (Redis' `requirepass`, which CONFIG SET changes);
+   * every node of a cluster gets it. Clients must be given it as well: no
+   * address or URL carries it.
+   */
+  requirepass?: string
+  /**
+   * How many Lua instructions a script or function may run before it is ended
+   * with an error, 1 to 4294967295. Defaults to 50,000,000. Real servers have
+   * no such limit: `lua-time-limit` is a time, and ends nothing.
+   */
+  luaInstructionLimit?: number
   logger?: Pick<Logger, 'error'>
 }
 
@@ -67,6 +79,18 @@ export type CreateRedisServerClusterOptions = {
    * report; every node of a cluster gets it.
    */
   availabilityZone?: string
+  /**
+   * Password of the server (Redis' `requirepass`, which CONFIG SET changes);
+   * every node of a cluster gets it. Clients must be given it as well: no
+   * address or URL carries it.
+   */
+  requirepass?: string
+  /**
+   * How many Lua instructions a script or function may run before it is ended
+   * with an error, 1 to 4294967295. Defaults to 50,000,000. Real servers have
+   * no such limit: `lua-time-limit` is a time, and ends nothing.
+   */
+  luaInstructionLimit?: number
   logger?: Pick<Logger, 'error'>
 }
 
@@ -86,6 +110,8 @@ function createStandalonePipeline(
     | 'enableDebugCommand'
     | 'compatibility'
     | 'availabilityZone'
+    | 'requirepass'
+    | 'luaInstructionLimit'
   >,
 ): {
   state: RedisServerState
@@ -97,6 +123,8 @@ function createStandalonePipeline(
     enableDebugCommand: options.enableDebugCommand,
     compatibility: profile,
     availabilityZone: options.availabilityZone,
+    requirepass: options.requirepass,
+    luaInstructionLimit: options.luaInstructionLimit,
   })
   return {
     state,
@@ -135,6 +163,8 @@ export async function createRedisServer(
       enableDebugCommand: options.enableDebugCommand,
       compatibility: options.compatibility,
       availabilityZone: options.availabilityZone,
+      requirepass: options.requirepass,
+      luaInstructionLimit: options.luaInstructionLimit,
       logger: options.logger,
     })
     await cluster.listen()
@@ -190,6 +220,18 @@ export type CreateRedisMockOptions = {
    * report; every node of a cluster gets it.
    */
   availabilityZone?: string
+  /**
+   * Password of the server (Redis' `requirepass`, which CONFIG SET changes);
+   * every node of a cluster gets it. Clients must be given it as well: no
+   * address or URL carries it.
+   */
+  requirepass?: string
+  /**
+   * How many Lua instructions a script or function may run before it is ended
+   * with an error, 1 to 4294967295. Defaults to 50,000,000. Real servers have
+   * no such limit: `lua-time-limit` is a time, and ends nothing.
+   */
+  luaInstructionLimit?: number
   logger?: Pick<Logger, 'error'>
 }
 
@@ -303,6 +345,8 @@ async function createClusterMock(
     enableDebugCommand: options.enableDebugCommand,
     compatibility: options.compatibility,
     availabilityZone: options.availabilityZone,
+    requirepass: options.requirepass,
+    luaInstructionLimit: options.luaInstructionLimit,
     logger: options.logger,
   })
 

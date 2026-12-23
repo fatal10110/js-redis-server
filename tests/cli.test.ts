@@ -41,6 +41,24 @@ describe('CLI argument parsing', () => {
     })
   })
 
+  test('parses --requirepass and --lua-instruction-limit', () => {
+    assert.strictEqual(parseArgs([]).requirepass, undefined)
+    assert.strictEqual(parseArgs([]).luaInstructionLimit, undefined)
+    const options = parseArgs([
+      '--requirepass',
+      'pw',
+      '--lua-instruction-limit',
+      '5000',
+    ])
+    assert.strictEqual(options.requirepass, 'pw')
+    assert.strictEqual(options.luaInstructionLimit, 5000)
+    assert.throws(() => parseArgs(['--requirepass']), /Missing value/)
+    assert.throws(
+      () => parseArgs(['--lua-instruction-limit', '1e3']),
+      /Invalid value/,
+    )
+  })
+
   test('parses cluster mode and options', () => {
     const options = parseArgs([
       '--cluster',

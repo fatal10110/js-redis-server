@@ -108,6 +108,10 @@ General:
                          as Redis 6.2)
   --availability-zone <zone>
                          Zone CONFIG GET and HELLO report (Valkey 8.0+ profiles)
+  --requirepass <password>
+                         Password clients must AUTH with
+  --lua-instruction-limit <number>
+                         Lua instructions a script may run (default 50000000)
   -d, --debug            Enable debug logging and error stack traces
   -h, --help             Show help
 ```
@@ -347,6 +351,8 @@ createRedisServer(options: CreateRedisServerClusterOptions): Promise<RedisCluste
 | `enableDebugCommand` | `'no' \| 'local' \| 'yes'` | `'no'` | Who may run `DEBUG`; Redis 6.2 ignores it. |
 | `compatibility` | `CompatibilitySpec`     | `'redis-8.0'` | Redis / Valkey compatibility profile.        |
 | `availabilityZone` | `string` | `''` | Zone CONFIG GET and HELLO report (Valkey 8.0+). |
+| `requirepass` | `string` | `undefined` | Password clients must `AUTH` with; `CONFIG SET requirepass` changes it. |
+| `luaInstructionLimit` | `number` | `50000000` | Lua instructions a script may run before it is ended with an error. |
 | `logger`        | `Pick<Logger, 'error'>` | `undefined`   | Internal errors; else `console.error`.       |
 
 **Cluster options (`CreateRedisServerClusterOptions`)**:
@@ -360,6 +366,8 @@ createRedisServer(options: CreateRedisServerClusterOptions): Promise<RedisCluste
 | `enableDebugCommand` | `'no' \| 'local' \| 'yes'` | `'no'` | Who may run `DEBUG`; Redis 6.2 ignores it. |
 | `compatibility`    | `CompatibilitySpec`                      | `'redis-8.0'` | Redis / Valkey compatibility profile.            |
 | `availabilityZone` | `string` | `''` | Zone CONFIG GET and HELLO report (Valkey 8.0+). |
+| `requirepass` | `string` | `undefined` | Password clients must `AUTH` with; `CONFIG SET requirepass` changes it. |
+| `luaInstructionLimit` | `number` | `50000000` | Lua instructions a script may run before it is ended with an error. |
 | `logger`           | `Pick<Logger, 'error'>`                  | `undefined`   | Internal errors; else `console.error`.           |
 
 #### Bind host
@@ -403,6 +411,8 @@ createRedisCluster(options: RedisClusterOptions): RedisCluster
 | `databasesPerNode`  | `number`                | `1`           | Number of databases per cluster node.                  |
 | `compatibility`     | `CompatibilitySpec`     | `'redis-8.0'` | Redis / Valkey compatibility profile.                  |
 | `availabilityZone` | `string` | `''` | Zone CONFIG GET and HELLO report (Valkey 8.0+). |
+| `requirepass` | `string` | `undefined` | Password clients must `AUTH` with; `CONFIG SET requirepass` changes it. |
+| `luaInstructionLimit` | `number` | `50000000` | Lua instructions a script may run before it is ended with an error. |
 | `logger`            | `Pick<Logger, 'error'>` | `undefined`   | Internal errors; else `console.error`.                 |
 
 ---
@@ -452,6 +462,8 @@ new RedisServerState(options?: RedisServerStateOptions)
 | `databaseCount`   | `number`               | `1`           | Number of databases to initialize.          |
 | `compatibility`   | `CompatibilitySpec`    | `'redis-8.0'` | Redis / Valkey compatibility profile.       |
 | `availabilityZone` | `string` | `''` | Zone CONFIG GET and HELLO report (Valkey 8.0+). |
+| `requirepass` | `string` | `undefined` | Password clients must `AUTH` with; `CONFIG SET requirepass` changes it. |
+| `luaInstructionLimit` | `number` | `50000000` | Lua instructions a script may run before it is ended with an error. |
 | `clusterTopology` | `RedisClusterTopology` | `undefined`   | Optional cluster topology for slot routing. |
 | `pubsubBroker`    | `RedisPubSubBroker`    | `undefined`   | Optional broker for pub/sub operations.     |
 | `scriptCache`     | `RedisScriptCache`     | `undefined`   | Optional cache for Lua scripts.             |

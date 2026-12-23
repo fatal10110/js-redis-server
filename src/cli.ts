@@ -16,6 +16,8 @@ export type CliOptions = {
   enableDebugCommand?: EnableDebugCommand
   compatibility?: CompatibilitySpec
   availabilityZone?: string
+  requirepass?: string
+  luaInstructionLimit?: number
   help: boolean
   debug: boolean
 }
@@ -127,6 +129,23 @@ export function parseArgs(args: string[]): CliOptions {
       continue
     }
 
+    if (arg === '--requirepass') {
+      const value = args[++i]
+      if (value === undefined) {
+        throw new Error('Missing value for --requirepass')
+      }
+      options.requirepass = value
+      continue
+    }
+
+    if (arg === '--lua-instruction-limit') {
+      options.luaInstructionLimit = parseInteger(
+        args[++i],
+        '--lua-instruction-limit',
+      )
+      continue
+    }
+
     throw new Error(`Unknown argument "${arg}"`)
   }
 
@@ -204,6 +223,10 @@ General:
                          as Redis 6.2)
   --availability-zone <zone>
                          Zone CONFIG GET and HELLO report (Valkey 8.0+ profiles)
+  --requirepass <password>
+                         Password clients must AUTH with
+  --lua-instruction-limit <number>
+                         Lua instructions a script may run (default 50000000)
   -d, --debug            Enable debug logging and error stack traces
   -h, --help             Show help
 `)
@@ -219,6 +242,8 @@ async function runSingle(options: CliOptions, logger: Logger) {
     enableDebugCommand: options.enableDebugCommand,
     compatibility: resolveCliCompatibility(options),
     availabilityZone: options.availabilityZone,
+    requirepass: options.requirepass,
+    luaInstructionLimit: options.luaInstructionLimit,
     logger,
   })
   logger.info(`Single Redis server listening at ${server.getAddress()}`)
@@ -247,6 +272,8 @@ async function runCluster(options: CliOptions, logger: Logger) {
     enableDebugCommand: options.enableDebugCommand,
     compatibility: resolveCliCompatibility(options),
     availabilityZone: options.availabilityZone,
+    requirepass: options.requirepass,
+    luaInstructionLimit: options.luaInstructionLimit,
     logger,
   })
 
