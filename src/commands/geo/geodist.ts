@@ -15,7 +15,7 @@ export const geodistCommand = defineCommand({
     key: t.key(),
     member1: t.bulk(),
     member2: t.bulk(),
-    unit: t.optional(t.string()),
+    unit: t.optionalLast(t.string()),
   }),
   flags: ['readonly'],
   keys: args => [args.key],

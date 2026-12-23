@@ -44,10 +44,6 @@ type HrandfieldArgs = {
   count: number | undefined
   withValues: boolean
 }
-type HashFieldsArgs = {
-  key: Buffer
-  fields: Buffer[]
-}
 type HashExpireOption = 'NX' | 'XX' | 'GT' | 'LT'
 type HashExpireMode =
   'seconds' | 'milliseconds' | 'unix-seconds' | 'unix-milliseconds'
@@ -74,7 +70,7 @@ type HashRawArgs = {
   rawArgs: Buffer[]
 }
 type ParsedHashExpireArgs = {
-  time: bigint
+  expiresAt: Int64
   options: readonly HashExpireOption[]
   fields: Buffer[]
 }
@@ -86,14 +82,12 @@ type HgetexArgs = {
 }
 type HsetexCondition = 'FNX' | 'FXX'
 type HashExpireTime = { mode: HashExpireMode; time: Buffer }
-type HsetexExpiration =
-  { kind: 'clear' } | { kind: 'keepttl' } | ({ kind: 'set' } & HashExpireTime)
 type HsetexPlan =
   { kind: 'clear' } | { kind: 'keepttl' } | { kind: 'expireAt'; at: Int64 }
 type HsetexArgs = {
   key: Buffer
   condition: HsetexCondition | undefined
-  expiration: HsetexExpiration
+  plan: HsetexPlan
   pairs: FieldValuePair[]
 }
 
@@ -164,23 +158,6 @@ function createHrandfieldSchema() {
       return {
         value: { key, count: clampRandomCount(count, withValues), withValues },
         nextIndex: cursor,
-      }
-    },
-  )
-}
-
-function createHashFieldsSchema() {
-  return t.custom<HashFieldsArgs>(
-    { min: 4, keys: [0] },
-    (input: readonly Buffer[], index: number, ctx: ParseContext) => {
-      const key = input[index]
-      if (!key || input.length - index < 4) {
-        throw new WrongNumberOfArgumentsError(ctx.commandName)
-      }
-
-      return {
-        value: { key, fields: parseHashFields(input.slice(index + 1)) },
-        nextIndex: input.length,
       }
     },
   )
@@ -288,100 +265,68 @@ function hashExpireMode(token: string | undefined): HashExpireMode | undefined {
   return undefined
 }
 
-function createHsetexSchema() {
-  return t.custom<HsetexArgs>(
-    { min: 5, keys: [0] },
-    (input: readonly Buffer[], index: number, ctx: ParseContext) => {
-      const key = input[index]
-      if (!key || input.length - index < 5) {
-        throw new WrongNumberOfArgumentsError(ctx.commandName)
+/**
+ * `hsetexParseArgs()` (redis@8.0.0 t_hash.c:2258): one pass from left to right,
+ * which refuses each argument, an expire time included, before it reads the
+ * next. The arity leaves room for no option without its value here.
+ */
+function parseHsetexArgs(
+  { key, rawArgs }: HashRawArgs,
+  profile: CompatibilityProfile,
+  now: number,
+): HsetexArgs {
+  let condition: HsetexCondition | undefined
+  let plan: HsetexPlan | undefined
+  let cursor = 0
+
+  while (cursor < rawArgs.length) {
+    const token = asciiUpperToken(rawArgs[cursor])
+    if (token === 'FIELDS') break
+
+    if (token === 'FNX' || token === 'FXX') {
+      if (condition) {
+        throw new RedisCommandError(
+          'Only one of FXX or FNX arguments can be specified',
+        )
       }
-
-      if (ctx.profile.has('hsetex.extended-args')) {
-        return {
-          value: parseValkeyHsetexArgs(key, input.slice(index)),
-          nextIndex: input.length,
-        }
-      }
-
-      let cursor = index + 1
-      let condition: HsetexCondition | undefined
-      let expiration: HsetexExpiration = { kind: 'clear' }
-      let expirationSet = false
-
-      // FNX/FXX and the expiration clause may appear in either order, same
-      // as real Redis — keep consuming recognized tokens until FIELDS.
-      while (cursor < input.length) {
-        const token = asciiUpperCase(input[cursor].toString())
-
-        if (token === 'FNX' || token === 'FXX') {
-          if (condition) {
-            throw new RedisCommandError(
-              'Only one of FXX or FNX arguments can be specified',
-            )
-          }
-          condition = token
-          cursor += 1
-          continue
-        }
-
-        if (token === 'KEEPTTL') {
-          if (expirationSet) {
-            throw errors.hashFieldExpireOptionConflict()
-          }
-          expiration = { kind: 'keepttl' }
-          expirationSet = true
-          cursor += 1
-          continue
-        }
-
-        const mode = hashExpireMode(token)
-        if (mode) {
-          if (expirationSet) {
-            throw errors.hashFieldExpireOptionConflict()
-          }
-          const timeToken = input[cursor + 1]
-          if (!timeToken) {
-            throw new WrongNumberOfArgumentsError(ctx.commandName)
-          }
-          // Refused here, before the rest is read.
-          parseInt64Token(timeToken)
-          expiration = { kind: 'set', mode, time: timeToken }
-          expirationSet = true
-          cursor += 2
-          continue
-        }
-
-        break
-      }
-
-      const fieldsToken = input[cursor]
-      if (!fieldsToken) {
-        throw new WrongNumberOfArgumentsError(ctx.commandName)
-      }
-      if (asciiUpperCase(fieldsToken.toString()) !== 'FIELDS') {
-        throw new RedisCommandError(`unknown argument: ${fieldsToken}`)
-      }
+      condition = token
       cursor += 1
+      continue
+    }
 
-      const fieldCountToken = input[cursor]
-      if (!fieldCountToken) {
-        throw new WrongNumberOfArgumentsError(ctx.commandName)
-      }
-      const fieldCount = parseHsetexFieldCount(fieldCountToken)
+    const mode = hashExpireMode(token)
+    if (!mode && token !== 'KEEPTTL') {
+      throw new RedisCommandError(`unknown argument: ${rawArgs[cursor]}`)
+    }
+    if (plan) throw errors.hashFieldExpireOptionConflict()
+    if (!mode) {
+      plan = { kind: 'keepttl' }
       cursor += 1
+      continue
+    }
 
-      const rest = input.slice(cursor)
-      if (BigInt(rest.length) !== fieldCount * 2n) {
-        throw new WrongNumberOfArgumentsError(ctx.commandName)
-      }
+    const time = rawArgs[cursor + 1]
+    const at = resolveHashExpireTime({ mode, time }, 'hsetex', profile, now)
+    plan = { kind: 'expireAt', at }
+    cursor += 2
+  }
 
-      return {
-        value: { key, condition, expiration, pairs: pairUp(rest) },
-        nextIndex: input.length,
-      }
-    },
-  )
+  // FIELDS, its count, and at least one field with its value.
+  if (rawArgs.length - cursor < 4) {
+    throw new WrongNumberOfArgumentsError('hsetex')
+  }
+  const fieldCount = parseHsetexFieldCount(rawArgs[cursor + 1])
+  const rest = rawArgs.slice(cursor + 2)
+  if (BigInt(rest.length) !== fieldCount * 2n) {
+    throw new WrongNumberOfArgumentsError('hsetex')
+  }
+
+  return {
+    key,
+    condition,
+    plan: plan ?? { kind: 'clear' },
+    pairs: pairUp(rest),
+  }
 }
 
 function pairUp(tokens: readonly Buffer[]): FieldValuePair[] {
@@ -392,19 +337,29 @@ function pairUp(tokens: readonly Buffer[]): FieldValuePair[] {
   return pairs
 }
 
-/** `args` starts at the key, which Valkey takes for FIELDS too. */
-function parseValkeyHsetexArgs(
-  key: Buffer,
-  args: readonly Buffer[],
+/**
+ * Valkey takes the key for FIELDS too, and checks the type before it reads the
+ * expire time.
+ */
+function readValkeyHsetexArgs(
+  { key, rawArgs }: HashRawArgs,
+  ctx: RedisExecutionContext,
+  now: number,
 ): HsetexArgs {
-  const { options, rest } = parseValkeyFields(args, 0, 2, tokens =>
+  const { options, rest } = parseValkeyFields([key, ...rawArgs], 0, 2, tokens =>
     parseValkeyExtendedOptions(tokens, 'KEEPTTL'),
   )
+  ctx.db.readHash(key)
+
   const { condition, flag, expire } = options
-  const expiration: HsetexExpiration = expire
-    ? { kind: 'set', ...expire }
-    : { kind: flag ? 'keepttl' : 'clear' }
-  return { key, condition, expiration, pairs: pairUp(rest) }
+  const pairs = pairUp(rest)
+  if (!expire) {
+    return { key, condition, plan: { kind: flag ? 'keepttl' : 'clear' }, pairs }
+  }
+
+  const { profile } = ctx.server
+  const at = resolveHashExpireTime(expire, 'hsetex', profile, now)
+  return { key, condition, plan: { kind: 'expireAt', at }, pairs }
 }
 
 /**
@@ -452,33 +407,18 @@ function parseHsetexFieldCount(token: Buffer): bigint {
   return parseInt64InRange(token, 1n, INT32_MAX, errors.invalidNumberOfFields)
 }
 
-function resolveHsetexPlan(
-  expiration: HsetexExpiration,
-  profile: CompatibilityProfile,
-  now: number,
-): HsetexPlan {
-  if (expiration.kind === 'set') {
-    return {
-      kind: 'expireAt',
-      at: resolveHashExpireTime(expiration, 'hsetex', profile, now),
-    }
-  }
-  return expiration
-}
-
 function setexHashFields(
-  args: HsetexArgs,
+  rawArgs: HashRawArgs,
   ctx: RedisExecutionContext,
 ): RedisResult {
   const { profile } = ctx.server
-  // Valkey checks the type before it reads the expire time.
-  if (profile.has('hsetex.extended-args')) ctx.db.readHash(args.key)
-
-  // Resolve the target timestamp up front so an invalid expire time is
-  // reported even when the condition would otherwise skip the write,
-  // matching the HGETEX ordering.
+  // An invalid expire time is refused here, whether or not the condition would
+  // skip the write.
   const now = ctx.server.clock.now()
-  const plan = resolveHsetexPlan(args.expiration, profile, now)
+  const args = profile.has('hsetex.extended-args')
+    ? readValkeyHsetexArgs(rawArgs, ctx, now)
+    : parseHsetexArgs(rawArgs, profile, now)
+  const { plan } = args
   const rules = hashEncodingRules(ctx.server)
 
   // The condition check and the write share one updateHash call: TrackedHashData
@@ -683,11 +623,13 @@ function createHashRawArgsSchema(min: number) {
   )
 }
 
+/** Redis checks the time, its range included, before the rest. */
 function parseHashExpireArgs(
   rawArgs: readonly Buffer[],
   commandName: string,
+  resolveTime: (time: Buffer) => Int64,
 ): ParsedHashExpireArgs {
-  const time = parseInt64Token(rawArgs[0])
+  const expiresAt = resolveTime(rawArgs[0])
   let cursor = 1
 
   const options: HashExpireOption[] = []
@@ -716,12 +658,13 @@ function parseHashExpireArgs(
     throw errors.numFieldsMismatch()
   }
 
-  return { time, options, fields }
+  return { expiresAt, options, fields }
 }
 
 /** The options may be combined, and the time is read last. */
 function parseValkeyHashExpireArgs(
   rawArgs: readonly Buffer[],
+  resolveTime: (time: Buffer) => Int64,
 ): ParsedHashExpireArgs {
   const { options, rest } = parseValkeyFields(
     rawArgs,
@@ -729,7 +672,7 @@ function parseValkeyHashExpireArgs(
     1,
     parseValkeyHashExpireOptions,
   )
-  return { time: parseInt64Token(rawArgs[0]), options, fields: rest }
+  return { expiresAt: resolveTime(rawArgs[0]), options, fields: rest }
 }
 
 /** `parseExtendedExpireArgumentsOrReply()`, valkey@9.0.0 expire.c:679. */
@@ -790,17 +733,12 @@ function expireHashFields(
   const argsFirst = profile.has('hash.field-args-first')
   // Redis looks at the type before anything else, Valkey after everything.
   if (!argsFirst) ctx.db.readHash(args.key)
-  const { time, options, fields } = argsFirst
-    ? parseValkeyHashExpireArgs(args.rawArgs)
-    : parseHashExpireArgs(args.rawArgs, commandName)
   const now = ctx.server.clock.now()
-  const expiresAt = hashExpireTimeToTimestamp(
-    time,
-    mode,
-    commandName,
-    profile,
-    now,
-  )
+  const resolveTime = (time: Buffer) =>
+    resolveHashExpireTime({ mode, time }, commandName, profile, now)
+  const { expiresAt, options, fields } = argsFirst
+    ? parseValkeyHashExpireArgs(args.rawArgs, resolveTime)
+    : parseHashExpireArgs(args.rawArgs, commandName, resolveTime)
   const existingHash = ctx.db.readHash(args.key)
   // Valkey deletes for a time already past whatever the options say
   // (valkey@9.0.0 t_hash.c:1677).
@@ -1126,18 +1064,21 @@ export const hdelCommand = defineCommand({
 export const hgetdelCommand = defineCommand({
   name: 'hgetdel',
   since: HGETDEL_SINCE,
-  schema: createHashFieldsSchema(),
+  schema: createHashRawArgsSchema(4),
   flags: ['write', 'fast'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    if (!ctx.db.readHash(args.key)) {
-      return array(args.fields.map(() => RedisValue.bulkString(null)))
+    // Redis looks at the type before the fields.
+    const existingHash = ctx.db.readHash(args.key)
+    const fields = parseHashFields(args.rawArgs)
+    if (!existingHash) {
+      return array(fields.map(() => RedisValue.bulkString(null)))
     }
 
     // Real Redis publishes HGETDEL as `hdel` (then `del` if the hash empties).
     const values = ctx.db.withOrigin('hdel').updateHash(args.key, hash => {
       const replies: RedisValue[] = []
-      for (const field of args.fields) {
+      for (const field of fields) {
         const entry = hash.getField(field)
         replies.push(RedisValue.bulkString(entry?.value ?? null))
         if (entry) hash.deleteField(field)
@@ -1161,7 +1102,7 @@ export const hgetexCommand = defineCommand({
 export const hsetexCommand = defineCommand({
   name: 'hsetex',
   since: HSETEX_SINCE,
-  schema: createHsetexSchema(),
+  schema: createHashRawArgsSchema(5),
   flags: ['write', 'denyoom', 'fast'],
   keys: args => [args.key],
   execute: setexHashFields,
