@@ -3,9 +3,9 @@ import { defineCommand } from '../../core/command-definition'
 import { t } from '../../core/command-schema'
 import { WrongNumberOfArgumentsError, errors } from '../../core/redis-error'
 import { RedisResult } from '../../core/redis-result'
-import type { RedisDatabase } from '../../state'
+import type { RedisExecutionContext } from '../../core/redis-context'
 import { bulk } from '../helpers'
-import { listPopEvent, listPushEvent } from './helpers'
+import { listEncodingRules, listPopEvent, listPushEvent } from './helpers'
 
 function moveDirection(): ReturnType<typeof t.custom<'left' | 'right'>> {
   return t.custom<'left' | 'right'>({ min: 1, max: 1 }, (input, index, ctx) => {
@@ -32,15 +32,14 @@ function moveDirection(): ReturnType<typeof t.custom<'left' | 'right'>> {
 //
 // Mirrors real Redis' order: the element is pushed onto the destination first
 // (`lpush`/`rpush` on it), then popped from the source (`lpop`/`rpop`, then
-// `del` if that emptied it). Pushing before popping also makes a same-key move
-// a plain rotation — the list is never momentarily empty, so it is never
-// deleted and recreated.
+// `del` if that emptied it). A same-key move is a plain rotation — the list is
+// never momentarily empty, so it is never deleted and recreated.
 export function tryListMove(
   source: Buffer,
   destination: Buffer,
   fromDirection: 'left' | 'right',
   toDirection: 'left' | 'right',
-  db: RedisDatabase,
+  { db, server }: RedisExecutionContext,
 ): RedisResult | null {
   const sourceList = db.readList(source)
   if (!sourceList || sourceList.values.length === 0) return null
@@ -53,12 +52,23 @@ export function tryListMove(
     fromDirection === 'left' ? values[0] : values[values.length - 1],
   )
 
+  const rules = listEncodingRules(server)
+  if (source.equals(destination)) {
+    db.withOrigin(listPushEvent(toDirection)).updateList(source, list => {
+      list.rotate(fromDirection, toDirection, rules)
+    })
+    db.withOrigin(listPopEvent(fromDirection)).updateList(source, list => {
+      list.markChanged()
+    })
+    return bulk(value)
+  }
+
   db.withOrigin(listPushEvent(toDirection)).updateList(destination, list => {
-    if (toDirection === 'left') list.pushLeft([value])
-    else list.pushRight([value])
+    if (toDirection === 'left') list.pushLeft([value], rules)
+    else list.pushRight([value], rules)
   })
   db.withOrigin(listPopEvent(fromDirection)).updateList(source, list => {
-    list.pop(fromDirection)
+    list.pop(fromDirection, rules)
   })
 
   return bulk(value)
@@ -73,7 +83,7 @@ export const rpoplpushCommand = defineCommand({
   flags: ['write', 'denyoom'],
   keys: args => [args.source, args.destination],
   execute: (args, ctx) =>
-    tryListMove(args.source, args.destination, 'right', 'left', ctx.db) ??
+    tryListMove(args.source, args.destination, 'right', 'left', ctx) ??
     bulk(null),
 })
 
@@ -94,6 +104,6 @@ export const lmoveCommand = defineCommand({
       args.destination,
       args.fromDirection,
       args.toDirection,
-      ctx.db,
+      ctx,
     ) ?? bulk(null),
 })

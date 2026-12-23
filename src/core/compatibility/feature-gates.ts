@@ -1024,4 +1024,10 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
     redis: ['7.4.6', '8.0.4'],
     valkey: ['7.2.10', '8.0.5', '8.1.2'],
   },
+  // A key and its expire time are stored in the value's object, so a string is
+  // `embstr` only when it fits 64 bytes with them, and an integer is never a
+  // shared object (valkey@8.1.0 object.c, valkey@9.0.0 object.c:234, 296).
+  // Probed on redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and
+  // valkey-server 8.0.0, 8.1.0, 9.0.0 (#117).
+  'object.embedded-key': { valkey: '8.1.0' },
 }

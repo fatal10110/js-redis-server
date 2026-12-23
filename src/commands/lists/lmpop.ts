@@ -7,9 +7,8 @@ import { WrongNumberOfArgumentsError, errors } from '../../core/redis-error'
 import type { RedisExecutionContext } from '../../core/redis-context'
 import { RedisResult } from '../../core/redis-result'
 import { RedisValue } from '../../core/redis-value'
-import type { RedisDatabase } from '../../state'
 import { parseInt64InRange } from '../helpers'
-import { listPopEvent, parseMoveDirection } from './helpers'
+import { listEncodingRules, listPopEvent, parseMoveDirection } from './helpers'
 import {
   blockOrTimeOut,
   blockingTimeoutMs,
@@ -108,7 +107,7 @@ export function tryListMultiPop(
   keys: readonly Buffer[],
   side: 'left' | 'right',
   count: number,
-  db: RedisDatabase,
+  { db, server }: RedisExecutionContext,
 ): RedisResult | null {
   for (const key of keys) {
     const list = db.readList(key)
@@ -117,7 +116,9 @@ export function tryListMultiPop(
     // Published as the underlying lpop/rpop, as real Redis does (#446).
     const values = db
       .withOrigin(listPopEvent(side))
-      .updateList(key, list => list.popMany(side, count))
+      .updateList(key, list =>
+        list.popMany(side, count, listEncodingRules(server)),
+      )
 
     return RedisResult.create(
       RedisValue.array([
@@ -145,7 +146,7 @@ function blockingListMultiPop(
       keys,
       type: 'list',
       timeoutMs: blockingTimeoutMs(timeoutMs),
-      attempt: from => tryListMultiPop(from, side, count, ctx.db),
+      attempt: from => tryListMultiPop(from, side, count, ctx),
     },
     () => RedisResult.create(RedisValue.nullArray()),
   )
@@ -162,7 +163,7 @@ export const lmpopCommand = defineCommand({
   flags: ['write'],
   keys: args => args.keys,
   execute: (args, ctx) =>
-    tryListMultiPop(args.keys, args.side, args.count, ctx.db) ??
+    tryListMultiPop(args.keys, args.side, args.count, ctx) ??
     RedisResult.create(RedisValue.nullArray()),
 })
 
@@ -180,7 +181,7 @@ export const blmpopCommand = defineCommand({
   flags: ['write', 'blocking'],
   keys: args => args.keys,
   execute: (args, ctx) => {
-    const immediate = tryListMultiPop(args.keys, args.side, args.count, ctx.db)
+    const immediate = tryListMultiPop(args.keys, args.side, args.count, ctx)
     if (immediate) return immediate
     return blockingListMultiPop(
       args.keys,

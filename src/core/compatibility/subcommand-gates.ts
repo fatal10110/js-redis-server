@@ -140,6 +140,13 @@ const CONTAINER_SUBCOMMANDS: Record<
     rewrite: [ALWAYS, 2, 'admin'],
     set: [ALWAYS, -4, 'admin'],
   },
+  object: {
+    encoding: [ALWAYS, 3],
+    freq: [ALWAYS, 3],
+    help: [ALWAYS, 2],
+    idletime: [ALWAYS, 3],
+    refcount: [ALWAYS, 3],
+  },
   pubsub: {
     channels: [ALWAYS, -2],
     help: [ALWAYS, 2],

@@ -3,6 +3,7 @@ import { defineCommand } from '../../core/command-definition'
 import { t } from '../../core/command-schema'
 import { WrongNumberOfArgumentsError, errors } from '../../core/redis-error'
 import { integer } from '../helpers'
+import { listEncodingRules } from './helpers'
 
 function insertPosition(): ReturnType<typeof t.custom<'before' | 'after'>> {
   return t.custom<'before' | 'after'>((input, index, ctx) => {
@@ -38,7 +39,12 @@ export const linsertCommand = defineCommand({
     if (!list) return integer(0)
 
     const length = ctx.db.updateList(args.key, list =>
-      list.insertRelativeTo(args.pivot, args.element, args.position),
+      list.insertRelativeTo(
+        args.pivot,
+        args.element,
+        args.position,
+        listEncodingRules(ctx.server),
+      ),
     )
     return integer(length)
   },

@@ -4,7 +4,7 @@ import { INT64_MIN, clampInt64 } from '../../core/int64'
 import { errors } from '../../core/redis-error'
 import { RedisValue } from '../../core/redis-value'
 import { array, bulk, integer, ok, parseInt64Token } from '../helpers'
-import { resolveIndex } from './helpers'
+import { listEncodingRules, resolveIndex } from './helpers'
 
 export const llenCommand = defineCommand({
   name: 'llen',
@@ -89,7 +89,7 @@ export const lsetCommand = defineCommand({
     if (idx < 0 || idx >= list.values.length) throw errors.indexOutOfRange()
 
     ctx.db.updateList(args.key, list => {
-      list.setAt(idx, args.value)
+      list.setAt(idx, args.value, listEncodingRules(ctx.server))
     })
     return ok()
   },
@@ -117,7 +117,11 @@ export const lremCommand = defineCommand({
 
     const count = clampInt64(args.count)
     const result = ctx.db.updateList(args.key, list => {
-      const removed = list.removeMatching(count, args.element)
+      const removed = list.removeMatching(
+        count,
+        args.element,
+        listEncodingRules(ctx.server),
+      )
       return { removed, empty: list.length === 0 }
     })
     if (result.empty) ctx.db.delete(args.key)
@@ -143,7 +147,12 @@ export const ltrimCommand = defineCommand({
       let stop = resolveIndex(args.stop, list.length)
       start = Math.max(0, start)
       stop = Math.min(list.length - 1, stop)
-      return list.trim(start, stop, { forceDirty: true })
+      return list.trim(
+        start,
+        stop,
+        { forceDirty: true },
+        listEncodingRules(ctx.server),
+      )
     })
     if (result.empty) ctx.db.delete(args.key)
     return ok()

@@ -1,6 +1,7 @@
 import { defineCommand } from '../../core/command-definition'
 import { t } from '../../core/command-schema'
 import { integer } from '../helpers'
+import { listEncodingRules } from './helpers'
 
 export const lpushCommand = defineCommand({
   name: 'lpush',
@@ -11,7 +12,10 @@ export const lpushCommand = defineCommand({
   flags: ['write', 'denyoom', 'fast'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const len = ctx.db.updateList(args.key, list => list.pushLeft(args.values))
+    const rules = listEncodingRules(ctx.server)
+    const len = ctx.db.updateList(args.key, list =>
+      list.pushLeft(args.values, rules),
+    )
     return integer(len)
   },
 })
@@ -25,7 +29,10 @@ export const rpushCommand = defineCommand({
   flags: ['write', 'denyoom', 'fast'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    const len = ctx.db.updateList(args.key, list => list.pushRight(args.values))
+    const rules = listEncodingRules(ctx.server)
+    const len = ctx.db.updateList(args.key, list =>
+      list.pushRight(args.values, rules),
+    )
     return integer(len)
   },
 })
@@ -43,7 +50,10 @@ export const lpushxCommand = defineCommand({
     const list = ctx.db.readList(args.key)
     if (!list) return integer(0)
 
-    const len = ctx.db.updateList(args.key, list => list.pushLeft(args.values))
+    const rules = listEncodingRules(ctx.server)
+    const len = ctx.db.updateList(args.key, list =>
+      list.pushLeft(args.values, rules),
+    )
     return integer(len)
   },
 })
@@ -61,7 +71,10 @@ export const rpushxCommand = defineCommand({
     const list = ctx.db.readList(args.key)
     if (!list) return integer(0)
 
-    const len = ctx.db.updateList(args.key, list => list.pushRight(args.values))
+    const rules = listEncodingRules(ctx.server)
+    const len = ctx.db.updateList(args.key, list =>
+      list.pushRight(args.values, rules),
+    )
     return integer(len)
   },
 })

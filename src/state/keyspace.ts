@@ -5,7 +5,8 @@
 // `Tracked*` wrapper and do the marking for it.
 
 import type { Int64 } from '../core/int64'
-import type { RedisDataValue } from './data-types'
+import type { RedisDataValue, RedisStringData } from './data-types'
+import type { KeyAccess } from './key-access'
 
 export type ExpirationState =
   | { kind: 'missing' }
@@ -19,6 +20,10 @@ export type KeyspaceEntry = {
 }
 
 export type SetOptions = {
+  /** How a string is stored: {@link RedisStringData.encoding}. */
+  encoding?: RedisStringData['encoding']
+  /** The access data the key starts with (RESTORE's IDLETIME / FREQ). */
+  access?: Partial<KeyAccess>
   expiresAt?: Int64
   keepTtl?: boolean
   /**
