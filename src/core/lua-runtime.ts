@@ -549,11 +549,30 @@ export function getLuaWasmLoadOptions(): LoadOptions {
   return luaWasmLoadOptions
 }
 
+/**
+ * The instruction budget of a run unless `luaInstructionLimit` sets another:
+ * five times the engine's own, which a loop of ten million rounds exceeds
+ * (#698). Not more, as it is all that ends an endless loop: at once for a bare
+ * one, but after minutes for one of `redis.call`s, whose time is not counted.
+ */
+const DEFAULT_INSTRUCTION_LIMIT = 50_000_000
+/** The engine counts in a u32, and takes 0 for its own default. */
+const MAX_INSTRUCTION_LIMIT = 0xffff_ffff
+
+export function assertLuaInstructionLimit(limit: number): void {
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_INSTRUCTION_LIMIT) {
+    throw new Error(
+      `Invalid luaInstructionLimit ${limit}: expected an integer from 1 to ${MAX_INSTRUCTION_LIMIT}`,
+    )
+  }
+}
+
 /** Longest delay a timer accepts; this one only has to exist, never fire. */
 const KEEP_ALIVE_MS = 0x7fffffff
 
 export async function createRedisLuaRuntime(
   profile?: CompatibilityProfile,
+  instructionLimit?: number,
 ): Promise<RedisLuaRuntime> {
   // load() awaits WebAssembly compilation and instantiation, which V8 runs on
   // its worker threads and which hold nothing in the event loop. A caller with
@@ -571,6 +590,13 @@ export async function createRedisLuaRuntime(
       redisProps: {
         ...luaRedisProps(profile),
         ...luaWasmLoadOptions.redisProps,
+      },
+      limits: {
+        ...luaWasmLoadOptions.limits,
+        maxFuel:
+          instructionLimit ??
+          luaWasmLoadOptions.limits?.maxFuel ??
+          DEFAULT_INSTRUCTION_LIMIT,
       },
     }
     const hasPrint = options.compat?.print ?? options.profile === 'redis-6.2'

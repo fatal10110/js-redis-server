@@ -320,12 +320,13 @@ type ConfigKind =
   // Hand-parsed, and backed by server state rather than the config store.
   | { type: 'notify-keyspace-events' }
   | { type: 'proto-max-bulk-len' }
+  | { type: 'requirepass' }
 
 interface ConfigParam {
   /** The name on Redis 7.0+ and Valkey, and the config store's key. */
   name: string
   /**
-   * The 6.2 name of a parameter Redis 7.0 renamed from `ziplist` to `listpack`.
+   * The 6.2 name of a parameter Redis 7.0 renamed, as `ziplist` to `listpack`.
    * 7.0+ keeps it as an alias; 6.2 knows the parameter by this name only.
    */
   alias?: string
@@ -381,8 +382,9 @@ const MAXMEMORY_POLICIES = [
  * (redis 6.2.14 .. 8.0.0 and valkey 8.0.0 / 9.0.0 config.c). Only CONFIG GET
  * and CONFIG SET read them; `set-max-intset-entries`, `hll-sparse-max-bytes`,
  * `notify-keyspace-events`, `proto-max-bulk-len` and `maxclients` also drive
- * behavior, `port` moves the listener, HELLO reports `availability-zone`, and
- * INFO prints the `maxmemory` ones. Names outside the table are
+ * behavior, `requirepass` decides who must AUTH, `port` moves the listener,
+ * HELLO reports `availability-zone`, and INFO prints the `maxmemory` ones.
+ * Names outside the table are
  * unknown, as they would be to a real server without them.
  */
 const CONFIG_PARAMS: readonly ConfigParam[] = [
@@ -425,6 +427,14 @@ const CONFIG_PARAMS: readonly ConfigParam[] = [
     defaultValue: '',
     kind: STRING,
     since: 'config.redis7-table',
+  },
+  // Reported only: a script holds the mock's one thread, so no client could
+  // be answered BUSY meanwhile. `luaInstructionLimit` is what ends a script.
+  {
+    name: 'busy-reply-threshold',
+    alias: 'lua-time-limit',
+    defaultValue: '5000',
+    kind: intKind(0n, INT64_MAX),
   },
   {
     name: 'cluster-enabled',
@@ -560,6 +570,11 @@ const CONFIG_PARAMS: readonly ConfigParam[] = [
     name: PROTO_MAX_BULK_LEN_PARAM,
     defaultValue: '',
     kind: { type: 'proto-max-bulk-len' },
+  },
+  {
+    name: 'requirepass',
+    defaultValue: '',
+    kind: { type: 'requirepass' },
   },
   {
     name: 'save',
@@ -764,6 +779,13 @@ export function configuredMaxMemory(server: object): {
   }
 }
 
+/** What CONFIG GET replies: a password may hold any bytes. */
+function configReply(ctx: RedisExecutionContext, param: ConfigParam): Buffer {
+  return param.kind.type === 'requirepass'
+    ? ctx.server.defaultUserPassword
+    : Buffer.from(configValue(ctx, param))
+}
+
 function configValue(ctx: RedisExecutionContext, param: ConfigParam): string {
   if (param.current !== undefined) {
     return param.current(ctx.server)
@@ -830,7 +852,7 @@ function configGet(
   for (const { reply, param } of matched.values()) {
     entries.push([
       RedisValue.bulkString(reply),
-      RedisValue.bulkString(Buffer.from(configValue(ctx, param))),
+      RedisValue.bulkString(configReply(ctx, param)),
     ])
   }
   return RedisResult.create(RedisValue.map(entries))
@@ -845,6 +867,7 @@ type ConfigUpdate =
   | { kind: 'store'; param: ConfigParam; value: string }
   | { kind: 'proto-max-bulk-len'; bytes: bigint }
   | { kind: 'notify-keyspace-events'; flags: KeyspaceNotifyFlags }
+  | { kind: 'requirepass'; password: Buffer }
 
 /**
  * CONFIG SET's repeated-parameter failure. The `CONFIG SET failed` wrapper of
@@ -1034,6 +1057,7 @@ function normalizeConfigValue(
       return value
     case 'notify-keyspace-events':
     case 'proto-max-bulk-len':
+    case 'requirepass':
       throw new Error(`${target.param.name} is not a stored parameter`)
   }
 }
@@ -1041,8 +1065,9 @@ function normalizeConfigValue(
 function parseConfigUpdate(
   profile: CompatibilityProfile,
   target: ResolvedConfigName,
-  value: string,
+  rawValue: Buffer,
 ): ConfigUpdate {
+  const value = rawValue.toString()
   switch (target.param.kind.type) {
     case 'notify-keyspace-events': {
       const flags = parseKeyspaceNotifyFlags(value, {
@@ -1070,6 +1095,8 @@ function parseConfigUpdate(
           PROTO_MAX_BULK_LEN_MAX,
         ),
       }
+    case 'requirepass':
+      return { kind: 'requirepass', password: Buffer.from(rawValue) }
     default:
       return {
         kind: 'store',
@@ -1090,7 +1117,7 @@ function configSet(
   // Validate every parameter, in argument order, before applying any —
   // CONFIG SET is atomic.
   const updates = targets.map((target, index) =>
-    parseConfigUpdate(profile, target, args[index * 2 + 1].toString()),
+    parseConfigUpdate(profile, target, args[index * 2 + 1]),
   )
 
   // Real servers move the listener only once every value has been accepted.
@@ -1134,6 +1161,9 @@ function applyConfigUpdates(
         break
       case 'notify-keyspace-events':
         ctx.server.notifyKeyspaceEvents = update.flags
+        break
+      case 'requirepass':
+        ctx.server.defaultUserPassword = update.password
         break
       case 'store':
         if (update.param.apply !== undefined) {

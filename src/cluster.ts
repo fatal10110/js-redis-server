@@ -39,6 +39,10 @@ export type RedisClusterOptions = {
   compatibility?: CompatibilitySpec
   /** Valkey's `availability-zone` of every node (8.0+ profiles). */
   availabilityZone?: string
+  /** Password of every node (Redis' `requirepass`). */
+  requirepass?: string
+  /** Lua instructions a script may run on any node; defaults to 50,000,000. */
+  luaInstructionLimit?: number
   logger?: Pick<Logger, 'error'>
 }
 
@@ -128,7 +132,7 @@ export function buildClusterNodes(options: RedisClusterOptions): ClusterNodes {
     options.enableDebugCommand,
     profile,
     replicationLinks,
-    options.availabilityZone,
+    options,
   )
 
   const nodes = topologyNodes.map<ClusterNodePipeline>(node => {
@@ -237,7 +241,14 @@ function createClusterNodeStates(
   enableDebugCommand: EnableDebugCommand | undefined,
   profile: CompatibilityProfile,
   replicationLinks: ReplicationLink[],
-  availabilityZone?: string,
+  {
+    availabilityZone,
+    requirepass,
+    luaInstructionLimit,
+  }: Pick<
+    RedisClusterOptions,
+    'availabilityZone' | 'requirepass' | 'luaInstructionLimit'
+  >,
 ): Map<string, RedisServerState> {
   const states = new Map<string, RedisServerState>()
   const followedMasters = new Set<RedisServerState>()
@@ -251,6 +262,8 @@ function createClusterNodeStates(
         enableDebugCommand,
         compatibility: profile,
         availabilityZone,
+        requirepass,
+        luaInstructionLimit,
         activeExpiryIntervalMs: node.role === 'replica' ? false : undefined,
         replica: node.role === 'replica',
       }),

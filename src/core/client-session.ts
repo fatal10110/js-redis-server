@@ -205,7 +205,11 @@ export class ClientSession implements RedisClientSession {
   private selectedDatabaseId: number
   private sessionMode: ClientSessionMode = 'normal'
   private respVersion: RespVersion = 2
-  private authenticated = false
+  /**
+   * Set from the start on a server without a password, and kept when it gets
+   * one: only connections opened (or RESET) from then on have to AUTH.
+   */
+  private authenticated: boolean
   /** Set by READONLY, cleared by READWRITE/RESET; lets a replica serve reads. */
   private clusterReadOnlyMode = false
   private clusterAskingMode = false
@@ -273,6 +277,7 @@ export class ClientSession implements RedisClientSession {
 
   constructor(options: ClientSessionOptions) {
     this.server = options.server
+    this.authenticated = !this.server.requirepass
     this.clientId = this.server.allocateClientId()
     this.id = options.id ?? `client-${this.clientId}`
     this.clientAddress = options.clientAddress

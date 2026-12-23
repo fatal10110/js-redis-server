@@ -1068,9 +1068,7 @@ function authenticateUser(
   username: string,
   password: Buffer,
 ): void {
-  const requirepass = ctx.server.requirepass
-
-  if (!requirepass) {
+  if (!ctx.server.requirepass) {
     if (username !== DEFAULT_ACL_USER) {
       throw errors.wrongPass()
     }
@@ -1078,7 +1076,10 @@ function authenticateUser(
     return
   }
 
-  if (username !== DEFAULT_ACL_USER || password.toString() !== requirepass) {
+  if (
+    username !== DEFAULT_ACL_USER ||
+    !password.equals(ctx.server.defaultUserPassword)
+  ) {
     throw errors.wrongPass()
   }
 
@@ -1644,11 +1645,12 @@ export const helloCommand = defineCommand({
         : parseHelloVersion(args.version)
     const { pendingName } = parseHelloOptions(ctx, args.args)
 
-    // A password-protected server rejects HELLO unless the client is already
-    // authenticated or authenticates inline via the AUTH option above. From
+    // HELLO is refused unless the client is already authenticated or
+    // authenticates inline via the AUTH option above, even once CONFIG SET has
+    // removed the password (redis@7.0.15:src/networking.c:3500-3508). From
     // 7.2 the gate runs before any SETNAME side effect is applied, so a failed
     // HELLO leaves connection state untouched.
-    if (ctx.server.requirepass && !ctx.session.isAuthenticated) {
+    if (!ctx.session.isAuthenticated) {
       throw new NoAuthError(helloNoAuthMessage(ctx.server.profile))
     }
 
@@ -1750,7 +1752,7 @@ export const resetCommand = defineCommand({
     ctx.session.selectDatabase(0)
     ctx.session.setProtocolVersion(2)
     ctx.session.setClusterReadOnly(false)
-    ctx.session.setAuthenticated(false)
+    ctx.session.setAuthenticated(!ctx.server.requirepass)
     return simpleString('RESET')
   },
 })

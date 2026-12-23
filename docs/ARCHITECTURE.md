@@ -873,6 +873,11 @@ per server state keeps each logical node's `LuaEngine` and script
 re-entrancy guard isolated, so concurrent `EVAL`s on independent
 server/cluster nodes never share Lua state.
 
+A run is ended with an error once it has used up its instruction budget, the
+`luaInstructionLimit` option (50,000,000 by default). Nothing else could end
+an endless loop: a script holds the thread. It is not `lua-time-limit`, a time
+after which real servers answer other clients `BUSY` and which ends no script.
+
 Since lua-redis-wasm 2.0 an exception that escapes the WASM module (a
 `WasmFault`, an Emscripten abort, a trap) leaves the engine unusable. The
 runtime notices (`RedisLuaRuntime.usable`), the command that hit the fault
