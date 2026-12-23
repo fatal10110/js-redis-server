@@ -1,4 +1,8 @@
-import { RedisClusterTopology, type RedisClusterNode } from './cluster-topology'
+import {
+  keyHashSlot,
+  RedisClusterTopology,
+  type RedisClusterNode,
+} from './cluster-topology'
 import { RedisDatabase } from './database'
 import { KeyspaceNotifier, type KeyspaceNotifyFlags } from './keyspace-notifier'
 import { RedisMonitorFeed } from './monitor-feed'
@@ -11,6 +15,7 @@ import { SerialTurnQueue } from '../core/turn-queue'
 import { ClientPauseState } from './client-pause'
 import { PersistenceState } from './persistence-state'
 import { ReplicationState } from './replication-state'
+import { ClusterSlotStats } from './cluster-slot-stats'
 import { ClientTrackingTable } from './client-tracking'
 import type { RedisClientSession } from '../core/redis-context'
 import {
@@ -108,6 +113,13 @@ export class RedisServerState {
   readonly persistence = new PersistenceState()
   /** The replication id and offset ROLE, INFO and WAIT go by. */
   readonly replication = new ReplicationState()
+  /** What CLUSTER SLOT-STATS reports of each slot beyond its keys. */
+  readonly slotStats = new ClusterSlotStats()
+  /**
+   * On a cluster replica, set by whoever links it to its master: how to end
+   * that for good, and to have its own changes move its replication offset.
+   */
+  following?: { stop(): void; countOwnChanges(): void }
   /** CLIENT TRACKING: the keys tracking clients read, and their modes. */
   readonly clientTracking = new ClientTrackingTable(() =>
     this.getConnectedClients(),
@@ -154,7 +166,7 @@ export class RedisServerState {
   private lastClientId = 0
   private activeExpiryTimer: ReturnType<typeof setTimeout> | null = null
   private closed = false
-  private readonly activeExpiryIntervalMs: number | false | undefined
+  private activeExpiryIntervalMs: number | false | undefined
   private luaRuntimePromise: Promise<RedisLuaRuntime> | null = null
   private luaRuntime: RedisLuaRuntime | null = null
 
@@ -241,15 +253,60 @@ export class RedisServerState {
     nodes: ReadonlyMap<string, RedisServerState>,
   ): void {
     for (const [id, node] of nodes) {
-      const masterOf = (nodeId: string) =>
-        node.clusterTopology.getNode(nodeId)?.masterId ?? nodeId
-      const peers = [...nodes].filter(([peerId]) => peerId !== id)
       node.clusterNodeId = id
       node.clusterNodeStates = nodes
-      node.clusterPeers = peers.map(([, peer]) => peer)
-      node.shardPeers = peers
-        .filter(([peerId]) => masterOf(peerId) === masterOf(id))
-        .map(([, peer]) => peer)
+      node.clusterPeers = [...nodes.values()].filter(peer => peer !== node)
+    }
+    for (const node of nodes.values()) {
+      node.findShardPeers()
+    }
+  }
+
+  private findShardPeers(): void {
+    const masterIdOf = (server: RedisServerState) =>
+      server.clusterNode?.masterId ?? server.clusterNodeId
+    this.shardPeers = this.clusterPeers.filter(
+      peer => masterIdOf(peer) === masterIdOf(this),
+    )
+  }
+
+  /**
+   * CLUSTER REPLICATE NO ONE on a cluster replica: it stops following its
+   * master and starts over as a master without slots, keys or functions
+   * (`clusterSetNodeAsPrimary`, `flushAllDataAndResetRDB`,
+   * valkey@9.0.0 cluster_legacy.c:7706). No-op on any other server.
+   */
+  becomeEmptyMaster(): void {
+    const node = this.clusterNode
+    if (node?.role !== 'replica') {
+      return
+    }
+
+    const { following } = this
+    this.following = undefined
+    following?.stop()
+    const master =
+      node.masterId === undefined
+        ? undefined
+        : this.clusterNodeStates.get(node.masterId)
+    if (master) {
+      master.replication.keepsBacklog = true
+      this.replication.startOwnHistory(master.replication.id)
+    }
+    this.clusterTopology.promoteReplica(node.id)
+    for (const state of this.clusterNodeStates.values()) {
+      state.findShardPeers()
+    }
+
+    this.flushAllDatabases()
+    this.functionRegistry.replaceAll([])
+    for (const database of this.databases) {
+      database.becomeMaster()
+    }
+    following?.countOwnChanges()
+    this.activeExpiryIntervalMs = undefined
+    if (!this.closed) {
+      this.startActiveExpiry(this.activeExpiryIntervalMs)
     }
   }
 
@@ -285,9 +342,20 @@ export class RedisServerState {
    * (`clusterPropagatePublish`, redis@7.2.4:src/cluster.c:3865-3888).
    */
   spublish(channel: Buffer, message: Buffer): number {
-    const receivers = this.pubsubBroker.spublish(channel, message)
+    const receivers = this.deliverShardMessage(channel, message)
     for (const peer of this.shardPeers) {
-      void peer.runInTurn(() => peer.pubsubBroker.spublish(channel, message))
+      void peer.runInTurn(() => peer.deliverShardMessage(channel, message))
+    }
+    return receivers
+  }
+
+  /** To this server's subscribers, counted as the slot's bytes out. */
+  private deliverShardMessage(channel: Buffer, message: Buffer): number {
+    const receivers = this.pubsubBroker.spublish(channel, message)
+    if (this.slotStats.enabled && this.clusterEnabled) {
+      this.slotStats.add(keyHashSlot(channel), {
+        networkBytesOut: receivers * shardMessageBytes(channel, message),
+      })
     }
     return receivers
   }
@@ -408,6 +476,7 @@ export class RedisServerState {
     this.protoMaxBulkLen = DEFAULT_PROTO_MAX_BULK_LEN
     this.maxClients = DEFAULT_MAX_CLIENTS
     this.availabilityZone = this.startAvailabilityZone
+    this.slotStats.enabled = false
   }
 
   sweepExpired(now = Date.now()): number {
@@ -528,4 +597,12 @@ export class RedisServerState {
       turn.release()
     }
   }
+}
+
+/** A `smessage` push of three bulk strings, as long in RESP2 as in RESP3. */
+function shardMessageBytes(channel: Buffer, message: Buffer): number {
+  return [Buffer.from('smessage'), channel, message].reduce(
+    (bytes, { length }) => bytes + `$${length}\r\n`.length + length + 2,
+    '*3\r\n'.length,
+  )
 }

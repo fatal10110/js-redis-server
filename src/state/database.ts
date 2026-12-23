@@ -116,7 +116,7 @@ export class RedisDatabase {
    * with nothing published, until the master's deletion arrives
    * ({@link applyReplicated}).
    */
-  private readonly isReplica: boolean
+  private isReplica: boolean
   /** Whether expired hash fields are propagated as one HDEL, not one each. */
   private readonly expiresFieldsAtOnce: boolean
   /** Whether a string shares its object with its key (`embedsWithKey()`). */
@@ -857,6 +857,14 @@ export class RedisDatabase {
     return this.update(key, expectedType, createValue, (value, tracker) =>
       mutator(track(value as TValue, tracker)),
     )
+  }
+
+  /**
+   * The server is a master from now on: it expires its own keys. For the
+   * database itself, never a {@link withOrigin} view.
+   */
+  becomeMaster(): void {
+    this.isReplica = false
   }
 
   flush(): void {

@@ -7,13 +7,17 @@ import type { Unsubscribe } from './mutation-events'
  * replicas; a replica's is the master's offset of the last change it applied.
  */
 export class ReplicationState {
-  // The global, not `node:crypto`: the browser demo's stand-in for that module
-  // has nothing random.
-  readonly id = Buffer.from(
-    globalThis.crypto.getRandomValues(new Uint8Array(20)),
-  ).toString('hex')
+  private currentId = randomReplicationId()
   private currentOffset = 0
+  /** The history this server had before (`master_replid2`), if any. */
+  previous?: { readonly id: string; readonly endOffset: number }
+  /** A backlog outlives the replica, or the master, it was made for. */
+  keepsBacklog = false
   private readonly listeners = new Set<() => void>()
+
+  get id(): string {
+    return this.currentId
+  }
 
   get offset(): number {
     return this.currentOffset
@@ -24,6 +28,16 @@ export class ReplicationState {
     for (const listener of [...this.listeners]) listener()
   }
 
+  /**
+   * Leave the master of history `masterId` for a history of its own, at the
+   * offset reached (`shiftReplicationId`).
+   */
+  startOwnHistory(masterId: string): void {
+    this.previous = { id: masterId, endOffset: this.currentOffset + 1 }
+    this.currentId = randomReplicationId()
+    this.keepsBacklog = true
+  }
+
   /** Call `listener` each time the offset has moved. */
   onMove(listener: () => void): Unsubscribe {
     this.listeners.add(listener)
@@ -31,4 +45,12 @@ export class ReplicationState {
       this.listeners.delete(listener)
     }
   }
+}
+
+// The global, not `node:crypto`: the browser demo's stand-in for that module
+// has nothing random.
+function randomReplicationId(): string {
+  return Buffer.from(
+    globalThis.crypto.getRandomValues(new Uint8Array(20)),
+  ).toString('hex')
 }

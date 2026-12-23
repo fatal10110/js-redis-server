@@ -7,6 +7,10 @@ import { rawCommandKeys } from './key-specs'
 import { announceKeyMisses } from './keyspace-read-lookups'
 import type { CommandDispatch, ExecutionPolicy } from './execution-policies'
 import {
+  accountSlotStats,
+  type SlotStatsAccount,
+} from './slot-stats-accounting'
+import {
   ExecCommandAbortError,
   RedisCommandError,
   UnknownRedisCommandError,
@@ -382,7 +386,9 @@ export class CommandExecutor {
   ): Promise<RedisResult> {
     const monitorCtx = createMonitorDeferredContext(ctx)
     const monitor: MonitorDispatch = {}
+    monitor.slotStats = accountSlotStats(plan, monitorCtx, monitor)
     const result = await this.executePlanInternal(plan, monitorCtx, monitor)
+    monitor.slotStats?.finish(result)
     publishMonitorEvent(plan, monitorCtx, result, monitor)
     flushDeferredMonitorEvents(monitorCtx)
     return result
@@ -403,6 +409,7 @@ export class CommandExecutor {
       }
 
       this.stampMonitorAtDispatch(plan, ctx, monitor)
+      monitor.slotStats?.called()
 
       if (plan.deferredError) {
         throw plan.deferredError
@@ -439,7 +446,9 @@ export class CommandExecutor {
   executePlanSync(plan: CommandPlan, ctx: RedisExecutionContext): RedisResult {
     const monitorCtx = createMonitorDeferredContext(ctx)
     const monitor: MonitorDispatch = {}
+    monitor.slotStats = accountSlotStats(plan, monitorCtx, monitor)
     const result = this.executePlanSyncInternal(plan, monitorCtx, monitor)
+    monitor.slotStats?.finish(result)
     publishMonitorEvent(plan, monitorCtx, result, monitor)
     flushDeferredMonitorEvents(monitorCtx)
     return result
@@ -465,6 +474,7 @@ export class CommandExecutor {
       }
 
       this.stampMonitorAtDispatch(plan, ctx, monitor)
+      monitor.slotStats?.called()
 
       if (plan.deferredError) {
         throw plan.deferredError
@@ -558,6 +568,8 @@ type MonitorDispatch = CommandDispatch & {
   rejected?: boolean
   event?: RedisMonitorCommandEvent
   fed?: boolean
+  /** Counts the command for CLUSTER SLOT-STATS, where that is on. */
+  slotStats?: SlotStatsAccount
 }
 
 /** What a monitor line needs of a plan: a refused EXEC never gets a full one. */
@@ -590,9 +602,11 @@ function withMonitorFedAtPark(
   ctx: RedisExecutionContext,
   monitor: MonitorDispatch,
 ): RedisExecutionContext {
+  const ctxPark: ParkHandler = request => ctx.park(request)
+  const wait = monitor.slotStats?.watchPark(ctxPark) ?? ctxPark
   const park: ParkHandler = request => {
     feedMonitor(plan, ctx, monitor)
-    return ctx.park(request)
+    return wait(request)
   }
   return Object.create(ctx, {
     park: { value: park, enumerable: true, writable: true, configurable: true },

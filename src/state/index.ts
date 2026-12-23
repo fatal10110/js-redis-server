@@ -75,4 +75,5 @@ export type {
   ServerListener,
 } from './server-state'
 export { RedisServerState } from './server-state'
+export { ClusterSlotStats, type ClusterSlotUsage } from './cluster-slot-stats'
 export type { ReplicationState } from './replication-state'
