@@ -283,6 +283,14 @@ const PRESETS: Record<
   'valkey-9.0': { flavor: 'valkey', version: '9.0.0' },
 }
 
+/**
+ * Every preset name. `docs/COMPATIBILITY-MATRIX.md` and the profile lists of
+ * the tests and CI are checked against it.
+ */
+export const COMPATIBILITY_PRESET_NAMES = Object.keys(PRESETS) as ReadonlyArray<
+  keyof typeof PRESETS
+>
+
 const DEFAULT_SPEC = 'redis-8.0'
 
 /**

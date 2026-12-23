@@ -47,6 +47,7 @@
   "cluster|keyslot": [3, 0, 0, 0],
   "cluster|myid": [2, 0, 0, 0],
   "cluster|nodes": [2, 0, 0, 0],
+  "cluster|replicate": [3, 0, 0, 0],
   "cluster|setslot": [-4, 0, 0, 0],
   "cluster|shards": [2, 0, 0, 0],
   "cluster|slots": [2, 0, 0, 0],

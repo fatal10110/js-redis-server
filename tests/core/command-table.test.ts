@@ -10,6 +10,7 @@ import {
   resolveCompatibilityProfile,
   type CompatibilitySpec,
 } from '../../src/core/compatibility'
+import { COMPATIBILITY_PRESET_NAMES } from '../../src/core/compatibility/profile'
 import { asciiLowerCase } from '../../src/core/ascii-case'
 import { commandTableEntry } from '../../src/core/compatibility/command-table'
 import {
@@ -19,16 +20,6 @@ import {
 import { t } from '../../src/core/command-schema'
 import { RedisResult } from '../../src/core/redis-result'
 import type { RedisValue } from '../../src/core/redis-value'
-
-const PRESETS = [
-  'redis-6.2',
-  'redis-7.0',
-  'redis-7.2',
-  'redis-7.4',
-  'redis-8.0',
-  'valkey-8.0',
-  'valkey-9.0',
-] as const
 
 function session(
   compatibility: CompatibilitySpec,
@@ -72,7 +63,7 @@ function listed(value: RedisValue): Map<string, string[]> {
 }
 
 describe('real command table (#494)', () => {
-  for (const preset of PRESETS) {
+  for (const preset of COMPATIBILITY_PRESET_NAMES) {
     test(`every entry COMMAND lists on ${preset} comes from the table`, async () => {
       const profile = resolveCompatibilityProfile(preset)
       const result = await session(preset).execute('command', [])
