@@ -10,7 +10,7 @@ import type { RedisDataValue } from '../state/data-types'
  * Count each key {@link readLookupKeys} names as a keyspace hit or miss for
  * INFO, and publish `keymiss` for one that does not exist, when
  * `notify-keyspace-events` enables the class. Runs as the command is called,
- * after the policies: a command queued by MULTI announces its misses when
+ * after the policies and the command's `checkBeforeLookup`: a command queued by MULTI announces its misses when
  * EXEC runs it, and one that blocked looks its keys up again when a ready key
  * makes the server run it again (`blocking.reexecute-on-wake`).
  *
@@ -30,7 +30,7 @@ export function noteKeyLookups(
   const announces = name !== 'object' && (replayed || published)
   const db = ctx.db
   const refuses = REFUSES[name]
-  for (const key of readLookupKeys(plan, profile)) {
+  for (const key of readLookupKeys(plan, profile, db)) {
     const type = db.getType(key)
     if (type !== null) {
       stats.keyspaceHits++
@@ -65,20 +65,22 @@ export function noteKeyLookups(
 export function readLookupKeys(
   plan: CommandPlan,
   profile: CompatibilityProfile,
+  db: RedisDatabase,
 ): readonly Buffer[] {
   const name = plan.definition.name
   const keys = plan.keys
   if (plan.definition.flags.includes('readonly')) {
     const override = READONLY_OVERRIDES[name]
-    return override ? override(keys, profile, plan) : keys
+    return override ? override(keys, profile, plan, db) : keys
   }
-  return WRITE_READ_KEYS[name]?.(keys, profile, plan) ?? []
+  return WRITE_READ_KEYS[name]?.(keys, profile, plan, db) ?? []
 }
 
 type ReadKeys = (
   keys: readonly Buffer[],
   profile: CompatibilityProfile,
   plan: CommandPlan,
+  db: RedisDatabase,
 ) => readonly Buffer[]
 
 const none: ReadKeys = () => []
@@ -155,8 +157,19 @@ const WRITE_READ_KEYS: Readonly<Record<string, ReadKeys>> = {
   // with `lookupKeyWrite` (t_hash.c).
   hgetex: (keys, profile) =>
     profile.has('notify.keyspace.keymiss-hgetex') ? keys.slice(0, 1) : [],
-  set: (keys, _profile, { rawArgs }) =>
-    rawArgs.slice(2).some(arg => equalsAscii(arg, 'get')) ? keys : [],
+  // SET GET reads the old value; 6.2 checks NX / XX first, with a write lookup
+  // (redis@6.2.14 t_string.c:103-112, #813).
+  set: (keys, profile, plan, db) => {
+    const { get, condition } = plan.args as {
+      get?: boolean
+      condition?: string
+    }
+    const refused =
+      condition === 'XX' &&
+      !profile.has('set.nx-get') &&
+      db.getType(keys[0]) === null
+    return get && !refused ? keys : []
+  },
   // Every source; PFMERGE's loop starts at the destination.
   bitop: sources,
   pfmerge: keys => keys,

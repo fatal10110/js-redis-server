@@ -1,5 +1,6 @@
 import { defineCommand } from '../../core/command-definition'
 import { t } from '../../core/command-schema'
+import type { RedisExecutionContext } from '../../core/redis-context'
 import { errors } from '../../core/redis-error'
 import { bulk } from '../helpers'
 import {
@@ -8,6 +9,16 @@ import {
   isSupportedGeoUnit,
   metersToUnit,
 } from './helpers'
+
+function checkedUnit(
+  { unit = 'm' }: { unit?: string },
+  { server: { profile } }: RedisExecutionContext,
+): string {
+  if (!isSupportedGeoUnit(unit, profile)) {
+    throw errors.geoUnsupportedUnit(profile)
+  }
+  return unit
+}
 
 export const geodistCommand = defineCommand({
   name: 'geodist',
@@ -19,13 +30,9 @@ export const geodistCommand = defineCommand({
   }),
   flags: ['readonly'],
   keys: args => [args.key],
+  checkBeforeLookup: checkedUnit,
   execute: (args, ctx) => {
-    const unit = args.unit ?? 'm'
-    const profile = ctx.server.profile
-    if (!isSupportedGeoUnit(unit, profile)) {
-      throw errors.geoUnsupportedUnit(profile)
-    }
-
+    const unit = checkedUnit(args, ctx)
     const zset = ctx.db.readSortedSet(args.key)
     const entry1 = zset?.members.get(args.member1.toString('hex'))
     const entry2 = zset?.members.get(args.member2.toString('hex'))
@@ -38,7 +45,7 @@ export const geodistCommand = defineCommand({
       pos1.lat,
       pos2.lon,
       pos2.lat,
-      profile,
+      ctx.server.profile,
     )
     return bulk(Buffer.from(metersToUnit(meters, unit).toFixed(4)))
   },

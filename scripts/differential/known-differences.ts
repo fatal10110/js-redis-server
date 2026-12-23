@@ -1,5 +1,5 @@
 import type { CompatibilityProfile } from '../../src/core/compatibility'
-import { eventsIn, onlyAdds, sameEvents, type KeyEvent } from './events'
+import { eventsIn, sameEvents, type KeyEvent } from './events'
 import { commandName } from './masks'
 
 export type Difference = {
@@ -50,28 +50,6 @@ const runs = ({ commands }: Difference, pattern: RegExp) =>
 
 const isError = (reply: string) => /^-[A-Z]+ /.test(reply)
 
-/** The commands of the step whose real reply is one `reply` accepts. */
-function commandsWith(
-  { commands, replies }: Difference,
-  reply: (reply: string) => boolean,
-): ReadonlyArray<readonly string[]> {
-  return commands.filter((_, i) => reply(replies[i]))
-}
-
-/**
- * The events of both sides without those of the lookups refused commands do:
- * `keymiss`, and `expired` for a key whose time is over.
- */
-function besidesRefused(it: Difference): Record<'real' | 'mock', KeyEvent[]> {
-  const refused = commandsWith(it, reply => /(^|[[ ])-[A-Z]+ /.test(reply))
-  const keys = new Set(refused.flatMap(args => args.slice(1)))
-  const rest = (events: string) =>
-    eventsIn(events).filter(
-      ({ name, key }) => !(/^(keymiss|expired)$/.test(name) && keys.has(key)),
-    )
-  return { real: rest(it.real), mock: rest(it.mock) }
-}
-
 /** The key of an `HSETEX` whose time is over, if it is one. */
 function pastHsetex(args: readonly string[]): string[] {
   if (!/^hsetex$/i.test(args[0])) return []
@@ -121,19 +99,11 @@ function onlyPastHset(
 
 export const KNOWN_DIFFERENCES: readonly KnownDifference[] = [
   {
-    issue: 860,
-    what: 'keymiss of a command that refuses an argument',
-    matches: it => {
-      const { real, mock } = besidesRefused(it)
-      return it.events && sameEvents(real, mock)
-    },
-  },
-  {
     issue: 808,
     what: 'hexpired of a hash field given a past time',
     profiles: ['valkey-9.0'],
     matches: it => {
-      const { real, mock } = besidesRefused(it)
+      const [real, mock] = [eventsIn(it.real), eventsIn(it.mock)]
       const asHdel = real.map(event => ({
         ...event,
         frame: event.frame.replace(':hexpired" $', ':hdel" $'),
@@ -151,38 +121,10 @@ export const KNOWN_DIFFERENCES: readonly KnownDifference[] = [
     profiles: ['valkey-9.0'],
     sameState: false,
     matches: it => {
-      const { real, mock } = besidesRefused(it)
+      const [real, mock] = [eventsIn(it.real), eventsIn(it.mock)]
       return (
         it.events && onlyPastHset(real, mock, it.commands.flatMap(pastHsetex))
       )
-    },
-  },
-  {
-    issue: 813,
-    what: 'XGROUP DELCONSUMER of a missing consumer publishes its event',
-    profiles: ['redis-6.2'],
-    matches: it => {
-      const { real, mock } = besidesRefused(it)
-      // A missing consumer has no pending entries to count.
-      const keys = commandsWith(it, reply => reply === ':0')
-        .filter(args => commandName(args) === 'XGROUP DELCONSUMER')
-        .map(args => args[2])
-      return it.events && onlyAdds(real, mock, 'xgroup-delconsumer', keys)
-    },
-  },
-  {
-    issue: 813,
-    what: 'SET XX GET of a missing key publishes no keymiss',
-    profiles: ['redis-6.2'],
-    matches: it => {
-      const { real, mock } = besidesRefused(it)
-      const has = (args: readonly string[], option: string) =>
-        args.slice(3).some(arg => arg.toUpperCase() === option)
-      const keys = commandsWith(it, reply => /^(\$-1|_)$/.test(reply))
-        .filter(args => commandName(args) === 'SET')
-        .filter(args => has(args, 'XX') && has(args, 'GET'))
-        .map(args => args[1])
-      return it.events && onlyAdds(mock, real, 'keymiss', keys)
     },
   },
   {

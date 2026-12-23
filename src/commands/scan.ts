@@ -77,7 +77,7 @@ export const keysCommand = defineCommand({
     const matches = createMatcher(args.pattern, ctx.server.profile)
     return array(
       ctx.db
-        .keys()
+        .unexpiredKeys()
         .filter(matches)
         .map(key => RedisValue.bulkString(key)),
     )

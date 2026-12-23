@@ -8,14 +8,20 @@ import {
   parseLexBoundArg,
 } from './lex'
 
+/** Both bounds, which are parsed before the key is looked up. */
+const lexBounds = (min: Buffer, max: Buffer) => ({
+  min: parseLexBoundArg(min),
+  max: parseLexBoundArg(max),
+})
+
 export const zrangebylexCommand = defineCommand({
   name: 'zrangebylex',
   schema: createLexRangeSchema(),
   flags: ['readonly'],
   keys: args => [args.key],
+  checkBeforeLookup: args => lexBounds(args.first, args.second),
   execute: (args, ctx) => {
-    const min = parseLexBoundArg(args.first)
-    const max = parseLexBoundArg(args.second)
+    const { min, max } = lexBounds(args.first, args.second)
     const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return array([])
     const matched = membersInLexRange(zset, min, max, { limit: args.limit })
@@ -28,10 +34,10 @@ export const zrevrangebylexCommand = defineCommand({
   schema: createLexRangeSchema(),
   flags: ['readonly'],
   keys: args => [args.key],
+  // ZREVRANGEBYLEX takes bounds as `max min`.
+  checkBeforeLookup: args => lexBounds(args.second, args.first),
   execute: (args, ctx) => {
-    // ZREVRANGEBYLEX takes bounds as `max min`.
-    const max = parseLexBoundArg(args.first)
-    const min = parseLexBoundArg(args.second)
+    const { min, max } = lexBounds(args.second, args.first)
     const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return array([])
     const matched = membersInLexRange(zset, min, max, {
@@ -47,9 +53,9 @@ export const zlexcountCommand = defineCommand({
   schema: t.object({ key: t.key(), min: t.bulk(), max: t.bulk() }),
   flags: ['readonly', 'fast'],
   keys: args => [args.key],
+  checkBeforeLookup: args => lexBounds(args.min, args.max),
   execute: (args, ctx) => {
-    const min = parseLexBoundArg(args.min)
-    const max = parseLexBoundArg(args.max)
+    const { min, max } = lexBounds(args.min, args.max)
     const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return integer(0)
     return integer(membersInLexRange(zset, min, max).length)
