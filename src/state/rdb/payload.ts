@@ -23,6 +23,7 @@ import type {
   RedisHashData,
   RedisHashField,
   RedisListData,
+  RedisListNode,
   RedisSetData,
   RedisSortedSetData,
   RedisSortedSetMember,
@@ -57,6 +58,15 @@ import {
   streamFieldNames,
   streamMasterElements,
 } from '../stream-nodes'
+import {
+  builtList,
+  builtQuicklist,
+  isLargeListElement,
+  nodeExceedsLimit,
+  packedListNode,
+  plainListNode,
+  type ListEncodingRules,
+} from '../list-encoding'
 import { zsetEncoding } from '../zset-encoding'
 import { crc64 } from './crc64'
 import { RdbFormatError } from './format-error'
@@ -287,17 +297,7 @@ export function serializeValue(
   return w.toBuffer()
 }
 
-const OPTIMIZATION_LEVEL = [4096, 8192, 16384, 32768, 65536]
-const SIZE_SAFETY_LIMIT = 8192
 const SIZE_ESTIMATE_OVERHEAD = 8
-
-/** `quicklistNodeExceedsLimit()` for `list-max-listpack-size` `fill`. */
-function nodeExceedsLimit(fill: number, size: number, count: number): boolean {
-  if (fill < 0) {
-    return size > OPTIMIZATION_LEVEL[Math.min(-fill - 1, 4)]
-  }
-  return size > SIZE_SAFETY_LIMIT || count > fill
-}
 
 /**
  * The quicklist nodes RPUSH builds for `values`: an element joins the tail
@@ -332,11 +332,7 @@ function quicklistNodes(
     } else if (listpackPhase && nodeExceedsLimit(fill, emptyBytes + len, 1)) {
       listpackPhase = false
     }
-    const large =
-      format.plainLargeListElements &&
-      (fill < 0
-        ? len > OPTIMIZATION_LEVEL[Math.min(-fill - 1, 4)]
-        : len > SIZE_SAFETY_LIMIT)
+    const large = format.plainLargeListElements && isLargeListElement(fill, len)
     if (large) {
       nodes.push({ plain: true, values: [value] })
       node = null
@@ -688,29 +684,41 @@ function loadObject(
       const n = r.len()
       const values: Buffer[] = []
       for (let i = 0; i < n; i++) values.push(r.string())
-      return buildList(values)
+      return buildList(values, listRules(format, limits))
     }
-    case RDB_TYPE.LIST_ZIPLIST:
-      return buildList(decodeZiplist(r.string()).map(elementBytes))
+    case RDB_TYPE.LIST_ZIPLIST: {
+      const values = decodeZiplist(r.string()).map(elementBytes)
+      if (values.length === 0) throw new RdbFormatError()
+      // The one list type rdbLoadObject() never turns into a listpack.
+      return builtQuicklist(values, listRules(format, limits))
+    }
     case RDB_TYPE.LIST_QUICKLIST:
     case RDB_TYPE.LIST_QUICKLIST_2: {
       const n = r.len()
       const values: Buffer[] = []
+      const nodes: RedisListNode[] = []
+      const addPacked = (elements: Buffer[]) => {
+        if (elements.length === 0) return
+        nodes.push(packedListNode(elements))
+        values.push(...elements)
+      }
       for (let i = 0; i < n; i++) {
         if (type === RDB_TYPE.LIST_QUICKLIST) {
-          values.push(...decodeZiplist(r.string()).map(elementBytes))
+          addPacked(decodeZiplist(r.string()).map(elementBytes))
           continue
         }
         const container = r.len()
         if (container === 1) {
-          values.push(r.string()) // QUICKLIST_NODE_CONTAINER_PLAIN
+          const value = r.string() // QUICKLIST_NODE_CONTAINER_PLAIN
+          nodes.push(plainListNode(value))
+          values.push(value)
         } else if (container === 2) {
-          values.push(...decodeListpack(r.string()).map(elementBytes))
+          addPacked(decodeListpack(r.string()).map(elementBytes))
         } else {
           throw new RdbFormatError()
         }
       }
-      return buildList(values)
+      return buildList(values, listRules(format, limits), nodes)
     }
 
     case RDB_TYPE.SET: {
@@ -883,9 +891,24 @@ function pairsOf(elements: readonly Buffer[]): RedisHashField[] {
   return fields
 }
 
-function buildList(values: Buffer[]): RedisListData {
+function buildList(
+  values: Buffer[],
+  rules: ListEncodingRules,
+  nodes?: RedisListNode[],
+): RedisListData {
   if (values.length === 0) throw new RdbFormatError()
-  return { type: 'list', values }
+  return builtList(values, rules, nodes)
+}
+
+function listRules(
+  format: RdbFormat,
+  limits: EncodingLimits,
+): ListEncodingRules {
+  return {
+    listpack: format.listpackSets,
+    maxListpackSize: limits.listMaxListpackSize,
+    plainLargeElements: format.plainLargeListElements,
+  }
 }
 
 function buildSet(members: readonly Buffer[]): RedisSetData {

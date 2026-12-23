@@ -762,6 +762,14 @@ export const errors = Object.freeze({
     new RedisCommandError('Invalid IDLETIME value, must be >= 0'),
   restoreInvalidFreq: () =>
     new RedisCommandError('Invalid FREQ value, must be >= 0 and <= 255'),
+  lfuPolicySelected: () =>
+    new RedisCommandError(
+      'An LFU maxmemory policy is selected, idle time not tracked. Please note that when switching between policies at runtime LRU and LFU data will take some time to adjust.',
+    ),
+  lfuPolicyNotSelected: () =>
+    new RedisCommandError(
+      'An LFU maxmemory policy is not selected, access frequency not tracked. Please note that when switching between policies at runtime LRU and LFU data will take some time to adjust.',
+    ),
   dumpPayloadInvalid: () =>
     new RedisCommandError('DUMP payload version or checksum are wrong'),
   badDataFormat: () => new RedisCommandError('Bad data format'),

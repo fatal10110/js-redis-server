@@ -163,19 +163,16 @@ describe('verifyDumpPayload', () => {
 describe('deserializeValue', () => {
   test('loads encodings no profile writes any more', () => {
     // RDB_TYPE_LIST: length, then plain strings.
-    assert.deepStrictEqual(load(forge('01020161c007', 9), 'redis-8.0'), {
-      type: 'list',
-      values: [Buffer.from('a'), Buffer.from('7')],
-    })
+    const plain = load(forge('01020161c007', 9), 'redis-8.0')
+    assert.strictEqual(plain.type, 'list')
+    assert.deepStrictEqual(plain.values, [Buffer.from('a'), Buffer.from('7')])
     // RDB_TYPE_LIST_ZIPLIST: [a, 1].
     const list = load(
       forge('0a10100000000d000000020000016103f2ff', 9),
       'redis-6.2',
     )
-    assert.deepStrictEqual(list, {
-      type: 'list',
-      values: [Buffer.from('a'), Buffer.from('1')],
-    })
+    assert.strictEqual(list.type, 'list')
+    assert.deepStrictEqual(list.values, [Buffer.from('a'), Buffer.from('1')])
     // RDB_TYPE_ZSET: scores as text, with the inf / nan length markers.
     const zset = load(forge('0302016103322e350162fe', 9), 'redis-8.0')
     assert.strictEqual(zset.type, 'zset')

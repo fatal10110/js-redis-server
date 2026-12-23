@@ -70,7 +70,7 @@ function touchesKeyspace(
   // Never the mock's own `flags`: they are not the real table's (CLIENT is
   // `readonly` here). The captured table lists only the subcommands this
   // server implements, and every real subcommand it lacks that is flagged
-  // readonly / write belongs to a command it does not have (OBJECT, MEMORY),
+  // readonly / write belongs to a command it does not have (MEMORY),
   // so a miss is not a keyspace command. A custom command answers with the
   // entry it declares for COMMAND INFO.
   const declared = subcommand

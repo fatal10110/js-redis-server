@@ -186,6 +186,11 @@ export interface CommandDefinition<
   readonly name: string
   readonly since?: VersionGate
   /**
+   * Its key lookups are no access to the key (`LOOKUP_NOTOUCH`), which OBJECT
+   * IDLETIME and FREQ would show.
+   */
+  readonly noTouch?: boolean
+  /**
    * The first version that no longer has the command (STRALGO, which Redis
    * 7.0 replaced with LCS): registered only where this gate is not met.
    */

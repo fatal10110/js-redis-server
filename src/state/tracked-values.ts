@@ -24,6 +24,16 @@ import {
   type HashEncodingRules,
 } from './hash-encoding'
 import {
+  DEFAULT_LIST_ENCODING_RULES,
+  prepareListForAdd,
+  recordListInsert,
+  recordListPush,
+  recordListRemoval,
+  recordListReplace,
+  shrinkList,
+  type ListEncodingRules,
+} from './list-encoding'
+import {
   addSetMember,
   convertToIntsetIfPossible,
   DEFAULT_SET_ENCODING_RULES,
@@ -287,81 +297,142 @@ export class TrackedListData {
     return this.list.values.length
   }
 
-  pushLeft(values: readonly Buffer[]): number {
+  pushLeft(
+    values: readonly Buffer[],
+    rules: ListEncodingRules = DEFAULT_LIST_ENCODING_RULES,
+  ): number {
+    prepareListForAdd(this.list, values, rules)
     for (const value of values) {
+      recordListPush(this.list, value, 'left', rules)
       this.list.values.unshift(value)
     }
     this.tracker.markChanged()
     return this.list.values.length
   }
 
-  pushRight(values: readonly Buffer[]): number {
+  pushRight(
+    values: readonly Buffer[],
+    rules: ListEncodingRules = DEFAULT_LIST_ENCODING_RULES,
+  ): number {
+    prepareListForAdd(this.list, values, rules)
     for (const value of values) {
+      recordListPush(this.list, value, 'right', rules)
       this.list.values.push(value)
     }
     this.tracker.markChanged()
     return this.list.values.length
   }
 
-  pop(side: 'left' | 'right'): Buffer | null {
-    const value =
-      side === 'left' ? this.list.values.shift() : this.list.values.pop()
-    if (value !== undefined) {
-      this.tracker.markChanged()
-    }
-    return value ?? null
+  pop(
+    side: 'left' | 'right',
+    rules: ListEncodingRules = DEFAULT_LIST_ENCODING_RULES,
+  ): Buffer | null {
+    return this.popMany(side, 1, rules)[0] ?? null
   }
 
-  popMany(side: 'left' | 'right', count: number): Buffer[] {
-    const values =
-      side === 'left'
-        ? this.list.values.splice(0, count)
-        : this.list.values.splice(Math.max(0, this.list.values.length - count))
+  popMany(
+    side: 'left' | 'right',
+    count: number,
+    rules: ListEncodingRules = DEFAULT_LIST_ENCODING_RULES,
+  ): Buffer[] {
+    const { length } = this.list.values
+    const start = side === 'left' ? 0 : Math.max(0, length - count)
+    const values = this.removeRange(start, Math.min(count, length), rules)
     if (side === 'right') {
       values.reverse()
     }
     if (values.length > 0) {
+      shrinkList(this.list, rules)
       this.tracker.markChanged()
     }
     return values
   }
 
-  setAt(index: number, value: Buffer): void {
-    this.list.values[index] = value
+  /**
+   * LMOVE onto the list itself: the element is popped, then pushed, and only
+   * then may a quicklist turn back into a listpack.
+   */
+  rotate(
+    from: 'left' | 'right',
+    to: 'left' | 'right',
+    rules: ListEncodingRules = DEFAULT_LIST_ENCODING_RULES,
+  ): void {
+    const at = from === 'left' ? 0 : this.list.values.length - 1
+    const moved = this.removeRange(at, 1, rules)
+    if (to === 'left') this.pushLeft(moved, rules)
+    else this.pushRight(moved, rules)
+    shrinkList(this.list, rules)
+  }
+
+  /** Announces a change made already, as another command's event. */
+  markChanged(): void {
     this.tracker.markChanged()
+  }
+
+  private removeRange(
+    start: number,
+    count: number,
+    rules: ListEncodingRules,
+  ): Buffer[] {
+    recordListRemoval(this.list, start, count, rules)
+    return this.list.values.splice(start, count)
+  }
+
+  /** Replaces an element; false if there is none at `index`. */
+  setAt(
+    index: number,
+    value: Buffer,
+    rules: ListEncodingRules = DEFAULT_LIST_ENCODING_RULES,
+  ): boolean {
+    prepareListForAdd(this.list, [value], rules)
+    if (index < 0 || index >= this.list.values.length) return false
+
+    recordListReplace(this.list, index, value, rules)
+    this.list.values[index] = value
+    shrinkList(this.list, rules)
+    this.tracker.markChanged()
+    return true
   }
 
   insertRelativeTo(
     pivot: Buffer,
     element: Buffer,
     position: 'before' | 'after',
+    rules: ListEncodingRules = DEFAULT_LIST_ENCODING_RULES,
   ): number {
+    prepareListForAdd(this.list, [element], rules)
     const pivotIndex = this.list.values.findIndex(value => value.equals(pivot))
     if (pivotIndex === -1) {
       return -1
     }
 
-    const insertIndex = position === 'before' ? pivotIndex : pivotIndex + 1
+    const after = position === 'after'
+    recordListInsert(this.list, pivotIndex, element, after, rules)
+    const insertIndex = after ? pivotIndex + 1 : pivotIndex
     this.list.values.splice(insertIndex, 0, element)
     this.tracker.markChanged()
     return this.list.values.length
   }
 
-  removeMatching(count: number, element: Buffer): number {
+  removeMatching(
+    count: number,
+    element: Buffer,
+    rules: ListEncodingRules = DEFAULT_LIST_ENCODING_RULES,
+  ): number {
     const target = element.toString('binary')
     let removed = 0
 
     if (count === 0) {
       for (let i = this.list.values.length - 1; i >= 0; i--) {
         if (this.list.values[i].toString('binary') === target) {
-          this.list.values.splice(i, 1)
+          this.removeRange(i, 1, rules)
           removed++
         }
       }
     } else if (count > 0) {
       for (let i = 0; i < this.list.values.length && removed < count; i++) {
         if (this.list.values[i].toString('binary') === target) {
-          this.list.values.splice(i, 1)
+          this.removeRange(i, 1, rules)
           removed++
           i--
         }
@@ -374,27 +445,35 @@ export class TrackedListData {
         i--
       ) {
         if (this.list.values[i].toString('binary') === target) {
-          this.list.values.splice(i, 1)
+          this.removeRange(i, 1, rules)
           removed++
         }
       }
     }
 
     if (removed > 0) {
+      shrinkList(this.list, rules)
       this.tracker.markChanged()
     }
     return removed
   }
 
-  trim(start: number, stop: number, options: { forceDirty?: boolean } = {}) {
+  trim(
+    start: number,
+    stop: number,
+    options: { forceDirty?: boolean } = {},
+    rules: ListEncodingRules = DEFAULT_LIST_ENCODING_RULES,
+  ) {
     const originalLength = this.list.values.length
     const changed = start > stop || start > 0 || stop < originalLength - 1
 
     if (start > stop) {
-      this.list.values.length = 0
+      this.removeRange(0, originalLength, rules)
     } else {
-      this.list.values.splice(0, start)
-      this.list.values.splice(stop - start + 1)
+      const kept = Math.min(stop + 1, originalLength)
+      this.removeRange(kept, originalLength - kept, rules)
+      this.removeRange(0, start, rules)
+      shrinkList(this.list, rules)
     }
     if (options.forceDirty || changed) {
       this.tracker.markChanged()

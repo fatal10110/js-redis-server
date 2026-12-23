@@ -881,6 +881,15 @@ function rememberTrackedKeys(
 
 const READONLY_SCRIPT_COMMANDS = new Set(['eval_ro', 'evalsha_ro', 'fcall_ro'])
 
+/** Whether a command's lookups count as access; CLIENT NO-TOUCH spares TOUCH. */
+function touchesKeys(
+  { name, noTouch }: CommandPlan['definition'],
+  { session }: RedisExecutionContext,
+): boolean {
+  if (noTouch) return false
+  return !session.attributes.noTouch || name === 'touch'
+}
+
 function withMutationOrigin(
   plan: CommandPlan,
   ctx: RedisExecutionContext,
@@ -894,7 +903,12 @@ function withMutationOrigin(
         const db = ctx.db
         if (db !== base || !view) {
           base = db
-          view = db.withOrigin(definition, ctx.session, ctx.inScript === true)
+          view = db.withOrigin(
+            definition,
+            ctx.session,
+            ctx.inScript === true,
+            touchesKeys(definition, ctx),
+          )
         }
         return view
       },
