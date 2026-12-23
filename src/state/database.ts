@@ -29,7 +29,9 @@ import {
 } from './mutation-events'
 import { addInt64, type Int64 } from '../core/int64'
 import { WrongTypeRedisError } from '../core/redis-error'
+import { accessed, newKeyAccess, type KeyAccess } from './key-access'
 import { KeyReadySignals } from './key-ready-signals'
+import { embedsWithKey, stringEncoding } from './string-encoding'
 import {
   TrackedHashData,
   TrackedListData,
@@ -37,6 +39,9 @@ import {
   TrackedSortedSetData,
   TrackedStreamData,
 } from './tracked-values'
+
+/** An entry as the database holds it: `access` is for OBJECT IDLETIME / FREQ. */
+type StoredEntry = KeyspaceEntry & { access: KeyAccess }
 
 export class RedisDatabase {
   readonly mutations = new RedisMutationBus()
@@ -76,7 +81,14 @@ export class RedisDatabase {
    * on a {@link withOrigin} view, one list per command.
    */
   private readonly missedKeys: Buffer[] | undefined = undefined
-  private readonly entries = new Map<string, KeyspaceEntry>()
+  /**
+   * The keys (ids) this handle's command has looked up, so that it counts as
+   * one access however often it reads the key; one set per command. Without
+   * it a lookup is no access: on the database itself, and for a command that
+   * looks keys up with `LOOKUP_NOTOUCH`.
+   */
+  private readonly accessedKeys: Set<string> | undefined = undefined
+  private readonly entries = new Map<string, StoredEntry>()
   /**
    * For each hash key that may hold a field with a TTL: a lower bound on its
    * earliest field deadline. Only a hash whose bound is due is ever scanned for
@@ -106,13 +118,20 @@ export class RedisDatabase {
   private readonly isReplica: boolean
   /** Whether expired hash fields are propagated as one HDEL, not one each. */
   private readonly expiresFieldsAtOnce: boolean
+  /** Whether a string shares its object with its key (`embedsWithKey()`). */
+  private readonly embedsKeys: boolean
 
   constructor(
     public readonly id: number,
-    options: { replica?: boolean; expiresFieldsAtOnce?: boolean } = {},
+    options: {
+      replica?: boolean
+      expiresFieldsAtOnce?: boolean
+      embedsKeys?: boolean
+    } = {},
   ) {
     this.isReplica = options.replica ?? false
     this.expiresFieldsAtOnce = options.expiresFieldsAtOnce ?? false
+    this.embedsKeys = options.embedsKeys ?? false
   }
 
   /**
@@ -126,6 +145,9 @@ export class RedisDatabase {
    * writes under its own name, and never lends it to another command writing
    * into the same database meanwhile (#444).
    *
+   * `touch: false`: the command's lookups are no access to a key (OBJECT
+   * IDLETIME / FREQ), as under CLIENT NO-TOUCH.
+   *
    * The view is a prototype link, not a copy: all state (`entries`,
    * `mutations`) is read through to this database, and only
    * `origin` is its own. RedisDatabase methods therefore must never assign a
@@ -135,6 +157,7 @@ export class RedisDatabase {
     command: string | (CommandNotification & { readonly name: string }),
     client?: object,
     viaScript?: boolean,
+    touch = true,
   ): RedisDatabase {
     const byName = typeof command === 'string'
     return Object.create(this, {
@@ -152,6 +175,10 @@ export class RedisDatabase {
       originUnpropagated: { value: false, enumerable: true },
       // A view by event name is one more handle of the same command.
       missedKeys: { value: byName ? this.missedKeys : [], enumerable: true },
+      accessedKeys: {
+        value: byName ? this.accessedKeys : touch ? new Set() : undefined,
+        enumerable: true,
+      },
     }) as RedisDatabase
   }
 
@@ -217,6 +244,11 @@ export class RedisDatabase {
     return this.getLiveEntry(key)?.value.type ?? null
   }
 
+  /** When and how often `key` was used; null for a missing key. */
+  getAccess(key: Buffer): KeyAccess | null {
+    return this.getLiveEntry(key)?.access ?? null
+  }
+
   set(
     key: Buffer,
     value: StoredView<RedisDataValue>,
@@ -226,13 +258,23 @@ export class RedisDatabase {
     const expiresAt = options?.keepTtl
       ? existing?.expiresAt
       : options?.expiresAt
-    const entry: KeyspaceEntry = {
+    // A key overwritten in place keeps its access data (`dbSetValue()`); one
+    // deleted and added again does not.
+    const overwritten = options?.announceNew === undefined ? existing : null
+    const entry: StoredEntry = {
       key: Buffer.from(key),
       value: cloneRedisDataValue(value),
       expiresAt,
+      access: {
+        ...(overwritten?.access ?? newKeyAccess()),
+        ...options?.access,
+      },
     }
+    this.accessedKeys?.add(keyId(key))
 
     this.store(entry)
+    // The new value is stored before the old deadline is removed.
+    if (overwritten?.expiresAt !== undefined) this.settleEmbedding(entry, true)
     if (options?.announceNew ?? !existing) {
       const db = options?.unsignalled ? this.unpropagated() : this
       db.announceNew(entry.key)
@@ -253,9 +295,10 @@ export class RedisDatabase {
     }
   }
 
-  private store(entry: KeyspaceEntry): void {
+  private store(entry: StoredEntry): void {
     const id = keyId(entry.key)
     this.entries.set(id, entry)
+    this.settleEmbedding(entry)
     if (entry.expiresAt !== undefined) this.noteKeyExpiry(entry.expiresAt)
     this.hashFieldExpiry.delete(id)
     if (entry.value.type === 'hash') {
@@ -265,6 +308,19 @@ export class RedisDatabase {
         }
       }
     }
+  }
+
+  /**
+   * Where strings are embedded with their key, turn an `embstr` that does not
+   * fit (any more) into a `raw` string. It never turns back.
+   */
+  private settleEmbedding(
+    { key, value, expiresAt }: KeyspaceEntry,
+    expires = expiresAt !== undefined,
+  ): void {
+    if (!this.embedsKeys || value.type !== 'string') return
+    if (stringEncoding(value) !== 'embstr') return
+    if (!embedsWithKey(key, value.value, expires)) value.encoding = 'raw'
   }
 
   /**
@@ -298,7 +354,12 @@ export class RedisDatabase {
       case 'propagate': {
         const { type, value, valueType, expiresAt } = event
         dropUnpropagatedConsumers(value)
-        this.store({ key, value, expiresAt })
+        this.store({
+          key,
+          value,
+          expiresAt,
+          access: existing ? accessed(existing.access, true) : newKeyAccess(),
+        })
         const change = { ...base, value, valueType, expiresAt }
         if (type === 'write') {
           this.mutations.emit({ type, ...change, ...origins.shift() })
@@ -335,6 +396,7 @@ export class RedisDatabase {
         if (!existing) return
         existing.expiresAt = event.expiresAt
         this.noteKeyExpiry(event.expiresAt)
+        this.settleEmbedding(existing)
         this.mutations.emit({
           type: 'expire',
           ...base,
@@ -378,7 +440,7 @@ export class RedisDatabase {
   }
 
   setString(key: Buffer, value: Buffer, options?: SetOptions): void {
-    this.set(key, createStringData(value), options)
+    this.set(key, createStringData(value, options?.encoding), options)
   }
 
   delete(key: Buffer): boolean {
@@ -416,6 +478,7 @@ export class RedisDatabase {
 
     entry.expiresAt = expiresAt
     this.noteKeyExpiry(expiresAt)
+    this.settleEmbedding(entry)
     this.emit({
       type: 'expire',
       database: this.id,
@@ -508,9 +571,10 @@ export class RedisDatabase {
 
     // For a new key, mutate a not-yet-committed entry: if the mutator throws,
     // the keyspace is left untouched (no ghost empty collection persists).
-    const entry: KeyspaceEntry = existing ?? {
+    const entry: StoredEntry = existing ?? {
       key: Buffer.from(key),
       value: createValue(),
+      access: newKeyAccess(),
     }
 
     let dirty = false
@@ -561,6 +625,7 @@ export class RedisDatabase {
     }
 
     this.entries.set(id, entry)
+    this.accessedKeys?.add(id)
     // A markChanged write always dirties WATCH. A markCommitted-only change
     // dirties only when it creates the key (`!existing`): real Redis treats
     // bringing a watched key into existence as a write, but leaves a WATCH
@@ -982,8 +1047,10 @@ export class RedisDatabase {
     return this.readySignals.subscribe(key, listener)
   }
 
-  private getLiveEntry(key: Buffer): KeyspaceEntry | null {
-    const entry = this.entries.get(keyId(key))
+  /** The entry of a key that has not expired; a lookup, so an access to it. */
+  private getLiveEntry(key: Buffer): StoredEntry | null {
+    const id = keyId(key)
+    const entry = this.entries.get(id)
     if (!entry) {
       return null
     }
@@ -992,6 +1059,10 @@ export class RedisDatabase {
       return null
     }
 
+    if (this.accessedKeys) {
+      entry.access = accessed(entry.access, !this.accessedKeys.has(id))
+      this.accessedKeys.add(id)
+    }
     return entry
   }
 

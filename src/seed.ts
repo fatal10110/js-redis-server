@@ -1,5 +1,6 @@
 import type { RedisCluster } from './cluster-server'
 import { hashEncodingRules } from './commands/hashes'
+import { listEncodingRules } from './commands/lists/helpers'
 import { setEncodingRules } from './commands/sets'
 import { zsetEncodingRules } from './commands/zsets/helpers'
 import { RedisDatabase, type RedisServerState } from './state'
@@ -144,7 +145,7 @@ function planValue(
       const items = parseItems(entry)
       return db => {
         db.updateList(key, list => {
-          list.pushRight(items)
+          list.pushRight(items, listEncodingRules(server))
         })
       }
     }

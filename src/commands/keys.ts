@@ -22,6 +22,8 @@ import {
 import { sortGetKeys, sortRoGetKeys } from '../core/key-specs'
 import { assertSortPatternAllowed } from '../core/sort-cluster-guard'
 import type { ExpirationState, RedisDatabase } from '../state'
+import { builtList } from '../state/list-encoding'
+import { listEncodingRules } from './lists/helpers'
 import {
   array,
   bulk,
@@ -66,6 +68,7 @@ export const unlinkCommand = defineCommand({
 
 export const existsCommand = defineCommand({
   name: 'exists',
+  noTouch: true,
   schema: t.object({
     keys: t.variadic(t.key(), { min: 1 }),
   }),
@@ -104,6 +107,7 @@ export const touchCommand = defineCommand({
 
 export const typeCommand = defineCommand({
   name: 'type',
+  noTouch: true,
   schema: t.object({
     key: t.key(),
   }),
@@ -138,6 +142,7 @@ export const randomkeyCommand = defineCommand({
 
 export const ttlCommand = defineCommand({
   name: 'ttl',
+  noTouch: true,
   schema: t.object({
     key: t.key(),
   }),
@@ -159,6 +164,7 @@ export const ttlCommand = defineCommand({
 
 export const pttlCommand = defineCommand({
   name: 'pttl',
+  noTouch: true,
   schema: t.object({
     key: t.key(),
   }),
@@ -180,6 +186,7 @@ export const pttlCommand = defineCommand({
 
 export const expiretimeCommand = defineCommand({
   name: 'expiretime',
+  noTouch: true,
   since: { redis: '7.0.0', valkey: '7.2.0' },
   schema: t.object({
     key: t.key(),
@@ -203,6 +210,7 @@ export const expiretimeCommand = defineCommand({
 
 export const pexpiretimeCommand = defineCommand({
   name: 'pexpiretime',
+  noTouch: true,
   since: { redis: '7.0.0', valkey: '7.2.0' },
   schema: t.object({
     key: t.key(),
@@ -631,8 +639,13 @@ export const copyCommand = defineCommand({
       expiration.kind === 'expires' ? expiration.expiresAt : undefined
 
     // REPLACE deletes an existing destination and adds it again, so the
-    // destination is announced `new` either way.
-    targetDb.set(destination, value, { expiresAt, announceNew: true })
+    // destination is announced `new` either way. The copy of a small integer
+    // is no shared object (`dupStringObject()`).
+    targetDb.set(
+      destination,
+      value.type === 'string' ? { ...value, unshared: true } : value,
+      { expiresAt, announceNew: true },
+    )
 
     return integer(1)
   },
@@ -968,10 +981,13 @@ function runSort(
     if (output.length === 0) {
       db.delete(options.store)
     } else {
-      db.withOrigin('sortstore').set(options.store, {
-        type: 'list',
-        values: output.map(value => value ?? Buffer.alloc(0)),
-      })
+      db.withOrigin('sortstore').set(
+        options.store,
+        builtList(
+          output.map(value => value ?? Buffer.alloc(0)),
+          listEncodingRules(ctx.server),
+        ),
+      )
     }
     return integer(output.length)
   }

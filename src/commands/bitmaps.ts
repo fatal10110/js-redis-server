@@ -245,13 +245,15 @@ export const setbitCommand = defineCommand({
       target[byteIndex]! &= ~bitMask
     }
 
-    if (
-      grown ||
-      oldBit !== value ||
-      !ctx.server.profile.has('bitmap.noop-write-unsignalled')
-    ) {
-      ctx.db.setString(args.key, target, { keepTtl: true })
-    }
+    // A write that changes nothing still leaves a raw string behind.
+    ctx.db.setString(args.key, target, {
+      keepTtl: true,
+      encoding: 'raw',
+      unsignalled:
+        !grown &&
+        oldBit === value &&
+        ctx.server.profile.has('bitmap.noop-write-unsignalled'),
+    })
     return integer(oldBit)
   },
 })
@@ -546,7 +548,7 @@ export const bitopCommand = defineCommand({
       }
     }
 
-    ctx.db.setString(args.destKey, result)
+    ctx.db.setString(args.destKey, result, { encoding: 'raw' })
     return integer(maxLen)
   },
 })
@@ -838,11 +840,13 @@ function executeBitField(
   const signalled =
     changed ||
     (hasWrite && !ctx.server.profile.has('bitmap.noop-write-unsignalled'))
-  if (signalled || resized) {
-    // Every op FAILed but the string was created or grown for them: from
-    // Redis 7.0 it is stored all the same, without a modified-key signal.
+  if (hasWrite) {
+    // Nothing changed, or every op FAILed but the string was created or grown
+    // for them: from Redis 7.0 it is stored all the same (as a raw string),
+    // without a modified-key signal.
     ctx.db.setString(args.key, buf, {
       keepTtl: true,
+      encoding: 'raw',
       unsignalled: !signalled,
     })
   }

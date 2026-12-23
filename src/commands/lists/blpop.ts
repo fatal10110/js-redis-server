@@ -4,8 +4,7 @@ import { WrongNumberOfArgumentsError } from '../../core/redis-error'
 import type { RedisExecutionContext } from '../../core/redis-context'
 import { RedisResult } from '../../core/redis-result'
 import { RedisValue } from '../../core/redis-value'
-import type { RedisDatabase } from '../../state'
-import { listPopEvent } from './helpers'
+import { listEncodingRules, listPopEvent } from './helpers'
 import {
   blockOrTimeOut,
   blockingTimeoutMs,
@@ -15,7 +14,7 @@ import {
 export function tryListPop(
   keys: readonly Buffer[],
   side: 'left' | 'right',
-  db: RedisDatabase,
+  { db, server }: RedisExecutionContext,
 ): RedisResult | null {
   for (const key of keys) {
     const list = db.readList(key)
@@ -24,7 +23,7 @@ export function tryListPop(
     // Published as the underlying lpop/rpop, as real Redis does (#446).
     const value = db
       .withOrigin(listPopEvent(side))
-      .updateList(key, list => list.pop(side))
+      .updateList(key, list => list.pop(side, listEncodingRules(server)))
     return RedisResult.create(
       RedisValue.array([
         RedisValue.bulkString(key),
@@ -47,7 +46,7 @@ function blockingListPop(
       keys,
       type: 'list',
       timeoutMs: blockingTimeoutMs(timeoutMs),
-      attempt: from => tryListPop(from, side, ctx.db),
+      attempt: from => tryListPop(from, side, ctx),
     },
     () => RedisResult.create(RedisValue.nullArray()),
   )
@@ -68,7 +67,7 @@ export const blpopCommand = defineCommand({
   flags: ['write', 'blocking'],
   keys: args => args.keys,
   execute: (args, ctx) => {
-    const immediate = tryListPop(args.keys, 'left', ctx.db)
+    const immediate = tryListPop(args.keys, 'left', ctx)
     if (immediate) return immediate
     return blockingListPop(args.keys, args.timeout, 'left', ctx)
   },
@@ -89,7 +88,7 @@ export const brpopCommand = defineCommand({
   flags: ['write', 'blocking'],
   keys: args => args.keys,
   execute: (args, ctx) => {
-    const immediate = tryListPop(args.keys, 'right', ctx.db)
+    const immediate = tryListPop(args.keys, 'right', ctx)
     if (immediate) return immediate
     return blockingListPop(args.keys, args.timeout, 'right', ctx)
   },

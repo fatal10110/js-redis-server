@@ -205,6 +205,7 @@ export type FeatureId =
   | 'hsetex.reply-counts-deletions'
   | 'monitor.skips-postponed'
   | 'monitor.skips-postponed-fixed'
+  | 'object.embedded-key'
   | 'client.unblock-extra-args'
   | 'shutdown.safe'
   | 'bgsave.cancel'

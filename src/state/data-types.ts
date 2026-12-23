@@ -6,6 +6,14 @@ export type RedisDataTypeName =
 export type RedisStringData = {
   type: 'string'
   value: Buffer
+  /**
+   * How a command that does not store its value like SET left it: `raw` (an
+   * edited string) or `embstr` (text, even if it reads as an integer). Absent
+   * when the value decides; read it through `stringEncoding()`.
+   */
+  encoding?: 'embstr' | 'raw'
+  /** An integer object of the key's own, where SET would share one (COPY). */
+  unshared?: boolean
 }
 
 /** How a real server would hold a hash (`hash-encoding.ts`, #657). */
@@ -39,6 +47,24 @@ export type RedisHashField = {
 export type RedisListData = {
   type: 'list'
   values: Buffer[]
+  /**
+   * Whether a real server would hold this list as a quicklist rather than one
+   * listpack. Kept, with `nodes`, by the helpers in `list-encoding.ts`.
+   */
+  quicklist?: boolean
+  /**
+   * The quicklist's nodes in order (a listpack is one), from Redis 7.2 on:
+   * whether a shrinking list becomes a listpack again depends on them.
+   */
+  nodes?: RedisListNode[]
+}
+
+/** One node of a list: how many elements it holds, and its size. */
+export type RedisListNode = {
+  count: number
+  bytes: number
+  /** Holds one large element as it is, outside any listpack. */
+  plain?: boolean
 }
 
 export type RedisSetData = {
@@ -171,7 +197,12 @@ export function cloneRedisDataValue(
 ): RedisDataValue {
   switch (value.type) {
     case 'string':
-      return { type: 'string', value: Buffer.from(value.value) }
+      return {
+        type: 'string',
+        value: Buffer.from(value.value),
+        ...(value.encoding && { encoding: value.encoding }),
+        ...(value.unshared && { unshared: true }),
+      }
     case 'hash':
       return {
         type: 'hash',
@@ -192,6 +223,8 @@ export function cloneRedisDataValue(
       return {
         type: 'list',
         values: value.values.map(item => Buffer.from(item)),
+        ...(value.quicklist && { quicklist: true }),
+        ...(value.nodes && { nodes: value.nodes.map(node => ({ ...node })) }),
       }
     case 'set':
       return {
@@ -279,8 +312,15 @@ export function cloneRedisDataValue(
   }
 }
 
-export function createStringData(value: Buffer): RedisStringData {
-  return { type: 'string', value: Buffer.from(value) }
+export function createStringData(
+  value: Buffer,
+  encoding?: RedisStringData['encoding'],
+): RedisStringData {
+  return {
+    type: 'string',
+    value: Buffer.from(value),
+    ...(encoding && { encoding }),
+  }
 }
 
 export function createHashData(): RedisHashData {

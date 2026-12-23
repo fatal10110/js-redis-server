@@ -134,6 +134,7 @@ export class RedisServerState {
         new RedisDatabase(index, {
           replica: options?.replica,
           expiresFieldsAtOnce: this.profile.has('hash.expired-fields-one-hdel'),
+          embedsKeys: this.profile.has('object.embedded-key'),
         }),
     )
     this.scriptCache = options?.scriptCache ?? new RedisScriptCache()

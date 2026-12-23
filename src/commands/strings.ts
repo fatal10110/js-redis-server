@@ -197,7 +197,7 @@ export const appendCommand = defineCommand({
       BigInt(existing.length) + BigInt(args.value.length),
     )
     const next = Buffer.concat([existing, args.value])
-    ctx.db.setString(args.key, next, { keepTtl: true })
+    ctx.db.setString(args.key, next, { keepTtl: true, encoding: 'raw' })
     return integer(next.length)
   },
 })
@@ -287,6 +287,7 @@ export const incrbyfloatCommand = defineCommand({
     const valueBuf = Buffer.from(formatIncrByFloatResult(next))
     ctx.db.setString(args.key, valueBuf, {
       keepTtl: true,
+      encoding: 'embstr',
       // Propagated as SET.
       replicaEvents: ['set'],
     })
@@ -543,7 +544,7 @@ export const setrangeCommand = defineCommand({
     }
 
     args.value.copy(target, Number(args.offset))
-    ctx.db.setString(args.key, target, { keepTtl: true })
+    ctx.db.setString(args.key, target, { keepTtl: true, encoding: 'raw' })
     return integer(target.length)
   },
 })

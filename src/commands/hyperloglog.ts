@@ -69,6 +69,7 @@ export const pfaddCommand = defineCommand({
       if (altered) {
         ctx.db.setString(args.key, hll.value, {
           keepTtl: true,
+          encoding: 'raw',
           unsignalled: true,
         })
       }
@@ -77,7 +78,10 @@ export const pfaddCommand = defineCommand({
 
     if (altered) {
       hll.invalidateCount()
-      ctx.db.setString(args.key, hll.value, { keepTtl: true })
+      ctx.db.setString(args.key, hll.value, {
+        keepTtl: true,
+        encoding: 'raw',
+      })
     }
     return integer(altered ? 1 : 0)
   },
@@ -105,7 +109,10 @@ export const pfcountCommand = defineCommand({
       // invalidates tracking clients, but publishes no notification.
       const count = hll.count()
       hll.storeCount(count)
-      ctx.db.setString(key, hll.value, { keepTtl: true })
+      ctx.db.setString(key, hll.value, {
+        keepTtl: true,
+        encoding: 'raw',
+      })
       return integer(count)
     }
 
@@ -156,7 +163,10 @@ export const pfmergeCommand = defineCommand({
     }
     dest.invalidateCount()
 
-    ctx.db.setString(args.destKey, dest.value, { keepTtl: true })
+    ctx.db.setString(args.destKey, dest.value, {
+      keepTtl: true,
+      encoding: 'raw',
+    })
     return simpleString('OK')
   },
 })

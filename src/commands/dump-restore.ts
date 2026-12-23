@@ -44,19 +44,22 @@ export const dumpCommand = defineCommand({
 type RestoreOptions = {
   replace: boolean
   absttl: boolean
+  /** IDLETIME (seconds) and FREQ: the key's access data. */
+  idle?: number
+  freq?: number
 }
 
 /**
  * RESTORE's options, parsed in argv order like `restoreCommand()`: IDLETIME
  * and FREQ exclude each other (the second is a syntax error), take the next
  * argument whatever it is, and check its range before the key is looked at.
- * Their values only seed the LRU / LFU clock, which the mock does not keep.
+ * Their values are what OBJECT IDLETIME / FREQ then start from.
  */
 const restoreOptionsSchema = t.custom<RestoreOptions>((input, index) => {
   let replace = false
   let absttl = false
-  let idle = false
-  let freq = false
+  let idle: number | undefined
+  let freq: number | undefined
   for (let j = index; j < input.length; j++) {
     const token = asciiUpperCase(input[j].toString('latin1'))
     const additional = input.length - j - 1
@@ -64,22 +67,21 @@ const restoreOptionsSchema = t.custom<RestoreOptions>((input, index) => {
       replace = true
     } else if (token === 'ABSTTL') {
       absttl = true
-    } else if (token === 'IDLETIME' && additional >= 1 && !freq) {
-      if (parseInt64Token(input[j + 1]) < 0n) {
-        throw errors.restoreInvalidIdleTime()
-      }
-      idle = true
+    } else if (token === 'IDLETIME' && additional >= 1 && freq === undefined) {
+      const value = parseInt64Token(input[j + 1])
+      if (value < 0n) throw errors.restoreInvalidIdleTime()
+      idle = Number(value)
       j++
-    } else if (token === 'FREQ' && additional >= 1 && !idle) {
+    } else if (token === 'FREQ' && additional >= 1 && idle === undefined) {
       const value = parseInt64Token(input[j + 1])
       if (value < 0n || value > 255n) throw errors.restoreInvalidFreq()
-      freq = true
+      freq = Number(value)
       j++
     } else {
       throw errors.syntax()
     }
   }
-  return { value: { replace, absttl }, nextIndex: input.length }
+  return { value: { replace, absttl, idle, freq }, nextIndex: input.length }
 })
 
 const restoreSchema = t.object({
@@ -138,7 +140,15 @@ const restoreSpec = {
 
     // REPLACE deletes and re-adds the key, so it is announced `new` either
     // way, then `restore` (generic class).
-    ctx.db.set(key, value, { expiresAt, announceNew: true })
+    const { idle, freq } = options
+    ctx.db.set(key, value, {
+      expiresAt,
+      announceNew: true,
+      access: {
+        ...(idle !== undefined && { at: now - idle * 1000 }),
+        ...(freq !== undefined && { frequency: freq }),
+      },
+    })
     return ok()
   },
 }
