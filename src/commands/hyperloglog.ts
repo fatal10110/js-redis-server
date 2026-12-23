@@ -1,8 +1,5 @@
 import { asciiLowerCase } from '../core/ascii-case'
-import {
-  defineCommand,
-  type CommandDocumentation,
-} from '../core/command-definition'
+import { defineCommand } from '../core/command-definition'
 import { t } from '../core/command-schema'
 import {
   estimateCardinality,
@@ -27,7 +24,6 @@ import {
   ok,
   simpleString,
 } from './helpers'
-import { commandKeyArgument } from './introspection'
 
 function hllRules(ctx: RedisExecutionContext): HyperLogLogRules {
   return {
@@ -190,26 +186,6 @@ export const pfmergeCommand = defineCommand({
 
 // --- PFDEBUG / PFSELFTEST ------------------------------------------------
 
-function internalDocs(
-  summary: string,
-  args?: CommandDocumentation['arguments'],
-): CommandDocumentation {
-  return {
-    summary,
-    since: '2.8.9',
-    group: 'hyperloglog',
-    complexity: 'N/A',
-    arguments: args,
-  }
-}
-
-const PFDEBUG_SUMMARY = 'Internal commands for debugging HyperLogLog values'
-const PFDEBUG_ARGUMENTS = [
-  { name: 'subcommand', type: 'string' },
-  commandKeyArgument('key', 0),
-]
-const PFSELFTEST_SUMMARY = 'An internal command for testing HyperLogLog values'
-
 /**
  * The servers PFDEBUG SIMD OFF was sent to. The mock has nothing to switch:
  * only the replies of PFDEBUG SIMD tell.
@@ -264,20 +240,17 @@ export const pfdebugCommand = defineCommand({
   introspection: {
     // Before Redis 7.0.1 extra arguments are left to the subcommand.
     arity: profile => (profile.has('pfdebug.fixed-arity') ? 3 : -3),
-    docs: internalDocs(
-      `${PFDEBUG_SUMMARY}.`,
-      PFDEBUG_ARGUMENTS.map(arg => ({ ...arg, displayText: arg.name })),
-    ),
+    // Nor does it document any argument yet.
     forProfile: profile =>
-      profile.has('docs.summary-7.2-wording')
+      profile.has('pfdebug.fixed-arity')
         ? undefined
         : {
-            docs: internalDocs(
-              PFDEBUG_SUMMARY,
-              profile.has('pfdebug.fixed-arity')
-                ? PFDEBUG_ARGUMENTS
-                : undefined,
-            ),
+            docs: {
+              summary: 'Internal commands for debugging HyperLogLog values',
+              since: '2.8.9',
+              group: 'hyperloglog',
+              complexity: 'N/A',
+            },
           },
   },
   keys: args => [args.key],
@@ -349,13 +322,6 @@ export const pfselftestCommand = defineCommand({
   name: 'pfselftest',
   schema: t.object({}),
   flags: ['admin'],
-  introspection: {
-    docs: internalDocs(`${PFSELFTEST_SUMMARY}.`),
-    forProfile: profile =>
-      profile.has('docs.summary-7.2-wording')
-        ? undefined
-        : { docs: internalDocs(PFSELFTEST_SUMMARY) },
-  },
   keys: () => [],
   execute: () => ok(),
 })

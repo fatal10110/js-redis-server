@@ -5,7 +5,6 @@ import { RedisResult } from '../core/redis-result'
 import { RedisValue } from '../core/redis-value'
 import { formatMonitorTimestamp } from '../core/clock'
 import type { RedisMonitorCommandEvent } from '../state'
-import { commandDocs } from './introspection'
 
 export const monitorCommand = defineCommand({
   name: 'monitor',
@@ -13,14 +12,6 @@ export const monitorCommand = defineCommand({
   flags: ['admin', 'noscript'],
   monitor: {
     skip: true,
-  },
-  introspection: {
-    docs: commandDocs(
-      'Listen for all requests received by the server in real time',
-      'server',
-      [],
-      { since: '1.0.0', complexity: 'O(N)' },
-    ),
   },
   keys: () => [],
   execute: (_args, ctx) => {

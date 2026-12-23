@@ -62,7 +62,7 @@ export type FeatureId =
   | 'reply.help-print-wording'
   | 'xgroup.help-entriesread'
   | 'error.unknown-command-wording'
-  | 'docs.summary-7.2-wording'
+  | 'docs.argument-display-text'
   | 'stream.xread-unbalanced-wording'
   | 'stream.xread-unbalanced-plus-wording'
   | 'error.odd-pairs-arity-wording'
