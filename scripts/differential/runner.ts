@@ -1,6 +1,6 @@
 import type { CompatibilityProfile } from '../../src/core/compatibility'
 import type { Case, Step } from './case'
-import { DiffConnection } from './connection'
+import { DiffConnection, REPLY_TIMEOUT_MS } from './connection'
 import { exclusionFor } from './exclusions'
 import {
   knownDifference,
@@ -9,7 +9,7 @@ import {
   type KnownDifference,
 } from './known-differences'
 import { commandName, effectiveArgs, maskNoise } from './masks'
-import { isFault, renderReply, type Reply } from './reply'
+import { isFault, renderReply, timedOut, type Reply } from './reply'
 
 /** One of the two servers, as one case sees it. */
 class Side {
@@ -20,19 +20,21 @@ class Side {
 
   private constructor(
     private readonly port: number,
+    private readonly timeoutMs: number,
     private readonly resp: 2 | 3,
     readonly admin: DiffConnection,
   ) {}
 
   static async open(
     port: number,
+    timeoutMs: number,
     testCase: Case,
     admin: DiffConnection,
   ): Promise<Side> {
     await admin.call('FLUSHALL')
     // Functions outlive FLUSHALL. Redis 6.2 has none, and answers an error.
     await admin.call('FUNCTION', 'FLUSH')
-    const side = new Side(port, testCase.resp, admin)
+    const side = new Side(port, timeoutMs, testCase.resp, admin)
     if (testCase.events) {
       side.events = await DiffConnection.connect(port)
       side.events.send(['PSUBSCRIBE', '__key*__:*'])
@@ -88,7 +90,7 @@ class Side {
 
   private async connection(index: number): Promise<DiffConnection> {
     if (!this.connections[index]) {
-      const connection = await DiffConnection.connect(this.port)
+      const connection = await DiffConnection.connect(this.port, this.timeoutMs)
       this.connections[index] = connection
       if (this.resp === 3) await connection.call('HELLO', '3')
     }
@@ -133,16 +135,19 @@ export class DifferentialRunner {
     private readonly profile: CompatibilityProfile,
     private readonly ports: { real: number; mock: number },
     private readonly admins: { real: DiffConnection; mock: DiffConnection },
+    private readonly timeoutMs: number,
   ) {}
 
   static async create(
     profile: CompatibilityProfile,
     ports: { real: number; mock: number },
+    timeoutMs = REPLY_TIMEOUT_MS,
   ): Promise<DifferentialRunner> {
-    return new DifferentialRunner(profile, ports, {
-      real: await DiffConnection.connect(ports.real),
-      mock: await DiffConnection.connect(ports.mock),
-    })
+    const admins = {
+      real: await DiffConnection.connect(ports.real, timeoutMs),
+      mock: await DiffConnection.connect(ports.mock, timeoutMs),
+    }
+    return new DifferentialRunner(profile, ports, admins, timeoutMs)
   }
 
   close(): void {
@@ -152,13 +157,14 @@ export class DifferentialRunner {
 
   async run(testCase: Case): Promise<CaseResult> {
     for (const { args } of testCase.steps) {
-      const exclusion = exclusionFor(args)
+      const exclusion = exclusionFor(args, this.profile)
       if (exclusion?.unsafe) {
         throw new Error(`${args.join(' ')} is excluded: ${exclusion.reason}`)
       }
     }
-    const real = await Side.open(this.ports.real, testCase, this.admins.real)
-    const mock = await Side.open(this.ports.mock, testCase, this.admins.mock)
+    const { ports, admins, timeoutMs } = this
+    const real = await Side.open(ports.real, timeoutMs, testCase, admins.real)
+    const mock = await Side.open(ports.mock, timeoutMs, testCase, admins.mock)
     try {
       return await this.compare(testCase, real, mock)
     } finally {
@@ -184,19 +190,34 @@ export class DifferentialRunner {
       mockFrames: Reply[],
       queued?: string[][],
       eventsOf?: Reply[],
+      database = 0,
     ): boolean => {
+      const where = {
+        testCase: testCase.name,
+        resp: testCase.resp,
+        step: at,
+        ...(database > 0 && { database }),
+      }
+      // Both still wait, so whatever follows on the connection would be equal.
+      if (timedOut(realFrames) && timedOut(mockFrames)) {
+        result.differences.push({
+          ...where,
+          args,
+          commands: [effectiveArgs(args)],
+          events: eventsOf !== undefined,
+          replies: ['(timeout)'],
+          real: '(timeout)',
+          mock: '(timeout)',
+        })
+        return false
+      }
       const found = this.differences(
-        {
-          testCase: testCase.name,
-          resp: testCase.resp,
-          step: at,
-          reply: (eventsOf ?? realFrames).map(renderReply).join(' '),
-        },
+        where,
         args,
         realFrames,
         mockFrames,
         queued,
-        eventsOf !== undefined,
+        eventsOf,
       )
       let goOn = true
       for (const difference of found) {
@@ -249,52 +270,64 @@ export class DifferentialRunner {
           return result
       }
     }
-    await this.compareState(testCase, real.admin, mock.admin, check)
+    const at = testCase.steps.length
+    await this.compareState(real.admin, mock.admin, (database, args, a, b) =>
+      check(at, args, [a], [b], undefined, undefined, database),
+    )
     return result
   }
 
+  /** Compares every key of every database that holds one on either side. */
   private async compareState(
-    testCase: Case,
     real: DiffConnection,
     mock: DiffConnection,
-    check: (at: number, args: string[], a: Reply[], b: Reply[]) => boolean,
+    check: (database: number, args: string[], a: Reply, b: Reply) => boolean,
   ): Promise<void> {
-    const at = testCase.steps.length
-    const ask = async (args: string[]) => {
-      this.commands++
-      const replies = await Promise.all([
-        real.call(...args),
-        mock.call(...args),
-      ])
-      const same = check(at, args, [replies[0]], [replies[1]])
-      return same ? replies[0] : undefined
+    const both = (...args: string[]) =>
+      Promise.all([real.call(...args), mock.call(...args)])
+    const used = (await both('INFO', 'keyspace')).flatMap(({ text }) =>
+      [...(text ?? '').matchAll(/^db(\d+):/gm)].map(([, db]) => Number(db)),
+    )
+    const databases = [...new Set([0, ...used])].sort((a, b) => a - b)
+    for (const database of databases) {
+      const ask = async (...args: string[]) => {
+        this.commands++
+        const [a, b] = await both(...args)
+        return check(database, args, a, b) ? a : undefined
+      }
+      if (databases.length > 1) await both('SELECT', String(database))
+      const keys = await ask('KEYS', '*')
+      for (const key of keys?.items ?? []) {
+        const name = key.text ?? ''
+        const type = await ask('TYPE', name)
+        if (!type) continue
+        await ask('OBJECT', 'ENCODING', name)
+        await ask('PTTL', name)
+        const [reader, ...rest] = READERS[type.text ?? ''] ?? []
+        if (reader) await ask(reader, name, ...rest)
+      }
     }
-    const keys = await ask(['KEYS', '*'])
-    for (const key of keys?.items ?? []) {
-      const name = key.text ?? ''
-      const type = await ask(['TYPE', name])
-      if (!type) continue
-      await ask(['OBJECT', 'ENCODING', name])
-      await ask(['PTTL', name])
-      const [reader, ...rest] = READERS[type.text ?? ''] ?? []
-      if (reader) await ask([reader, name, ...rest])
-    }
+    if (databases.length > 1) await both('SELECT', '0')
   }
 
   private differences(
-    where: Pick<Difference, 'testCase' | 'resp' | 'step' | 'reply'>,
+    where: Pick<Difference, 'testCase' | 'resp' | 'step' | 'database'>,
     args: readonly string[],
     real: Reply[],
     mock: Reply[],
     queued: string[][] | undefined,
-    events: boolean,
+    /** The real replies to the step, when it is its events that are compared. */
+    eventsOf: Reply[] | undefined,
   ): Difference[] {
+    const events = eventsOf !== undefined
     const commands = (events && queued ? queued : [args]).map(effectiveArgs)
     // SORT reads its weights in the order of a hash table.
     const unordered = events && commands.some(ran => /^sort/i.test(ran[0]))
+    const line = (replies: Reply[]) => replies.map(renderReply).join(' ')
     const difference = (
       of: readonly string[],
       ran: Difference['commands'],
+      answers: Difference['replies'],
       ...sides: [Reply[], Reply[]]
     ): Difference[] => {
       const [left, right] = sides.map(replies => {
@@ -311,6 +344,7 @@ export class DifferentialRunner {
               args: of,
               commands: ran,
               events,
+              replies: answers,
               real: left,
               mock: right,
             },
@@ -319,12 +353,24 @@ export class DifferentialRunner {
     const [a, b] = [real.at(-1)?.items, mock.at(-1)?.items]
     const perCommand =
       !events && queued && a?.length === queued.length && b?.length === a.length
-    if (!perCommand) return difference(args, commands, real, mock)
+    if (!perCommand) {
+      const answer = eventsOf ?? real
+      const items = events && queued ? answer.at(-1)?.items : undefined
+      const answers =
+        items?.length === commands.length
+          ? items.map(renderReply)
+          : commands.map(() => line(answer))
+      return difference(args, commands, answers, real, mock)
+    }
+    const [before, after] = [real.slice(0, -1), mock.slice(0, -1)]
     return [
-      ...difference(args, commands, real.slice(0, -1), mock.slice(0, -1)),
-      ...queued.flatMap((of, i) =>
-        difference(of, [effectiveArgs(of)], [a[i]], [b[i]]),
-      ),
+      ...difference(args, commands, [line(before)], before, after),
+      ...queued.flatMap((of, i) => {
+        const answer = [renderReply(a[i])]
+        return difference(of, [effectiveArgs(of)], answer, [a[i]], [b[i]]).map(
+          found => ({ ...found, queued: true }),
+        )
+      }),
     ]
   }
 

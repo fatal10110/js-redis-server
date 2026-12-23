@@ -35,6 +35,7 @@ async function between(
   real: CompatibilitySpec & string,
   mock: CompatibilitySpec & string,
   body: (runner: DifferentialRunner) => Promise<void>,
+  timeoutMs?: number,
 ): Promise<void> {
   const servers = [
     await createRedisServer({ compatibility: real }),
@@ -43,6 +44,7 @@ async function between(
   const runner = await DifferentialRunner.create(
     resolveCompatibilityProfile(real),
     { real: servers[0].port, mock: servers[1].port },
+    timeoutMs,
   )
   try {
     await body(runner)
@@ -151,6 +153,53 @@ describe('differential run: runner', () => {
     })
   })
 
+  test('fails when neither server answers, and stops there', async () => {
+    const body = async (runner: DifferentialRunner) => {
+      const blocked = { conn: 1, args: ['BLPOP', 'none', '0'] }
+      const next = { conn: 1, args: ['PING'] }
+      const found = async (...steps: Case['steps']) => {
+        const { differences, known } = await runner.run({
+          ...testCase('PING'),
+          steps,
+        })
+        assert.deepStrictEqual(known, [])
+        return differences.map(({ step, args, real, mock }) => ({
+          step,
+          args: args.join(' '),
+          real,
+          mock,
+        }))
+      }
+      const timeout = { real: '(timeout)', mock: '(timeout)' }
+      assert.deepStrictEqual(await found(blocked, next, next), [
+        { step: 0, args: 'BLPOP none 0', ...timeout },
+      ])
+      // Expected to block, and never served.
+      assert.deepStrictEqual(await found({ ...blocked, blocks: true }), [
+        { step: 0, args: '(rest) 1', ...timeout },
+      ])
+    }
+    await between('redis-7.0', 'redis-7.0', body, 300)
+  })
+
+  test('compares the final keys of every database', async () => {
+    // A small set of strings is a listpack from 7.2, a hash table before.
+    await between('redis-7.2', 'redis-7.0', async runner => {
+      for (const [select, database] of [
+        ['SELECT 3', 3],
+        ['SELECT 0', undefined],
+      ] as const) {
+        const { differences } = await runner.run(testCase(select, 'SADD s a'))
+        assert.deepStrictEqual(
+          differences
+            .filter(({ events }) => !events)
+            .map(it => [it.args.join(' '), it.database, it.real, it.mock]),
+          [['OBJECT ENCODING s', database, '$"listpack"', '$"hashtable"']],
+        )
+      }
+    })
+  })
+
   test('refuses to send an unsafe input', async () => {
     await between('redis-7.0', 'redis-7.0', async runner => {
       await assert.rejects(
@@ -169,7 +218,7 @@ describe('differential run: known differences', () => {
     args: ['ZRANK', 'z', 'a', 'WITHSCORE'],
     commands: [['ZRANK', 'z', 'a', 'WITHSCORE']],
     events: false,
-    reply: '*-1',
+    replies: ['*-1'],
     real: '*-1',
     mock: '$-1',
   }
@@ -190,12 +239,137 @@ describe('differential run: known differences', () => {
       '*4[$"pmessage" $"__key*__:*" $"__keyevent@0__:keymiss" $"z"]'
     const events = { events: true, real: '', mock: keymiss }
     assert.strictEqual(
-      issue('redis-7.2', { ...events, reply: '-ERR syntax error' }),
+      issue('redis-7.2', { ...events, replies: ['-ERR syntax error'] }),
       860,
     )
     assert.strictEqual(
-      issue('redis-7.2', { ...events, reply: ':0' }),
+      issue('redis-7.2', { ...events, replies: [':0'] }),
       undefined,
     )
+  })
+  const published = (...events: string[]) =>
+    events
+      .map(event => {
+        const [name, key] = event.split(' ')
+        return `*4[$"pmessage" $"__key*__:*" $"__keyevent@0__:${name}" $"${key}"]`
+      })
+      .join(' ')
+
+  /** The issue of events that differ after `ran`: `[command, real reply]`. */
+  const eventsIssue = (
+    preset: CompatibilitySpec,
+    ran: ReadonlyArray<readonly [string, string]>,
+    real: string[],
+    mock: string[],
+  ) =>
+    issue(preset, {
+      events: true,
+      commands: ran.map(([command]) => command.split(' ')),
+      replies: ran.map(([, reply]) => reply),
+      real: published(...real),
+      mock: published(...mock),
+    })
+
+  test('keymiss is known only for the keys of the refused command', () => {
+    const refused = ['ZRANGE none a b', '-ERR value is not an integer'] as const
+    const ran = [refused, ['GET none2', '$-1']] as const
+    const at = (real: string[], mock: string[]) =>
+      eventsIssue('redis-7.2', ran, real, mock)
+    const both = ['keymiss none', 'keymiss none2']
+    assert.strictEqual(at(['keymiss none2'], both), 860)
+    assert.strictEqual(at(['keymiss none2'], ['keymiss none']), undefined)
+  })
+
+  test('XGROUP DELCONSUMER: only the event of a missing consumer', () => {
+    const at = (reply: string, real: string[], mock: string[]) =>
+      eventsIssue(
+        'redis-6.2',
+        [['XGROUP DELCONSUMER stream g c1', reply]],
+        real,
+        mock,
+      )
+    const event = ['xgroup-delconsumer stream']
+    assert.strictEqual(at(':0', event, []), 813)
+    // An existing consumer, with pending entries.
+    assert.strictEqual(at(':2', event, []), undefined)
+    assert.strictEqual(at(':0', [], event), undefined)
+    assert.strictEqual(at(':0', event, ['del stream']), undefined)
+    assert.strictEqual(at(':0', [...event, ...event], []), undefined)
+    assert.strictEqual(at(':0', ['xgroup-delconsumer other'], []), undefined)
+  })
+
+  test('SET XX GET: only the keymiss 6.2 does not publish', () => {
+    const at = (
+      command: string,
+      reply: string,
+      real: string[],
+      mock: string[],
+    ) => eventsIssue('redis-6.2', [[command, reply]], real, mock)
+    const event = ['keymiss k']
+    assert.strictEqual(at('SET k v XX GET', '$-1', [], event), 813)
+    assert.strictEqual(at('SET k v XX GET', '_', [], event), 813)
+    assert.strictEqual(at('SET k v XX', '$-1', [], event), undefined)
+    assert.strictEqual(at('SET k v GET', '$-1', [], event), undefined)
+    assert.strictEqual(at('SET k v XX GET', '$-1', event, []), undefined)
+    assert.strictEqual(at('SET k v XX GET', '$"a"', [], event), undefined)
+    assert.strictEqual(at('SET k v XX GET', '$-1', [], ['set k']), undefined)
+  })
+
+  test('HSETEX: only a time that is over', () => {
+    const at = (options: string, real: string[], mock: string[]) =>
+      eventsIssue(
+        'valkey-9.0',
+        [[`HSETEX hash ${options} FIELDS 1 a 1`, ':1']],
+        real,
+        mock,
+      )
+    const mock = ['hset hash', 'hdel hash']
+    assert.strictEqual(at('EXAT 1', ['hexpired hash'], mock), 808)
+    assert.strictEqual(at('EX 0', [], mock), 808)
+    assert.strictEqual(at('PXAT 1', ['new hash'], ['new hash', ...mock]), 808)
+    assert.strictEqual(
+      at('PXAT 1', ['hexpired hash', 'del hash'], [...mock, 'del hash']),
+      808,
+    )
+    assert.strictEqual(
+      at('EX 100', ['hset hash', 'hexpire hash'], mock),
+      undefined,
+    )
+    assert.strictEqual(at('EX 100', [], mock), undefined)
+    assert.strictEqual(
+      at('EXAT 1', ['hset hash', 'hexpire hash'], mock),
+      undefined,
+    )
+    assert.strictEqual(
+      at('EXAT 1', ['hexpired hash'], ['hset hash']),
+      undefined,
+    )
+    assert.strictEqual(at('EXAT 1', ['del hash'], mock), undefined)
+  })
+
+  test('OBJECT REFCOUNT: only inside a transaction', () => {
+    const args = ['OBJECT', 'REFCOUNT', 'k']
+    const at = (changes: Partial<Difference>) =>
+      issue('redis-7.2', { args, commands: [args], real: ':2', ...changes })
+    assert.strictEqual(at({ queued: true, mock: ':1' }), 875)
+    assert.strictEqual(at({ mock: ':1' }), undefined)
+    assert.strictEqual(at({ queued: true, mock: '$-1' }), undefined)
+  })
+
+  test('error() with a table: only another error text', () => {
+    const at = (mock: string) =>
+      issue('redis-6.2', {
+        args: ['EVAL', 'error({err = "MY error"})', '0'],
+        commands: [['EVAL', 'error({err = "MY error"})', '0']],
+        real: "-ERR Error running script (call to f_1): @err_handler_def:9: err_handler_def:9: attempt to concatenate local 'err' (a table value)",
+        mock,
+      })
+    assert.strictEqual(
+      at('-ERR Error running script (call to f_1): @user_script:1: nil'),
+      540,
+    )
+    for (const mock of ['(closed)', '(timeout)', '$-1', '-ERR unknown']) {
+      assert.strictEqual(at(mock), undefined, mock)
+    }
   })
 })

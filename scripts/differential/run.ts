@@ -90,11 +90,15 @@ function printDifference(testCase: Case, difference: Difference): void {
     if (at > difference.step) break
     console.log(`  ${conn}> ${args.map(arg => JSON.stringify(arg)).join(' ')}`)
   }
+  const { database } = difference
   console.log(
-    `  differs${difference.events ? ' in its events' : ''}: ${difference.args.map(arg => JSON.stringify(arg)).join(' ')}`,
+    `  differs${database ? ` in database ${database}` : ''}${difference.events ? ' in its events' : ''}: ${difference.args.map(arg => JSON.stringify(arg)).join(' ')}`,
   )
   console.log(`  real: ${difference.real}`)
   console.log(`  mock: ${difference.mock}`)
+  if (difference.real === difference.mock) {
+    console.log('  neither server answered: nothing after this is compared')
+  }
 }
 
 async function main(): Promise<number> {

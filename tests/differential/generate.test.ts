@@ -35,7 +35,11 @@ describe('differential run: generated cases', () => {
         const { name, resp, steps } = generateCase(profile, 726, index, all)
         forms.add(`${/\((.*)\)/.exec(name)?.[1]} ${resp}`)
         for (const { args } of steps.slice(SEED_COMMANDS.length)) {
-          assert.strictEqual(exclusionFor(args), undefined, args.join(' '))
+          assert.strictEqual(
+            exclusionFor(args, profile),
+            undefined,
+            args.join(' '),
+          )
           names.add(commandName(effectiveArgs(args)))
         }
       }
@@ -91,7 +95,11 @@ describe('differential run: exclusions', () => {
       ['EVAL', 'error({1,2})', '0'],
       ['EVAL', 'return {unpack({1},0,2147483647)}', '0'],
     ]) {
-      assert.strictEqual(exclusionFor(args)?.unsafe, true, args.join(' '))
+      assert.strictEqual(
+        exclusionFor(args, redis80)?.unsafe,
+        true,
+        args.join(' '),
+      )
     }
   })
 
@@ -105,7 +113,21 @@ describe('differential run: exclusions', () => {
       ['EVAL', 'return {unpack({1, 2, 3}, 2)}', '0'],
       ['XADD', 'x', '1-1', 'a', '1'],
     ]) {
-      assert.strictEqual(exclusionFor(args), undefined, args.join(' '))
+      assert.strictEqual(exclusionFor(args, redis80), undefined, args.join(' '))
+    }
+  })
+  test('a timeout Redis 6.2 rounds down to 0 is not sent there', () => {
+    const redis62 = resolveCompatibilityProfile('redis-6.2')
+    for (const [line, excluded] of [
+      ['BRPOPLPUSH none2 list 0.001', true],
+      ['BZPOPMIN zset none 0.001', true],
+      ['BLMOVE none list LEFT LEFT 0.01', false],
+      ['BLPOP none abc', false],
+      ['LPUSH none 0.001', false],
+    ] as const) {
+      const args = line.split(' ')
+      assert.strictEqual(!!exclusionFor(args, redis62), excluded, line)
+      assert.strictEqual(exclusionFor(args, redis80), undefined, line)
     }
   })
 })

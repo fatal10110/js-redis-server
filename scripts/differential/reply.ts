@@ -21,6 +21,10 @@ export function isFault(reply: Reply): boolean {
   return reply.type.startsWith('!') && reply.text === undefined
 }
 
+export function timedOut(replies: readonly Reply[]): boolean {
+  return replies.some(({ type }) => type === '!timeout')
+}
+
 /** Parses the frame at `index`; `undefined` while it is incomplete. */
 export function parseReply(
   buffer: Buffer,

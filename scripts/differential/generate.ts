@@ -309,8 +309,9 @@ export function templates(
     .getAll()
     .map(({ name }) => name)
     .filter(name => !containers.has(name))
-  return [...names, ...SUBCOMMANDS].flatMap(entry => {
-    const name = entry.replace('|', ' ').toUpperCase()
+  // Sorted: moving a command in the registry must not draw other cases.
+  return [...names, ...SUBCOMMANDS].sort().flatMap(entry => {
+    const name = entry.replaceAll('|', ' ').toUpperCase()
     const found = commandDocsEntry(entry, docs)
     if (!found || !GROUPS.has(found.group)) return []
     if (name in LEFT_OUT && !all) return []
@@ -318,19 +319,23 @@ export function templates(
   })
 }
 
-export function generateCommand(random: Random, template: Template): string[] {
+export function generateCommand(
+  random: Random,
+  template: Template,
+  profile: CompatibilityProfile,
+): string[] {
   for (;;) {
     const args = [
       ...template.name.split(' '),
       ...new Grammar(
         random,
-        template.name.toLowerCase().replace(' ', '|'),
+        template.name.toLowerCase().replaceAll(' ', '|'),
         template.group,
       ).expand(template.args),
     ]
     if (random.chance(0.03)) args.pop()
     if (random.chance(0.03)) args.push(random.pick(WORDS))
-    if (args.length > 0 && !exclusionFor(args)) return args
+    if (args.length > 0 && !exclusionFor(args, profile)) return args
   }
 }
 
@@ -374,6 +379,7 @@ export function generateCase(
       i < COMMANDS_PER_CASE / 2
         ? all[(index * (COMMANDS_PER_CASE / 2) + i) % all.length]
         : random.pick(all),
+      profile,
     ),
   )
   // Independent of each other, and of the walk through the templates.

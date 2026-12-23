@@ -1,4 +1,5 @@
 import type { CompatibilityProfile } from '../../src/core/compatibility'
+import { eventsIn, onlyAdds, sameEvents, type KeyEvent } from './events'
 import { commandName } from './masks'
 
 export type Difference = {
@@ -13,13 +14,17 @@ export type Difference = {
    * for the events of its EXEC.
    */
   commands: ReadonlyArray<readonly string[]>
+  /** Whether it is the reply `EXEC` gives to `args`. */
+  queued?: boolean
   /** Whether the keyspace events differ, not the reply. */
   events: boolean
-  /** What the real server replied to the whole step, noise included. */
-  reply: string
+  /** What the real server replied to each of them, noise included. */
+  replies: readonly string[]
   /** The replies, rendered and without their noise. */
   real: string
   mock: string
+  /** The database a difference of the final keyspace is in, when not 0. */
+  database?: number
 }
 
 /**
@@ -60,25 +65,78 @@ function errors(
   )
 }
 
-function withoutKeymiss(events: string): string {
-  return events
-    .replaceAll(/\*4\[[^\]]*:keymiss" \$"(?:[^"\\]|\\.)*"\] ?/g, '')
-    .trimEnd()
+/** The commands of the step whose real reply is one `reply` accepts. */
+function commandsWith(
+  { commands, replies }: Difference,
+  reply: (reply: string) => boolean,
+): ReadonlyArray<readonly string[]> {
+  return commands.filter((_, i) => reply(replies[i]))
 }
 
 /**
- * The events without those of a lookup, when the step refused a command:
+ * The events of both sides without those of the lookups refused commands do:
  * `keymiss`, and `expired` for a key whose time is over.
  */
-function besidesKeymiss({ reply }: Difference, events: string): string {
-  return /(^|[[ ])-[A-Z]+ /.test(reply)
-    ? withoutKeymiss(events.replaceAll(':expired"', ':keymiss"'))
-    : events
+function besidesRefused(it: Difference): Record<'real' | 'mock', KeyEvent[]> {
+  const refused = commandsWith(it, reply => /(^|[[ ])-[A-Z]+ /.test(reply))
+  const keys = new Set(refused.flatMap(args => args.slice(1)))
+  const rest = (events: string) =>
+    eventsIn(events).filter(
+      ({ name, key }) => !(/^(keymiss|expired)$/.test(name) && keys.has(key)),
+    )
+  return { real: rest(it.real), mock: rest(it.mock) }
+}
+
+/** The key of an `HSETEX` whose time is over, if it is one. */
+function pastHsetex(args: readonly string[]): string[] {
+  if (!/^hsetex$/i.test(args[0])) return []
+  const at = args.findIndex((arg, i) => i > 1 && /^[EP]X(AT)?$/i.test(arg))
+  if (at < 0) return []
+  const unit = args[at].toUpperCase()
+  const time = Number(args[at + 1]) * (unit.startsWith('P') ? 1 : 1000)
+  return time <= (unit.endsWith('AT') ? Date.now() : 0) ? [args[1]] : []
+}
+
+/**
+ * Whether the sides differ only in that the mock publishes `hset`, `hdel` (and
+ * `del`) for `keys` where the real server publishes `hexpired` (and `del`), or
+ * nothing.
+ */
+function onlyPastHset(
+  real: readonly KeyEvent[],
+  mock: readonly KeyEvent[],
+  keys: readonly string[],
+): boolean {
+  let [i, j, found] = [0, 0, false]
+  while (i < real.length || j < mock.length) {
+    const key = mock[j]?.key
+    const next = (event: KeyEvent | undefined, name: string) =>
+      event?.name === name && event.key === key ? 1 : 0
+    if (
+      keys.includes(key) &&
+      next(mock[j], 'hset') &&
+      next(mock[j + 1], 'hdel')
+    ) {
+      j += 2
+      j += next(mock[j], 'del')
+      if (next(real[i], 'hexpired')) {
+        i++
+        i += next(real[i], 'del')
+      }
+      found = true
+    } else if (real[i]?.frame === mock[j]?.frame) {
+      i++
+      j++
+    } else {
+      return false
+    }
+  }
+  return found
 }
 
 /** SCAN and its family, with a cursor Redis takes for a number before 7.4. */
-const hasLenientCursor = ({ commands }: Difference) =>
-  commands.some(
+const lenientScans = ({ commands }: Difference) =>
+  commands.filter(
     args =>
       ['', '-1'].includes(args[/^scan$/i.test(args[0]) ? 1 : 2]) &&
       /^[hsz]?scan$/i.test(args[0]),
@@ -90,53 +148,88 @@ export const KNOWN_DIFFERENCES: readonly KnownDifference[] = [
   {
     issue: 860,
     what: 'keymiss of a command that refuses an argument',
-    matches: it =>
-      it.events && besidesKeymiss(it, it.real) === besidesKeymiss(it, it.mock),
+    matches: it => {
+      const { real, mock } = besidesRefused(it)
+      return it.events && sameEvents(real, mock)
+    },
   },
   {
     issue: 808,
     what: 'hexpired of a hash field given a past time',
     profiles: ['valkey-9.0'],
-    matches: it =>
-      it.events &&
-      runs(it, /^(HP?EXPIRE(AT)?|HGETEX|HSETEX)$/) &&
-      besidesKeymiss(it, it.real).replaceAll(':hexpired"', ':hdel"') ===
-        besidesKeymiss(it, it.mock),
+    matches: it => {
+      const { real, mock } = besidesRefused(it)
+      const asHdel = real.map(event => ({
+        ...event,
+        frame: event.frame.replace(':hexpired" $', ':hdel" $'),
+      }))
+      return (
+        it.events &&
+        runs(it, /^(HP?EXPIRE(AT)?|HGETEX|HSETEX)$/) &&
+        sameEvents(asHdel, mock)
+      )
+    },
   },
   {
     issue: 808,
     what: 'HSETEX with a past time publishes no hset, and keeps an empty key',
     profiles: ['valkey-9.0'],
     sameState: false,
-    matches: it =>
-      it.events && runs(it, /^HSETEX$/) && it.mock.includes(':hdel"'),
+    matches: it => {
+      const { real, mock } = besidesRefused(it)
+      return (
+        it.events && onlyPastHset(real, mock, it.commands.flatMap(pastHsetex))
+      )
+    },
   },
   {
     issue: 813,
     what: 'XGROUP DELCONSUMER of a missing consumer publishes its event',
     profiles: ['redis-6.2'],
-    matches: it =>
-      it.events &&
-      runs(it, /^XGROUP DELCONSUMER$/) &&
-      it.real.includes(':xgroup-delconsumer"'),
+    matches: it => {
+      const { real, mock } = besidesRefused(it)
+      // A missing consumer has no pending entries to count.
+      const keys = commandsWith(it, reply => reply === ':0')
+        .filter(args => commandName(args) === 'XGROUP DELCONSUMER')
+        .map(args => args[2])
+      return it.events && onlyAdds(real, mock, 'xgroup-delconsumer', keys)
+    },
   },
   {
     issue: 813,
     what: 'SET XX GET of a missing key publishes no keymiss',
     profiles: ['redis-6.2'],
+    matches: it => {
+      const { real, mock } = besidesRefused(it)
+      const has = (args: readonly string[], option: string) =>
+        args.slice(3).some(arg => arg.toUpperCase() === option)
+      const keys = commandsWith(it, reply => /^(\$-1|_)$/.test(reply))
+        .filter(args => commandName(args) === 'SET')
+        .filter(args => has(args, 'XX') && has(args, 'GET'))
+        .map(args => args[1])
+      return it.events && onlyAdds(mock, real, 'keymiss', keys)
+    },
+  },
+  {
+    issue: 875,
+    what: 'OBJECT REFCOUNT of a value set in the same transaction',
+    sameState: true,
     matches: it =>
-      it.events &&
-      it.commands.some(
-        args => /^set$/i.test(args[0]) && args.some(arg => /^xx$/i.test(arg)),
-      ) &&
-      withoutKeymiss(it.real) === withoutKeymiss(it.mock),
+      it.queued === true &&
+      runs(it, /^OBJECT REFCOUNT$/) &&
+      it.real === ':2' &&
+      it.mock === ':1',
   },
   {
     issue: 540,
     what: 'error() with a table in a script',
     profiles: ['redis-6.2'],
     sameState: true,
-    matches: ({ real }) => real.includes('@err_handler_def:'),
+    matches: ({ real, mock }) =>
+      isError(real) &&
+      real.includes('@err_handler_def:') &&
+      isError(mock) &&
+      mock.includes('@user_script:'),
   },
   {
     issue: 868,
@@ -227,11 +320,15 @@ export const KNOWN_DIFFERENCES: readonly KnownDifference[] = [
     what: 'an empty or negative cursor',
     profiles: ['redis-6.2', 'redis-7.0', 'redis-7.2'],
     sameState: true,
-    matches: it =>
-      hasLenientCursor(it) &&
-      (it.events
-        ? withoutKeymiss(it.real) === withoutKeymiss(it.mock)
-        : it.mock === '-ERR invalid cursor'),
+    matches: it => {
+      const scans = lenientScans(it)
+      if (!it.events) {
+        return scans.length > 0 && it.mock === '-ERR invalid cursor'
+      }
+      const { real, mock } = besidesRefused(it)
+      const keys = scans.map(args => args[1])
+      return onlyAdds(real, mock, 'keymiss', keys)
+    },
   },
   {
     issue: 870,
@@ -258,7 +355,9 @@ export const KNOWN_DIFFERENCES: readonly KnownDifference[] = [
     what: 'DECRBY by the lowest integer',
     profiles: ['redis-6.2'],
     matches: it =>
-      runs(it, /^DECRBY$/) && it.mock === '-ERR decrement would overflow',
+      runs(it, /^DECRBY$/) &&
+      it.args.at(-1) === '-9223372036854775808' &&
+      it.mock === '-ERR decrement would overflow',
   },
 ]
 

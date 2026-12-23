@@ -1,3 +1,5 @@
+import type { CompatibilityProfile } from '../../src/core/compatibility'
+
 /**
  * Inputs the generator does not draw. The `unsafe` ones hang or crash a real
  * server, and the runner refuses to send them; what the others reply depends
@@ -6,7 +8,11 @@
 export type Exclusion = {
   unsafe?: true
   reason: string
-  matches(name: string, args: readonly string[]): boolean
+  matches(
+    name: string,
+    args: readonly string[],
+    profile: CompatibilityProfile,
+  ): boolean
 }
 
 const RANDOM_PICKS = ['ZRANDMEMBER', 'HRANDFIELD', 'SRANDMEMBER']
@@ -70,6 +76,20 @@ export const EXCLUSIONS: readonly Exclusion[] = [
     },
   },
   {
+    // redis@6.2.14 timeout.c:172 cuts the milliseconds off, 7.0 rounds up.
+    reason: 'Redis 6.2 takes a timeout of 0.001 for 0 and blocks for good',
+    matches: (name, args, { flavor, version }) => {
+      const timeout = Number(args.at(-1))
+      return (
+        flavor === 'redis' &&
+        version.startsWith('6.2.') &&
+        /^B([LR]POP|LMOVE|RPOPLPUSH|ZPOPM(IN|AX))$/.test(name) &&
+        timeout > 0 &&
+        timeout <= 0.001
+      )
+    },
+  },
+  {
     reason: 'the time becomes part of the data',
     matches: (name, args) => name === 'XADD' && args.includes('*'),
   },
@@ -80,12 +100,15 @@ function isScript(name: string): boolean {
 }
 
 /** The entry that excludes `args`, if any. */
-export function exclusionFor(args: readonly string[]): Exclusion | undefined {
+export function exclusionFor(
+  args: readonly string[],
+  profile: CompatibilityProfile,
+): Exclusion | undefined {
   const name = args[0]?.toUpperCase() ?? ''
   // A script that runs the command it is given: `EVAL <script> 0 <command...>`.
   if (isScript(name) && args.length > 3) {
-    const inner = exclusionFor(args.slice(3))
+    const inner = exclusionFor(args.slice(3), profile)
     if (inner) return inner
   }
-  return EXCLUSIONS.find(({ matches }) => matches(name, args))
+  return EXCLUSIONS.find(({ matches }) => matches(name, args, profile))
 }

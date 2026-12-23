@@ -1,7 +1,7 @@
 import { createConnection, type Socket } from 'node:net'
 import { fault, isFault, parseReply, type Reply } from './reply'
 
-const REPLY_TIMEOUT_MS = 10_000
+export const REPLY_TIMEOUT_MS = 10_000
 
 export function commandFrame(args: readonly string[]): Buffer {
   return Buffer.concat([
@@ -20,7 +20,10 @@ export class DiffConnection {
   private wake: () => void = () => {}
   private tokens = 0
 
-  private constructor(private readonly socket: Socket) {
+  private constructor(
+    private readonly socket: Socket,
+    private readonly timeoutMs: number,
+  ) {
     socket.on('data', chunk => {
       this.buffered = Buffer.concat([this.buffered, chunk])
       this.wake()
@@ -32,14 +35,17 @@ export class DiffConnection {
     })
   }
 
-  static connect(port: number, host = '127.0.0.1'): Promise<DiffConnection> {
+  static connect(
+    port: number,
+    timeoutMs = REPLY_TIMEOUT_MS,
+  ): Promise<DiffConnection> {
     return new Promise((resolve, reject) => {
-      const socket = createConnection({ host, port })
+      const socket = createConnection({ host: '127.0.0.1', port })
       socket.setNoDelay(true)
       socket.once('error', reject)
       socket.once('connect', () => {
         socket.off('error', reject)
-        resolve(new DiffConnection(socket))
+        resolve(new DiffConnection(socket, timeoutMs))
       })
     })
   }
@@ -50,7 +56,7 @@ export class DiffConnection {
 
   /** The next frame, or the fault that stands for it. */
   async frame(): Promise<Reply> {
-    const deadline = Date.now() + REPLY_TIMEOUT_MS
+    const deadline = Date.now() + this.timeoutMs
     for (;;) {
       const parsed = this.buffered.length
         ? parseReply(this.buffered)

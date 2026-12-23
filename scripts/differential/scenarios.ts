@@ -198,6 +198,9 @@ const COMMON: Readonly<Record<string, readonly string[]>> = {
     'XGROUP CREATE s g $ MKSTREAM',
     '1!> XREADGROUP GROUP g c BLOCK 0 STREAMS s >',
     'DEL s',
+    // Redis 6.2 still waits, and is served by the new key.
+    'XGROUP CREATE s g $ MKSTREAM',
+    'XADD s 1-0 a 1',
   ],
   'CLIENT TRACKING': [
     'SET k 1',
@@ -284,6 +287,13 @@ const COMMON: Readonly<Record<string, readonly string[]>> = {
     'ZRANK z nope WITHSCORE',
     'ZREVRANK none a WITHSCORE',
     'SET s x IFEQ nope',
+  ],
+  'OBJECT REFCOUNT inside MULTI': [
+    'MULTI',
+    'SET k v',
+    'OBJECT REFCOUNT k',
+    'EXEC',
+    'OBJECT REFCOUNT k',
   ],
   'DECRBY: the lowest integer': ['DECRBY none -9223372036854775808'],
   'EVALSHA and the script cache': [
@@ -421,7 +431,8 @@ export function scenarios(profile: CompatibilityProfile): Case[] {
         ])
         .filter(
           ({ args }) =>
-            !/^(WAIT|WAITAOF|MIGRATE)$/.test(args[0]) && !exclusionFor(args),
+            !/^(WAIT|WAITAOF|MIGRATE)$/.test(args[0]) &&
+            !exclusionFor(args, profile),
         ),
     ),
   ]
