@@ -288,7 +288,9 @@ import {
 **Core (`js-redis-server/core`)** — the building blocks for assembling the
 pipeline by hand: `Resp2Server`, `RedisServerState`, `createRedisCommandExecutor`,
 `defineCommand`, the `t` schema builder, execution policies, transports, the Lua
-runtime, data-type helpers, etc. These are **not** exported from the root.
+runtime, data-type helpers, etc. These are **not** exported from the root, which
+has only the types its own signatures name (`RedisServerState`, `Resp2Server`,
+`CommandExecutor`, `RedisClusterTopology`, `EnableDebugCommand`).
 
 ```typescript
 import {
@@ -299,6 +301,18 @@ import {
   t,
 } from 'js-redis-server/core'
 ```
+
+Core also exports every command definition by name (`getCommand`, `hsetCommand`,
+`lpushCommand`, ...) and all of them as `redisCommandDefinitions`.
+
+A `RedisServerState` is called `state` in some places and `server` in others:
+
+| Name     | Where                                                                                          |
+| :------- | :--------------------------------------------------------------------------------------------- |
+| `state`  | `RedisServerHandle`, `RedisMock`, the options of `attachSession` and `createVirtualConnection` |
+| `server` | `RedisClusterNodeHandle`, the options of `Resp2Server`, `ClientSession`, `InMemoryRedisClient` |
+
+`RedisServerHandle.server` is the exception: it is the `Resp2Server`.
 
 ## Advanced: Assembling the Pipeline by Hand
 
@@ -409,6 +423,8 @@ createRedisCluster(options: RedisClusterOptions): RedisCluster
 | `basePort`          | `number`                | **Required**  | Base port range. If `0`, random OS ports are assigned. |
 | `host`              | `string`                | `'127.0.0.1'` | Address to bind and announce ([details](#bind-host)).  |
 | `databasesPerNode`  | `number`                | `1`           | Number of databases per cluster node.                  |
+| `replicaUpdateDelayMs` | `number` | `0` | Milliseconds after which replicas apply a master's write (`0` = at once). |
+| `enableDebugCommand` | `'no' \| 'local' \| 'yes'` | `'no'` | Who may run `DEBUG`; Redis 6.2 ignores it. |
 | `compatibility`     | `CompatibilitySpec`     | `'redis-8.0'` | Redis / Valkey compatibility profile.                  |
 | `availabilityZone` | `string` | `''` | Zone CONFIG GET and HELLO report (Valkey 8.0+). |
 | `requirepass` | `string` | `undefined` | Password clients must `AUTH` with; `CONFIG SET requirepass` changes it. |

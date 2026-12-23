@@ -786,3 +786,27 @@ const client = new InMemoryRedisClient({
   executor: createRedisCommandExecutor(),
 })
 ```
+
+### `createInMemoryRedis` — several socketless connections
+
+`createInMemoryClient()` is one connection to a keyspace of its own. When a test
+needs several connections to the same keyspace (pub/sub, `MONITOR`, a `BLPOP`
+that another connection wakes), create the instance and call `connect()` for
+each of them:
+
+```typescript
+import { createInMemoryRedis } from 'js-redis-server'
+
+const redis = await createInMemoryRedis({
+  // databaseCount?, seed?, enableDebugCommand?, compatibility?
+})
+const consumer = redis.connect() // { database?, returnBuffers? }
+const producer = redis.connect()
+
+const job = consumer.command('BLPOP', 'jobs', 0)
+await producer.command('RPUSH', 'jobs', 'a')
+await job // ['jobs', 'a']
+
+producer.close() // closes this connection only
+redis.close() // tears down the keyspace
+```

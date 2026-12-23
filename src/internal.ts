@@ -33,6 +33,7 @@ export type {
 } from './core/redis-context'
 
 export type {
+  EnableDebugCommand,
   ExpirationState,
   KeyspaceEntry,
   KeyspaceNotifyFlag,
@@ -56,9 +57,17 @@ export type {
   RedisStringData,
   StoredView,
   SetOptions,
+  StreamId,
   Unsubscribe,
+  VectorQuantization,
 } from './state'
 
+export type {
+  ClusterPolicyOptions,
+  CommandDispatch,
+  ExecutionPolicy,
+  PolicyResult,
+} from './core/execution-policies'
 export type { RedisResultOptions } from './core/redis-result'
 export type { RespEncodeOptions, RespVersion } from './core/resp-encoder'
 export type { RedisTurnHandle } from './core/turn-queue'
@@ -126,66 +135,9 @@ export {
   createSortedSetData,
   createStringData,
 } from './state'
-export {
-  aclCommand,
-  clientCommand,
-  connectionCommands,
-  createRedisCommandExecutor,
-  createRedisCommandRegistry,
-  commandCommand,
-  copyCommand,
-  createClusterCommands,
-  dbsizeCommand,
-  delCommand,
-  discardCommand,
-  existsCommand,
-  evalCommand,
-  evalRoCommand,
-  evalshaCommand,
-  evalshaRoCommand,
-  execCommand,
-  fcallCommand,
-  fcallRoCommand,
-  expireCommand,
-  expiretimeCommand,
-  pexpiretimeCommand,
-  flushallCommand,
-  flushdbCommand,
-  getCommand,
-  functionCommand,
-  hscanCommand,
-  keysCommand,
-  keysCommands,
-  mgetCommand,
-  multiCommand,
-  monitorCommand,
-  monitorCommands,
-  persistCommand,
-  pexpireCommand,
-  pingCommand,
-  pttlCommand,
-  quitCommand,
-  randomkeyCommand,
-  readonlyCommand,
-  readwriteCommand,
-  redisCommandDefinitions,
-  scanCommand,
-  scanCommands,
-  selectCommand,
-  setCommand,
-  shutdownCommand,
-  slowlogCommand,
-  scriptCommand,
-  scriptsCommands,
-  sscanCommand,
-  stringsCommands,
-  transactionCommands,
-  ttlCommand,
-  typeCommand,
-  unwatchCommand,
-  watchCommand,
-  zscanCommand,
-} from './commands'
+// Every command definition by name (`getCommand`, `hsetCommand`, ...), the lists
+// they come in, and the registry / executor factories that take them.
+export * from './commands'
 
 // Transport internals
 export {
