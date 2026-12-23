@@ -9,14 +9,14 @@ import { activeProfile, commandFrame, randomKey } from '../utils'
 /**
  * Vector sets are in Redis 8.0 only (#347); probed on redis-server 6.2.14,
  * 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey-server 8.0.0, 9.0.0. What the commands
- * do there is in raw-tcp/vector-set.test.ts and raw-tcp/vsim.test.ts.
+ * do there is in raw-tcp/vector-set.test.ts, vsim.test.ts and vlinks.test.ts.
  */
 const testRunner = new TestRunner()
 const supported = activeProfile === 'redis-8.0'
 
 const NAMES = [
   ...['vadd', 'vrem', 'vcard', 'vdim', 'vemb', 'vgetattr', 'vsetattr'],
-  ...['vrandmember', 'vinfo', 'vsim'],
+  ...['vrandmember', 'vinfo', 'vsim', 'vlinks'],
 ]
 
 /** A real server's DUMP of a set with one element, [1, 2, 3, 4] REDUCEd to 3. */

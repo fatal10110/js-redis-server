@@ -615,7 +615,8 @@ export const vsimCommand = moduleCommand({
     // Only among equal scores does it matter that the search keeps EF elements.
     // A real 8.0.0 crashes on a COUNT or EF it cannot allocate.
     const limit = clampInt64(ef > count ? ef : count)
-    const found = nearestElements(set, vector, limit)
+    const encoded = encodeVector(vector, set.quantization)
+    const found = nearestElements(set, encoded, limit)
     // The reply ends at the first one too far away, which a NaN never is.
     const tooFar = found.findIndex(({ distance }) => distance > epsilon)
     const nearest = found
@@ -634,6 +635,42 @@ export const vsimCommand = moduleCommand({
   },
 })
 
+// ---------------------------------------------------------------------------
+// VLINKS key element [WITHSCORES]
+// ---------------------------------------------------------------------------
+
+export const vlinksCommand = moduleCommand({
+  name: 'VLINKS',
+  schema: moduleArgs('VLINKS', 2, 3, ([key, element, option]) => {
+    if (option && !isOption(option, 'withscores')) {
+      throw new WrongNumberOfArgumentsError('VLINKS')
+    }
+    return { key, element, withScores: option !== undefined }
+  }),
+  flags: ['readonly', 'fast'],
+  keys: args => [args.key],
+  execute: ({ key, element, withScores }, ctx) => {
+    const set = ctx.db.readVectorSet(key)
+    const found = findElement(set, element)
+    if (!set || !found) return bulk(null)
+
+    // There is no graph: the nearest elements stand in for the links, on one
+    // level, as many as level 0 of a real graph holds.
+    const neighbors = nearestElements(set, found, set.m * 2)
+    if (!withScores) {
+      const names = neighbors.map(({ element }) =>
+        RedisValue.bulkString(element),
+      )
+      return array([RedisValue.array(names)])
+    }
+    // A float32 here, a double in VSIM.
+    const scores = neighbors.map(({ element, distance }) =>
+      scorePair({ member: element, score: Math.fround(1 - distance / 2) }),
+    )
+    return array([RedisValue.map(scores)])
+  },
+})
+
 export const vectorsCommands = [
   vaddCommand,
   vremCommand,
@@ -645,4 +682,5 @@ export const vectorsCommands = [
   vrandmemberCommand,
   vinfoCommand,
   vsimCommand,
+  vlinksCommand,
 ]
