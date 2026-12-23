@@ -51,7 +51,10 @@ const clusterIntrospection = {
     commandSubcommandInfo('cluster|setslot', -4),
     commandSubcommandInfo('cluster|slot-stats', -4),
     commandSubcommandInfo('cluster|flushslot', -3),
-    commandSubcommandInfo('cluster|replicate', -3),
+    // Valkey 9.0 made the argument optional (`REPLICATE NO ONE`).
+    commandSubcommandInfo('cluster|replicate', profile =>
+      profile.has('cluster.replicate-no-one') ? -3 : 3,
+    ),
   ],
 }
 

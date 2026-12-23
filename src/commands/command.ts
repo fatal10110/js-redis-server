@@ -72,7 +72,6 @@ const SUBCOMMAND_FEATURES: Record<string, FeatureId> = {
   'script|show': 'script.show',
   'cluster|slot-stats': 'cluster.slot-stats',
   'cluster|flushslot': 'cluster.flushslot',
-  'cluster|replicate': 'cluster.replicate-no-one',
 }
 
 // Tokens GETKEYS / GETKEYSANDFLAGS need after the subcommand. Only 7.0 wants
