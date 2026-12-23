@@ -1204,8 +1204,9 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // The `entry-id` and `timestamp-*` fields of a log entry (redis@7.2.0
   // acl.c:3010; not in 7.0.15).
   'acl.log-entry-ids': { redis: '7.2.0', valkey: '7.2.0' },
-  // A script's refusal is `lua` inside EXEC too; 6.2 flags its script client
-  // CLIENT_MULTI there and says `multi` (redis@6.2.14 acl.c:1830).
+  // A script's refusal is `lua` always; 6.2 flags its script client
+  // CLIENT_MULTI inside EXEC and once the script has called a write, and says
+  // `multi` then (redis@6.2.14 acl.c:1830, scripting.c:832-843).
   'acl.log-script-context': { redis: '7.0.0', valkey: '7.2.0' },
   // `acllog-max-len 0` drops every event ahead of the search for one like it
   // (redis@7.4.0 acl.c:2660, valkey@8.0.0 acl.c:2652; not in redis 7.2.4 or

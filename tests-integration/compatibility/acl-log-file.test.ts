@@ -311,6 +311,49 @@ describe(`ACL CAT, GENPASS, LOG, SAVE, LOAD (${testRunner.getBackendName()}, ${a
     )
   })
 
+  test('ACL LOG says multi on 6.2 once a script has written', async () => {
+    const contextsAfter = async (before: string) => {
+      const { user, connection } = await login(
+        '+@all',
+        '~*',
+        '&*',
+        '-get',
+        '-append',
+      )
+      const key = `script:${randomKey()}`
+      await expectReply(
+        connection,
+        [
+          'EVAL',
+          `redis.pcall('get', KEYS[1]) ${before} redis.pcall('get', KEYS[1]) return 1`,
+          '1',
+          key,
+        ],
+        ':1\r\n',
+      )
+      await send(admin, ['DEL', key])
+      return (await logOf(user))
+        .filter(entry => entry.object === 'get')
+        .map(summary)
+    }
+    const written = legacy
+      ? ['1 command multi get', '1 command lua get']
+      : ['2 command lua get']
+    const unwritten = ['2 command lua get']
+
+    for (const [call, expected] of [
+      ["redis.call('set', KEYS[1], '1')", written],
+      // It changes nothing, or fails, but it is a write.
+      ["redis.call('del', KEYS[1])", written],
+      ["redis.pcall('incrby', KEYS[1], 'x')", written],
+      ["redis.pcall('append', KEYS[1], 'x')", unwritten],
+      ["redis.call('strlen', KEYS[1])", unwritten],
+      ["redis.call('publish', KEYS[1], 'x')", unwritten],
+    ] as const) {
+      assert.deepStrictEqual(await contextsAfter(call), expected, call)
+    }
+  })
+
   test('ACL LOG records once a woken command the rules refuse', async () => {
     const key = `list:${randomKey()}`
     const { user, connection } = await login('+@all', '~*')
@@ -330,10 +373,15 @@ describe(`ACL CAT, GENPASS, LOG, SAVE, LOAD (${testRunner.getBackendName()}, ${a
     await connection.readRawFrame()
     await send(admin, ['DEL', key])
     // Before 7.2 the client is served without another check.
+    const entries = await logOf(user)
     assert.deepStrictEqual(
-      (await logOf(user)).map(summary),
+      entries.map(summary),
       before72 ? [] : [`1 key toplevel ${key}`],
     )
+    // No longer blocked when it is refused.
+    for (const entry of entries) {
+      assert.match(entry['client-info'], / flags=N .* cmd=blpop /)
+    }
   })
 
   test('ACL LOG takes how many entries to list', async () => {

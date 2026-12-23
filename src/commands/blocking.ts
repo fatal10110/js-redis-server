@@ -164,12 +164,24 @@ export async function blockOnKeys<TResult>(
   const { blockedCommands } = ctx.session.attributes
   // `null` is the timeout.
   const outcomes: Array<{ result: TResult | null } | { error: unknown }> = []
+  // Real Redis takes the client out of the blocked state before it processes
+  // the command again (unblockClientOnKey, redis@7.2.4:src/blocked.c:650), so
+  // ACL LOG quotes it unblocked. Only for the check: the command counts as
+  // blocked here until it resumes.
+  const refusalUnblocked = () => {
+    blockedCommands.delete(command)
+    try {
+      return ctx.refuseRerun?.()
+    } finally {
+      blockedCommands.add(command)
+    }
+  }
   const command: BlockedCommand = {
     serve(key) {
       // Woken, then killed: a client that is gone takes nothing.
       if (outcomes.length > 0 || ctx.signal.aborted) return
       if (type !== undefined && db.getType(key) !== type) return
-      const refusal = reexecutes ? ctx.refuseRerun?.() : undefined
+      const refusal = reexecutes ? refusalUnblocked() : undefined
       if (refusal) {
         outcomes.push({ error: refusal })
         return
