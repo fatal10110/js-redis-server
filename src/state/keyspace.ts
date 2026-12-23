@@ -47,6 +47,8 @@ export type SetOptions = {
    * `server.dirty` unchanged).
    */
   unsignalled?: boolean
+  /** See {@link RedisMutationEvent.replicaEvents}. */
+  replicaEvents?: readonly string[]
 }
 
 export type KeyspaceMutationTracker = {
@@ -68,4 +70,8 @@ export type KeyspaceMutationTracker = {
   // `propagate` event for it (as it also does for a `markCommitted` change to
   // an existing key).
   markPropagated(): void
+  // The events a replica publishes for this change instead of its own name
+  // (see `RedisMutationEvent.replicaEvents`); calls add up, and one without
+  // events silences the change on the replicas.
+  announceOnReplica(...events: string[]): void
 }

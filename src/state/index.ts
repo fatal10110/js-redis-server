@@ -44,7 +44,7 @@ export {
   type KeyspaceNotifyFlag,
   type KeyspaceNotifyFlags,
 } from './keyspace-notifier'
-export { RedisScriptCache } from './script-cache'
+export { RedisScriptCache, type ScriptCacheChange } from './script-cache'
 export {
   RedisFunctionRegistry,
   parseFunctionDump,

@@ -51,7 +51,7 @@ describe('cluster PUBLISH fan-out', () => {
     ])
   })
 
-  test('SPUBLISH stays in its shard, keyspace notifications on their node', async () => {
+  test('SPUBLISH stays in its shard, as do keyspace notifications', async () => {
     const { nodes, received, run } = createCluster()
     for (const { state } of nodes) {
       state.notifyKeyspaceEvents = parseKeyspaceNotifyFlags('KEA')!
@@ -64,6 +64,9 @@ describe('cluster PUBLISH fan-out', () => {
       'replica-0-master-0 shard hi',
       'master-0 keyspace set',
       'master-0 keyspace b',
+      // The replica's own, for the write it replicates (#752).
+      'replica-0-master-0 keyspace set',
+      'replica-0-master-0 keyspace b',
     ])
   })
 

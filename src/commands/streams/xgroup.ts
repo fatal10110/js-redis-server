@@ -358,7 +358,12 @@ export const xgroupCommand = defineCommand({
         command.group,
       )
       const consumerId = bufferId(command.consumer)
-      return writable.deleteConsumer(group, consumerId)
+      return writable.deleteConsumer(
+        group,
+        consumerId,
+        // 6.2 (redis@6.2.14 t_stream.c, #813).
+        !ctx.server.profile.has('stream.implicit-consumer-event'),
+      )
     })
     return integer(deleted)
   },

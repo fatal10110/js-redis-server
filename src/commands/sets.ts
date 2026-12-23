@@ -343,6 +343,8 @@ export const smismemberCommand = defineCommand({
 
 /** spopWithCountCommand() rebuilds the set when few members survive. */
 const SPOP_MOVE_STRATEGY_MUL = 5
+/** The members of one propagated SREM (`spop.srem-batches`). */
+const SPOP_PROPAGATE_BATCH = 1024
 
 export const spopCommand = defineCommand({
   name: 'spop',
@@ -361,6 +363,7 @@ export const spopCommand = defineCommand({
         const [hex, picked] =
           entries[Math.floor(Math.random() * entries.length)]
         set.deleteMemberId(hex)
+        set.announceOnReplica('srem')
         return picked
       })
       return bulk(member)
@@ -377,6 +380,8 @@ export const spopCommand = defineCommand({
       if (count >= entries.length) {
         const union = unionOrDiff(ctx, [args.key], 'union', false)
         for (const [hex] of entries) set.deleteMemberId(hex)
+        // Propagated as DEL.
+        set.announceOnReplica()
         return Array.from(union.members.values())
       }
 
@@ -386,6 +391,10 @@ export const spopCommand = defineCommand({
         set.deleteMemberId(hex)
         members.push(member)
       }
+      const batches = ctx.server.profile.has('spop.srem-batches')
+        ? Math.ceil(count / SPOP_PROPAGATE_BATCH)
+        : count
+      set.announceOnReplica(...Array<string>(batches).fill('srem'))
 
       // When few members survive, Redis moves them into a new set. Through
       // 7.0 that set is created from its first member, so all-integer

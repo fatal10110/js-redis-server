@@ -408,12 +408,13 @@ export class CommandExecutor {
         throw plan.deferredError
       }
 
-      announceKeyMisses(plan, ctx)
+      const commandCtx = withMutationOrigin(
+        plan,
+        withMonitorFedAtPark(plan, ctx, monitor),
+      )
+      announceKeyMisses(plan, commandCtx)
       try {
-        return await plan.definition.execute(
-          plan.args,
-          withMutationOrigin(plan, withMonitorFedAtPark(plan, ctx, monitor)),
-        )
+        return await plan.definition.execute(plan.args, commandCtx)
       } finally {
         rememberTrackedKeys(plan, ctx)
       }
@@ -470,12 +471,13 @@ export class CommandExecutor {
       }
 
       assertSyncCommandDefinition(plan)
-      announceKeyMisses(plan, ctx)
+      const commandCtx = withMutationOrigin(plan, ctx)
+      announceKeyMisses(plan, commandCtx)
 
       try {
         return assertSyncCommandResult(
           plan,
-          plan.definition.execute(plan.args, withMutationOrigin(plan, ctx)),
+          plan.definition.execute(plan.args, commandCtx),
         )
       } finally {
         rememberTrackedKeys(plan, ctx)
