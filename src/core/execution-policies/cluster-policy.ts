@@ -194,15 +194,20 @@ export function createClusterPolicy(
       // "denied in Cluster mode".
       //
       // A slot open for resharding is decided by which of the keys this node
-      // still holds (ASK, TRYAGAIN, or served after ASKING). A command EXEC
-      // replays was decided with the whole queue when EXEC started, as Redis
-      // runs queued commands without routing them again; a script's own
-      // calls are still checked. Valkey 9.0 looks the keys up only at EXEC.
-      const replay = ctx.transactionReplay === true && ctx.inScript !== true
+      // still holds (ASK, TRYAGAIN, or served after ASKING). Valkey 9.0 looks
+      // the keys up only at EXEC.
       if (ctx.server.slotStats.enabled && plan.keys.length > 0) {
         const keySlot = topology.calculateSlotForKeys(plan.keys)
         dispatch.slot = keySlot === -1 ? undefined : (keySlot ?? undefined)
       }
+
+      // EXEC has routed the whole queue, and runs it without routing it again,
+      // even once a queued command gave the slot away or changed the node's
+      // role. A script's own calls are still checked.
+      if (ctx.transactionReplay && !ctx.inScript) {
+        return
+      }
+
       let slot: number | null
       try {
         slot = validateClusterSlot(topology, options.localNodeId, plan.keys, {
@@ -210,9 +215,8 @@ export function createClusterPolicy(
           asking:
             ctx.session.clusterAsking ||
             plan.definition.flags.includes('asking'),
-          migration: replay
-            ? 'serve'
-            : queueing && ctx.server.profile.has('cluster.ask-at-exec')
+          migration:
+            queueing && ctx.server.profile.has('cluster.ask-at-exec')
               ? 'defer'
               : 'keys',
           isMigrate: plan.definition.name === 'migrate',
@@ -221,7 +225,7 @@ export function createClusterPolicy(
             'cluster.migrating-mixed-keys-tryagain',
           ),
           allowReplicaRead:
-            replay || ((ctx.session.clusterReadOnly || shardPubSub) && !write),
+            (ctx.session.clusterReadOnly || shardPubSub) && !write,
           crossSlotFirst: ctx.server.profile.has(
             'cluster.crossslot-before-unserved',
           ),
@@ -354,10 +358,9 @@ type SlotRouting = {
   asking: boolean
   /**
    * How a slot open for resharding is decided: `keys` looks the keys up
-   * (getNodeByQuery), `defer` leaves that to EXEC (valkey 9.0 queueing),
-   * `serve` runs the command here (EXEC replaying its queue).
+   * (getNodeByQuery), `defer` leaves that to EXEC (valkey 9.0 queueing).
    */
-  migration: 'keys' | 'defer' | 'serve'
+  migration: 'keys' | 'defer'
   /** MIGRATE always runs on a node with the slot open. */
   isMigrate?: boolean
   /**
@@ -417,12 +420,7 @@ function validateClusterSlot(
   const importing =
     !migratingTo && topology.importingSource(localNodeId, slot) !== undefined
   if ((migratingTo || importing) && options.migration !== 'keys') {
-    if (
-      options.migration === 'serve' ||
-      migratingTo ||
-      options.asking ||
-      options.isMigrate
-    ) {
+    if (migratingTo || options.asking || options.isMigrate) {
       return slot
     }
   } else if (migratingTo || importing) {

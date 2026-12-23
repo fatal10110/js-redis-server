@@ -3,7 +3,7 @@ import assert from 'node:assert'
 import { createByteCluster, type ByteClient } from './valkey-cluster'
 
 // #652: every reply and count was captured from real valkey 8.0.0 and 9.0.0
-// clusters, which answer the same. `foo` hashes to slot 12182, `bar` to 5061.
+// clusters, which answer these the same. `foo` hashes to slot 12182, `bar` to 5061.
 
 const LIMIT_ERROR =
   '-ERR Limit has to lie in between 1 and 16384 (maximum number of slots).\r\n'

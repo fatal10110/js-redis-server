@@ -20,8 +20,8 @@ export interface SlotStatsAccount {
 }
 
 /**
- * Account a command on Valkey's per-slot counters (`cluster_slot_stats.c`,
- * the same in 8.0 and 9.0), or `undefined` when nothing is counted.
+ * Account a command on Valkey's per-slot counters (`cluster_slot_stats.c`),
+ * or `undefined` when nothing is counted.
  *
  * - A client's command counts its request for its slot, also when it is queued,
  *   redirected or refused after routing, and its time and reply once it runs.
@@ -35,6 +35,9 @@ export interface SlotStatsAccount {
  *
  * Not counted: the replication stream, in or out, and the invalidations a
  * client gets for its own write. An inline request counts as its RESP form.
+ * Replies count whole, as from Valkey 8.1: 8.0 leaves out the header of one
+ * whose length it fills in at the end (SMEMBERS, ZRANGEBYSCORE, XRANGE, XREAD,
+ * a script's table; `setDeferredReply`, valkey@8.0.0 networking.c:801).
  */
 export function accountSlotStats(
   plan: CommandPlan,

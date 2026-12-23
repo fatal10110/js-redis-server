@@ -30,15 +30,25 @@ export function createByteCluster(
         executor: node.executor,
         nodeRole: node.role,
       })
-      return async (command: string | string[]): Promise<string> => {
+      const run = async (command: string | string[]): Promise<string> => {
         const words = Array.isArray(command) ? command : command.split(' ')
         const [name, ...args] = words.map(word => Buffer.from(word))
         const result = await session.execute(name, args)
-        return encodeRedisResult(result, {
+        const reply = encodeRedisResult(result, {
           version: session.protocolVersion,
           profile: node.state.profile,
         }).toString()
+        result.options?.afterReply?.()
+        return reply
       }
+      return Object.assign(run, {
+        /** The pushes sent since the last call. */
+        pushes: () =>
+          session
+            .takePushes()
+            .map(({ encoded }) => encoded?.toString())
+            .join(''),
+      })
     },
     close() {
       replicationLinks.forEach(link => link.close())

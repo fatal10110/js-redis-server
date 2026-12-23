@@ -1,5 +1,6 @@
 import { asciiLowerCase, equalsAscii } from '../core/ascii-case'
 import type { CompatibilityProfile } from '../core/compatibility'
+import type { RedisExecutionContext } from '../core/redis-context'
 import {
   defineCommand,
   type CommandDefinition,
@@ -144,7 +145,7 @@ export function createClusterCommand(localNodeId: string): CommandDefinition {
           break
         case 'flushslot':
           if (ctx.server.profile.has('cluster.flushslot')) {
-            return clusterFlushSlot(args.subcommand, args.rest, ctx.server)
+            return clusterFlushSlot(args.subcommand, args.rest, ctx)
           }
           break
         case 'replicate':
@@ -455,13 +456,15 @@ function resetSlotStats(
 /**
  * CLUSTER FLUSHSLOT `<slot>` [ASYNC|SYNC] (valkey@9.0.0 cluster.c:1613):
  * deletes this node's keys of the slot, owned or not, in every database. Each
- * is a deletion of its own (WATCH, `del` events, the replicas), made for no
- * client, so a NOLOOP tracking caller hears of it too.
+ * is a deletion of its own (WATCH, `del` events, the replicas), signalled for
+ * no client. Client-side caching broadcasts it to a BCAST NOLOOP caller too,
+ * but the default mode goes by the client being served, so a NOLOOP caller
+ * hears nothing there (`trackingInvalidateKey`, valkey@9.0.0 tracking.c:403).
  */
 function clusterFlushSlot(
   subcommand: Buffer,
   rest: readonly Buffer[],
-  server: RedisServerState,
+  { server, session }: RedisExecutionContext,
 ): RedisResult {
   if (rest.length > 2) {
     throw subcommandSyntaxError('CLUSTER', subcommand, server.profile)
@@ -475,8 +478,9 @@ function clusterFlushSlot(
     throw errors.syntax()
   }
   for (const database of server.databases) {
+    const deletions = database.withOrigin('del', session, true)
     for (const key of keysInSlot(database, slot)) {
-      database.delete(key)
+      deletions.delete(key)
     }
   }
   return RedisResult.ok()
@@ -626,24 +630,12 @@ function clusterShards(server: RedisServerState): RedisResult {
   return RedisResult.create(RedisValue.array(shards))
 }
 
-/**
- * A master's config epoch, unique to it, and on a replica its master's: the
- * place in the topology, whose first nodes are its masters.
- */
-function configEpoch(
-  topology: RedisClusterTopology,
-  node: RedisClusterNode | undefined,
-): number {
-  const masterId = node?.role === 'replica' ? node.masterId : node?.id
-  return topology.nodes.findIndex(({ id }) => id === masterId) + 1
-}
-
 function clusterNodes(
   topology: RedisClusterTopology,
   localNodeId: string,
 ): RedisResult {
   const lines = topology.nodes.map(node =>
-    formatNodeLine(node, localNodeId, configEpoch(topology, node), topology),
+    formatNodeLine(node, localNodeId, topology.configEpoch(node), topology),
   )
 
   return RedisResult.create(
@@ -693,10 +685,7 @@ function clusterInfo(
   const knownNodes = topology.nodes.length
   // The masters that serve a slot (`clusterUpdateState`).
   const size = masterList.filter(({ slots }) => slots.length > 0).length
-  const currentEpoch = Math.max(
-    ...masterList.map(master => configEpoch(topology, master)),
-  )
-  const myEpoch = configEpoch(topology, topology.getNode(localNodeId))
+  const myEpoch = topology.configEpoch(topology.getNode(localNodeId))
 
   // Real CLUSTER INFO has no cluster_enabled line (INFO's cluster section
   // does).
@@ -716,7 +705,7 @@ function clusterInfo(
       : []),
     `cluster_known_nodes:${knownNodes}`,
     `cluster_size:${size}`,
-    `cluster_current_epoch:${currentEpoch}`,
+    `cluster_current_epoch:${topology.currentEpoch}`,
     `cluster_my_epoch:${myEpoch}`,
     'cluster_stats_messages_sent:0',
     'cluster_stats_messages_received:0',

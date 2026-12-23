@@ -134,6 +134,68 @@ describe('CLUSTER FLUSHSLOT', () => {
     assert.strictEqual(await watcher('EXEC'), '*-1\r\n')
   })
 
+  test('is a write for a read-only script', async t => {
+    const run = open(t, 'valkey-9.0').connect()
+    const refused =
+      '-ERR Write commands are not allowed from read-only scripts.\r\n'
+    await run('SET foo 1')
+    for (const args of ['12182', "'x'", "1,'now'"]) {
+      const script = `return redis.pcall('cluster','flushslot',${args})`
+      for (const command of [
+        ['EVAL_RO', script, '0'],
+        ['EVAL', `#!lua flags=no-writes\n${script}`, '0'],
+      ]) {
+        assert.strictEqual(await run(command), refused, command.join(' '))
+      }
+    }
+    assert.strictEqual(await run('EXISTS foo'), ':1\r\n')
+    const flush = "#!lua\nreturn redis.pcall('cluster','flushslot',12182)"
+    assert.strictEqual(await run(['EVAL', flush, '0']), '+OK\r\n')
+    assert.strictEqual(await run('EXISTS foo'), ':0\r\n')
+    const count = "return redis.pcall('cluster','countkeysinslot',12182)"
+    assert.strictEqual(await run(['EVAL_RO', count, '0']), ':0\r\n')
+  })
+
+  test('tells tracking clients, but not a NOLOOP caller', async t => {
+    const cluster = open(t, 'valkey-9.0')
+    const invalidated = '>2\r\n$10\r\ninvalidate\r\n*1\r\n$3\r\nfoo\r\n'
+    const flush = "return redis.call('cluster','flushslot',12182)"
+    for (const [options, expected] of [
+      ['', invalidated],
+      [' NOLOOP', ''],
+      [' BCAST', invalidated],
+      [' BCAST NOLOOP', invalidated],
+    ] as const) {
+      for (const calls of [
+        ['CLUSTER FLUSHSLOT 12182'],
+        ['MULTI', 'CLUSTER FLUSHSLOT 12182', 'EXEC'],
+        [['EVAL', flush, '0']],
+      ]) {
+        const caller = cluster.connect()
+        const other = cluster.connect()
+        await other('SET foo 1')
+        for (const [run, mode] of [
+          [caller, options],
+          [other, ' NOLOOP'],
+        ] as const) {
+          await run('HELLO 3')
+          await run(`CLIENT TRACKING ON${mode}`)
+          await run('GET foo')
+        }
+        // The broadcast of the SET goes out before tracking matters.
+        await new Promise(resolve => setImmediate(resolve))
+        caller.pushes()
+        for (const call of calls) await caller(call)
+        await new Promise(resolve => setImmediate(resolve))
+        const label = `${options} ${calls.join('; ')}`
+        assert.strictEqual(caller.pushes(), expected, label)
+        assert.strictEqual(other.pushes(), invalidated, label)
+        await caller('CLIENT TRACKING OFF')
+        await other('CLIENT TRACKING OFF')
+      }
+    }
+  })
+
   test('a replica refuses it, and follows its master', async t => {
     const cluster = open(t, 'valkey-9.0', { replicasPerMaster: 1 })
     const [master, replica] = cluster.nodes
@@ -210,7 +272,7 @@ describe('CLUSTER REPLICATE NO ONE', () => {
 
     assert.match(
       await run('CLUSTER NODES'),
-      /replica-0-master-0 127\.0\.0\.1:7001@17001 myself,master - 0 \d+ 2 connected\n/,
+      /replica-0-master-0 127\.0\.0\.1:7001@17001 myself,master - 0 \d+ 0 connected\n/,
     )
     const clusterInfo = await onMaster('CLUSTER INFO')
     assert.match(clusterInfo, /cluster_known_nodes:3\r\ncluster_size:1\r\n/)
@@ -227,6 +289,50 @@ describe('CLUSTER REPLICATE NO ONE', () => {
     cluster.replicationLinks.forEach(link => link.close())
     cluster.replicationLinks.forEach(link => link.reopen())
     assert.strictEqual(await run('DBSIZE'), ':0\r\n')
+  })
+
+  test('config epochs: 0 for the new master, a new one on a collision', async t => {
+    const cluster = open(t, 'valkey-9.0', { replicasPerMaster: 2 })
+    const runs = cluster.nodes.map(node => cluster.connect(node))
+    const epochs = () =>
+      Promise.all(
+        runs.map(async run =>
+          (await run('CLUSTER INFO'))
+            .match(/(?<=(current|my)_epoch:)\d+/g)!
+            .join(' '),
+        ),
+      )
+    assert.deepStrictEqual(await epochs(), ['1 1', '1 1', '1 1'])
+    await runs[1]('CLUSTER REPLICATE NO ONE')
+    assert.deepStrictEqual(await epochs(), ['1 1', '1 0', '1 1'])
+    // Both would be at 0: the one with the smaller id moves.
+    await runs[2]('CLUSTER REPLICATE NO ONE')
+    assert.ok(cluster.nodes[1].id < cluster.nodes[2].id)
+    assert.deepStrictEqual(await epochs(), ['2 1', '2 2', '2 0'])
+  })
+
+  test('EXEC does not route the rest of its queue again', async t => {
+    const cluster = open(t, 'valkey-9.0', { replicasPerMaster: 1 })
+    const [master, replica] = cluster.nodes
+    const onReplica = cluster.connect(replica)
+    await onReplica('READONLY')
+    await onReplica('MULTI')
+    await onReplica('CLUSTER REPLICATE NO ONE')
+    await onReplica('GET bar')
+    await assertReplies(onReplica, [
+      ['EXEC', '*2\r\n+OK\r\n$-1\r\n'],
+      ['GET bar', '-MOVED 5061 127.0.0.1:7000\r\n'],
+    ])
+
+    const onMaster = cluster.connect(master)
+    await onMaster('MULTI')
+    await onMaster(`CLUSTER SETSLOT 5061 NODE ${replica.id}`)
+    await onMaster('GET bar')
+    await onMaster('SET bar 2')
+    await assertReplies(onMaster, [
+      ['EXEC', '*3\r\n+OK\r\n$-1\r\n+OK\r\n'],
+      ['GET bar', '-MOVED 5061 127.0.0.1:7001\r\n'],
+    ])
   })
 
   test('the new master can take slots and expires its own keys', async t => {

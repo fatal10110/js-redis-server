@@ -91,6 +91,23 @@ describe(`Valkey cluster subcommands (${testRunner.getBackendName()}, ${activePr
     )
   })
 
+  // The read-only check goes by the subcommand's own flags, not its container's.
+  test(
+    'writes of a read-only script',
+    { skip: activeProfile === 'redis-6.2' },
+    async () => {
+      const call = (args: string) =>
+        reply('EVAL_RO', `return redis.pcall(${args})`, '0')
+      const refused =
+        '-ERR Write commands are not allowed from read-only scripts.\r\n'
+      assert.strictEqual(await call("'xgroup','destroy','k','g'"), refused)
+      assert.match(await call("'xgroup','help'"), /^\*17\r\n\+XGROUP /)
+      if (valkey9) {
+        assert.strictEqual(await call("'cluster','flushslot','x'"), refused)
+      }
+    },
+  )
+
   test(`CONFIG ${PARAMETER}`, async () => {
     if (!valkey) {
       assert.strictEqual(await reply('CONFIG', 'GET', PARAMETER), '*0\r\n')
