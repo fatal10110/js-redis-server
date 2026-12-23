@@ -475,7 +475,7 @@ export const errors = Object.freeze({
     ),
   // GEOSEARCH / GEOSEARCHSTORE without a FROM* or a BY* clause, naming the
   // command as sent (`%s` of argv[0], redis@8.0.0 geo.c:678-690). Valkey 9.0
-  // adds BYPOLYGON to the BY wording, which comes with BYPOLYGON itself.
+  // adds BYPOLYGON to the BY wording (valkey@9.0.0 geo.c:693).
   geoSearchNoFrom: (command: Buffer | string) =>
     new RedisCommandError(
       Buffer.concat([
@@ -485,13 +485,22 @@ export const errors = Object.freeze({
         Buffer.from(command),
       ]),
     ),
-  geoSearchNoBy: (command: Buffer | string) =>
+  geoSearchNoBy: (command: Buffer | string, profile: CompatibilityProfile) =>
     new RedisCommandError(
       Buffer.concat([
-        Buffer.from('exactly one of BYRADIUS and BYBOX can be specified for '),
+        Buffer.from(
+          profile.has('geosearch.bypolygon')
+            ? 'exactly one of BYRADIUS, BYBOX and BYPOLYGON can be specified for '
+            : 'exactly one of BYRADIUS and BYBOX can be specified for ',
+        ),
         Buffer.from(command),
       ]),
     ),
+  // Names GEOSEARCH for GEOSEARCHSTORE too (valkey@9.0.0 geo.c:647-655).
+  geoPolygonTooFewVertices: () =>
+    new RedisCommandError('GEOSEARCH BYPOLYGON must have at least 3 vertices'),
+  geoPolygonVertexCount: () =>
+    new RedisCommandError('invalid number of vertices'),
 
   // Strings / bits
   /**

@@ -238,6 +238,7 @@ export type FeatureId =
   | 'cluster.slot-stats'
   | 'cluster.flushslot'
   | 'cluster.replicate-no-one'
+  | 'geosearch.bypolygon'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

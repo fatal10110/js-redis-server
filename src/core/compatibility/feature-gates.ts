@@ -1137,4 +1137,8 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   'cluster.flushslot': { valkey: '9.0.0' },
   // CLUSTER REPLICATE NO ONE (valkey@9.0.0 cluster_legacy.c:7691).
   'cluster.replicate-no-one': { valkey: '9.0.0' },
+  // GEOSEARCH / GEOSEARCHSTORE BYPOLYGON, and its name in the error for a
+  // missing BY clause (valkey@9.0.0 geo.c:645-693; valkey@8.0.0 and every
+  // Redis answer `syntax error`) (#646).
+  'geosearch.bypolygon': { valkey: '9.0.0' },
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert'
 import { describe, test } from 'node:test'
-import { asin, cos, sin } from '../src/commands/geo/libm'
+import { asin, atan2, cos, sin } from '../src/commands/geo/libm'
 
 /**
  * Expected values are glibc 2.39's (through Python's math module), which gives
@@ -42,8 +42,19 @@ const ASIN: readonly Row[] = [
   [1, Math.PI / 2],
 ]
 
+const ATAN2: readonly (readonly [y: number, x: number, expected: number])[] = [
+  [1.5353388270136517, -2.6331186499538823, 2.613701571863365],
+  [2.700342418954703, 2.2878019239993126, 0.8679145698627151],
+  [-2.3317020749943165, -1.1187061056707925, -2.0181382095395395],
+  [-3.4079165621177854, 2.7040945003683348, -0.9000471031409801],
+  [1, 1, 0.7853981633974483],
+  [-1, -1, -2.356194490192345],
+  [1e-5, -3, 3.1415893202564598],
+  [0.5, 1e-9, 1.5707963247948966],
+]
+
 describe('geo libm', () => {
-  test('sin, cos and asin give the C library digits', () => {
+  test('sin, cos, asin and atan2 give the C library digits', () => {
     for (const [x, expected] of SIN) {
       assert.strictEqual(sin(x), expected, `sin(${x})`)
     }
@@ -52,6 +63,9 @@ describe('geo libm', () => {
     }
     for (const [x, expected] of ASIN) {
       assert.strictEqual(asin(x), expected, `asin(${x})`)
+    }
+    for (const [y, x, expected] of ATAN2) {
+      assert.strictEqual(atan2(y, x), expected, `atan2(${y}, ${x})`)
     }
   })
 
@@ -62,5 +76,9 @@ describe('geo libm', () => {
     assert.ok(Number.isNaN(asin(1.0000000000000002)))
     assert.ok(Number.isNaN(sin(Infinity)))
     assert.ok(Number.isNaN(cos(NaN)))
+    assert.strictEqual(atan2(0, 1), 0)
+    assert.strictEqual(atan2(-0, 1), -0)
+    assert.strictEqual(atan2(0, -1), Math.PI)
+    assert.strictEqual(atan2(-1, 0), -Math.PI / 2)
   })
 })
