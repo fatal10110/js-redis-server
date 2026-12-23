@@ -67,13 +67,23 @@ describe(`String Commands Integration (node-redis, ${testRunner.getBackendName()
   })
 
   test('MGET cross-slot error', async () => {
-    await redisClient.set('{mget-slot-a}key', 'value1')
-    await redisClient.set('{mget-slot-b}key', 'value2')
+    // From a node: the cluster client splits the command per slot.
+    const [a, b] = [`{mget-slot-a}:${RUN}`, `{mget-slot-b}:${RUN}`]
+    await redisClient.set(a, 'value1')
+    await redisClient.set(b, 'value2')
 
-    await assert.rejects(
-      () => redisClient.mGet(['{mget-slot-a}key', '{mget-slot-b}key']),
-      errorWithMessage("CROSSSLOT Keys in request don't hash to the same slot"),
-    )
+    const node = await connectToNodeRedisSlotOwner(redisClient, a)
+    try {
+      await assert.rejects(
+        () => node.mGet([a, b]),
+        errorWithMessage(
+          "CROSSSLOT Keys in request don't hash to the same slot",
+        ),
+      )
+    } finally {
+      node.destroy()
+    }
+    assert.deepStrictEqual(await redisClient.mGet([b, a]), ['value2', 'value1'])
   })
 
   test('MSET command', async () => {
@@ -95,16 +105,32 @@ describe(`String Commands Integration (node-redis, ${testRunner.getBackendName()
   test('MSET cross-slot error', async () => {
     // Pins the per-command CROSSSLOT wording against a real client on both
     // backends — `TEST_BACKEND=real` checks it byte-for-byte against Redis.
-    // Not a guard for any client-side routing: this suite drives the real
-    // node-redis client over TCP, so the error comes from ClusterPolicy.
-    await assert.rejects(
-      () =>
-        redisClient.mSet([
-          ['{mset-slot-a}key', 'value1'],
-          ['{mset-slot-b}key', 'value2'],
-        ]),
-      errorWithMessage("CROSSSLOT Keys in request don't hash to the same slot"),
+    // From a node: the cluster client splits the command per slot.
+    const [a, b] = [`{mset-slot-a}:${RUN}`, `{mset-slot-b}:${RUN}`]
+    const node = await connectToNodeRedisSlotOwner(redisClient, a)
+    try {
+      await assert.rejects(
+        () =>
+          node.mSet([
+            [a, 'value1'],
+            [b, 'value2'],
+          ]),
+        errorWithMessage(
+          "CROSSSLOT Keys in request don't hash to the same slot",
+        ),
+      )
+    } finally {
+      node.destroy()
+    }
+    assert.strictEqual(await redisClient.exists([a, b]), 0)
+    assert.strictEqual(
+      await redisClient.mSet([
+        [a, 'value1'],
+        [b, 'value2'],
+      ]),
+      'OK',
     )
+    assert.strictEqual(await redisClient.get(b), 'value2')
   })
 
   test('MSETNX command', async () => {

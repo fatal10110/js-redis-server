@@ -64,8 +64,13 @@ export type UnblockReason = 'timeout' | 'error'
 
 /** A command blocked on keys, as CLIENT UNBLOCK sees it. */
 export type UnblockableCommand = {
-  /** End the wait now: nothing written from here on serves the command. */
-  unblock(reason: UnblockReason): void
+  /** The keys it waits for; none for WAIT and WAITAOF. */
+  readonly keys: readonly Buffer[]
+  /**
+   * End the wait now, with an error of its own if one is given: nothing
+   * written from here on serves the command.
+   */
+  unblock(reason: UnblockReason | RedisCommandError): void
 }
 
 /**

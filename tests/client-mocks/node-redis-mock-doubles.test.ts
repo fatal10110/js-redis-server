@@ -8,10 +8,10 @@ import {
 import { decodeRedisValue } from '../../src/core/decode-redis-value'
 import { resolveCompatibilityProfile } from '../../src/core/compatibility/profile'
 
-// #636: node-redis reads a RESP3 double digit by digit, which is often not the
-// nearest number, and leaves a RESP2 one to exact parsing. Every value here was
-// observed through real node-redis 6.0.0 against Redis 7.4.4 and 8.0.0
-// (identical on both unless a test says otherwise).
+// #636, #885: node-redis (6.2.1+) reads the text of a double as the nearest
+// number at either protocol. Every value here was observed through real
+// node-redis 6.4.0 against Redis 7.4.4 and 8.0.0 (identical on both unless a
+// test says otherwise).
 
 const CATANIA = { longitude: '15.087269', latitude: '37.502669' }
 
@@ -34,11 +34,10 @@ describe('node-redis mock: doubles', () => {
     return client
   }
 
-  test('RESP3 scores lose the last digits, on every path', async () => {
+  test('RESP3 scores are exact, on every path', async () => {
     const c = await makeClient(3)
-    await c.zAdd('z', { score: 0.30000000000000004, value: 'a' })
-    const read = 0.3000000000000001
-    assert.notStrictEqual(read, 0.30000000000000004)
+    const read = 0.30000000000000004
+    await c.zAdd('z', { score: read, value: 'a' })
 
     assert.strictEqual(await c.zScore('z', 'a'), read)
     assert.strictEqual(await c.zIncrBy('z', 0, 'a'), read)
@@ -69,23 +68,23 @@ describe('node-redis mock: doubles', () => {
 
   test('RESP3 scores at the edges of the double range', async () => {
     const c = await makeClient(3)
-    const cases: [sent: number, read: number][] = [
-      [-0.30000000000000004, -0.3000000000000001],
-      [5e-324, 0],
-      [1.7976931348623157e308, Infinity],
-      [123456789012345680000, 123456789012345670000],
-      [16451534676035586000, 16451534676035584000],
-      [-230848090637657760, -230848090637657730],
-      [236606479552035968, 236606479552036030],
-      [0.1234567890123456, 0.1234567890123456],
-      [1e-7, 1e-7],
-      [3e300, 3e300],
-      [-Infinity, -Infinity],
-      [42, 42],
+    const scores = [
+      -0.30000000000000004,
+      5e-324,
+      1.7976931348623157e308,
+      123456789012345680000,
+      16451534676035586000,
+      -230848090637657760,
+      236606479552035968,
+      0.1234567890123456,
+      1e-7,
+      3e300,
+      -Infinity,
+      42,
     ]
-    for (const [sent, read] of cases) {
-      await c.zAdd('z', { score: sent, value: 'm' })
-      assert.strictEqual(await c.zScore('z', 'm'), read, String(sent))
+    for (const score of scores) {
+      await c.zAdd('z', { score, value: 'm' })
+      assert.strictEqual(await c.zScore('z', 'm'), score)
     }
   })
 
@@ -95,8 +94,8 @@ describe('node-redis mock: doubles', () => {
       const c = await makeClient(3, compatibility)
       await c.geoAdd('g', { ...CATANIA, member: 'Catania' })
       const read = {
-        longitude: 15.087267458438872,
-        latitude: 37.50266842333161,
+        longitude: 15.087267458438873,
+        latitude: 37.50266842333162,
       }
       assert.deepStrictEqual(await c.geoPos('g', 'Catania'), [read])
       assert.deepStrictEqual(await c.sendCommand(['GEOPOS', 'g', 'Catania']), [
@@ -129,10 +128,10 @@ describe('node-redis mock: doubles', () => {
       version: 3,
       profile: resolveCompatibilityProfile('redis-7.0'),
     } as const
-    assert.strictEqual(decodeRedisValue(value, options), 0.3000000000000001)
+    assert.strictEqual(decodeRedisValue(value, options), 0.30000000000000004)
     assert.deepStrictEqual(
       decodeRedisValue({ kind: 'map', entries: [[value, value]] }, options),
-      { '0.3000000000000001': 0.3000000000000001 },
+      { '0.30000000000000004': 0.30000000000000004 },
     )
     assert.ok(
       Number.isNaN(decodeRedisValue({ kind: 'double', value: NaN }, options)),

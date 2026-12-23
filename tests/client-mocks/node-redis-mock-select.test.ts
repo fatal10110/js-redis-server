@@ -58,13 +58,21 @@ for (const RESP of [2, 3] as const) {
       assert.strictEqual(await client.get('k'), 'v')
     })
 
-    test('a refused select() in multi() is adopted, so connect() rejects and the client stays closed', async () => {
+    test('a refused select() in multi() is not adopted', async () => {
       client = await createNodeRedisMock({ RESP })
-      await assert.rejects(client.multi().select(99).get('k').exec(), {
+      await assert.rejects(client.multi().select(2).select(99).exec(), {
         message: /^1 commands failed/,
       })
-      // The connection itself stayed on its database, and still subscribes.
-      assert.strictEqual(await client.get('k'), null)
+      await client.set('k', 'on 2')
+      await client.quit()
+      await client.connect()
+      assert.strictEqual(await client.get('k'), 'on 2')
+    })
+
+    test('a refused SELECT in the handshake: connect() rejects and the client stays closed', async () => {
+      client = await createNodeRedisMock({ RESP })
+      // node-redis' `database: 99`, an option the facade does not take.
+      Object.assign(client, { selectedDatabase: 99 })
       await client.subscribe('news', () => {})
       await client.unsubscribe('news')
       await client.quit()

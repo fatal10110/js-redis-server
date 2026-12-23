@@ -1,5 +1,6 @@
 import { test, describe, afterEach } from 'node:test'
 import assert from 'node:assert'
+import { MaxCommandRedirectionsError } from 'redis'
 import {
   createNodeRedisMock,
   type NodeRedisMockClient,
@@ -80,27 +81,31 @@ describe('node-redis mock cluster: node-redis cluster API', () => {
       'OK',
     )
     assert.strictEqual(await cluster.sendCommand('k', true, ['GET', 'k']), 'v')
-    // A keyed command reaches its own keys' owner whatever firstKey names,
-    // as node-redis following MOVED does.
+    // Without a firstKey a keyed command follows MOVED to its keys' owner...
     assert.strictEqual(
       await cluster.sendCommand(undefined, true, ['GET', 'k']),
       'v',
     )
-    assert.strictEqual(
-      await cluster.sendCommand('alpha', false, ['GET', 'k']),
-      'v',
-    )
-    // A keyless command runs on firstKey's slot owner.
-    assert.strictEqual(await cluster.sendCommand('k', false, ['DBSIZE']), 1)
+    // ... with one it asks that key's owner over and over, until it gives up.
     const elsewhere = ['alpha', 'abc', 'k1'].find(
       key =>
         cluster.slots[slotOf(key)].master !== cluster.slots[slotOf('k')].master,
     )
     assert.ok(elsewhere)
-    assert.strictEqual(
-      await cluster.sendCommand(elsewhere, false, ['DBSIZE']),
-      0,
+    await assert.rejects(
+      cluster.sendCommand(elsewhere, false, ['GET', 'k']),
+      MaxCommandRedirectionsError,
     )
+    // A keyless command does not run on firstKey's slot owner: DBSIZE counts
+    // every master, others take the nodes in turn.
+    for (const key of ['k', elsewhere]) {
+      assert.strictEqual(await cluster.sendCommand(key, false, ['DBSIZE']), 1)
+    }
+    const ids = new Set<unknown>()
+    for (let i = 0; i < 3; i++) {
+      ids.add(await cluster.sendCommand('k', false, ['CLUSTER', 'MYID']))
+    }
+    assert.deepStrictEqual(ids, new Set(cluster.masters.map(node => node.id)))
     // The old `sendCommand(args)` form is refused with a pointer to the new one.
     await assert.rejects(
       () =>

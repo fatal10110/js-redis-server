@@ -67,7 +67,15 @@ describe('node-redis mock cluster: node clients', () => {
     const servedBy = async (isReadonly: boolean) => {
       const ids = new Set<unknown>()
       for (let i = 0; i < 3; i++) {
-        ids.add(await cluster.sendCommand('k', isReadonly, ['CLUSTER', 'MYID']))
+        // Keyed: a keyless command would go to any node of the cluster.
+        ids.add(
+          await cluster.sendCommand('k', isReadonly, [
+            'EVAL_RO',
+            "return redis.call('CLUSTER', 'MYID')",
+            '1',
+            'k',
+          ]),
+        )
       }
       return ids
     }

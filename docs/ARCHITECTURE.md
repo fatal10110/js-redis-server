@@ -364,9 +364,9 @@ and either lets the command through, redirects with `MOVED`, or rejects with
 `CROSSSLOT`/`CLUSTERDOWN`. Slots come from
 [`keyHashSlot`](../src/state/cluster-topology.ts), a port of Redis's own
 function: a key with an empty first hash tag (`{}{foo}`) hashes whole. The
-`cluster-key-slot` package that ioredis and node-redis route with does not do
-that, so those clients get a `MOVED` for such keys, as from a real cluster
-([testing guide](TESTING.md#cluster-mocks)). Replicas never "own" a slot for
+`cluster-key-slot` package that ioredis, and node-redis before 6.3, route with
+does not do that, so those clients get a `MOVED` for such keys, as from a real
+cluster ([testing guide](TESTING.md#cluster-mocks)). Replicas never "own" a slot for
 routing purposes — a keyed command sent directly to a replica is redirected to
 its master, unless the client sent `READONLY` and the command is not a write, or
 it is a shard pub/sub command. A keyless write (`FLUSHALL`, `FUNCTION LOAD`), and
@@ -389,6 +389,13 @@ after `ASKING` (`ClientSession.clusterAsking`, cleared after the next
 command unless that leaves the client in MULTI) or for an `asking`-flagged
 command (RESTORE-ASKING). EXEC routes its whole queue again before running
 it; the queued commands themselves are not routed a second time.
+
+`SETSLOT NODE` also settles the slot's clients: its shard subscribers are
+unsubscribed (`RedisServerState.dropShardSubscribers`), and clients blocked on
+its keys are answered `MOVED` (`redirectBlockedClients`,
+[`src/commands/blocking.ts`](../src/commands/blocking.ts)). Each node does so in
+a turn of its own (`runInTurn`), after the command, as a real one does from its
+cron or once gossip tells it; only the node asked unsubscribes at once.
 
 While `cluster-slot-stats-enabled` is on (Valkey 8.0+), the policy also tells
 the executor the slot a command counts for (`CommandDispatch.slot`), and

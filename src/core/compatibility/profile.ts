@@ -263,6 +263,8 @@ export type FeatureId =
   | 'client.reset-clears-no-evict'
   | 'scan.cursor-string2ull'
   | 'decrby.min-refused'
+  | 'cluster.open-slot-refuses-cross-db'
+  | 'cluster.slot-change-unsubscribes-anywhere'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

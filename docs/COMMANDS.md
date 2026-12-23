@@ -718,6 +718,15 @@ flags are enforced inside `redis.call`/`redis.pcall`. Whether a command is
 the blocking pops run there without blocking from 7.2 (see
 [List Commands](#6-list-commands)).
 
+Redis 6.2 cannot convert a verbatim reply (`INFO`, `LOLWUT`, `MEMORY DOCTOR`,
+`CLUSTER INFO`, ...) for a script that called `redis.setresp(3)`: the call
+returns the function that was called, `redis.call` or `redis.pcall` itself. On
+the `redis-6.2` profile a script that returns that result, alone or inside an
+array, gets the null real 6.2 sends, but the script itself sees a table
+(`type()` is `table`, not `function`), because the Lua engine cannot hand a
+script a function. From 7.0 (and on Valkey) it is a `{verbatim_string=...}`
+table.
+
 From 7.0 (and on Valkey) a script may open with a `#!lua [flags=...]`
 shebang. `EVAL`, `EVALSHA`, `EVAL_RO`, `EVALSHA_RO` and `SCRIPT LOAD` check
 it with Redis's errors, and line numbers and the SHA in errors are those of
@@ -779,7 +788,7 @@ Known differences from Redis:
 - [x] `READONLY` - Allow read-only commands against a direct replica connection for slots served by its master
 - [x] `READWRITE` - Disable replica read mode on the current connection
 - [x] `CLUSTER KEYSLOT key` / `COUNTKEYSINSLOT slot` / `GETKEYSINSLOT slot count` - The slot of a key; the node's own keys in a slot (any node answers, owner or not)
-- [x] `CLUSTER SETSLOT slot IMPORTING node-id | MIGRATING node-id | NODE node-id | STABLE` - Reshard a slot by hand, as `redis-cli --cluster reshard` does. IMPORTING / MIGRATING are the node's own state, shown on its own `CLUSTER NODES` line (`[slot-<-id]`, `[slot->-id]`); NODE moves the slot for every node at once (the mock has no gossip), refused while the old owner still holds keys of the slot. Valkey 8.0+ also takes `TIMEOUT milliseconds` after the action, which is validated and has no effect (a slot moves at once), and ignores other arguments there. A master that gives away its last slot stays a master, where a real one becomes a replica of the new owner
+- [x] `CLUSTER SETSLOT slot IMPORTING node-id | MIGRATING node-id | NODE node-id | STABLE` - Reshard a slot by hand, as `redis-cli --cluster reshard` does. IMPORTING / MIGRATING are the node's own state, shown on its own `CLUSTER NODES` line (`[slot-<-id]`, `[slot->-id]`); NODE moves the slot for every node at once (the mock has no gossip), refused while the old owner still holds keys of the slot. The old owner then answers `MOVED` to its clients blocked on a key of the slot, and unsubscribes the slot's shard subscribers with a `sunsubscribe` push. Valkey 8.0+ also takes `TIMEOUT milliseconds` after the action, which is validated and has no effect (a slot moves at once), and ignores other arguments there. A master that gives away its last slot stays a master, where a real one becomes a replica of the new owner
 - [x] `CLUSTER SLOT-STATS SLOTSRANGE start end | ORDERBY metric [LIMIT n] [ASC|DESC]` - Valkey 8.0+. The key count of each slot of the node's shard, and with `CONFIG SET cluster-slot-stats-enabled yes` its `cpu-usec`, `network-bytes-in` and `network-bytes-out`, counted per command as Valkey does (EXEC, scripts, blocked commands and shard messages included). Not counted: the replication stream (a master's bytes out, a replica's bytes in) and the invalidations a tracking client gets for its own write (#846); an inline request counts as its RESP form, and `valkey-8.0` counts the whole reply where 8.0 leaves out the header of one of deferred length (`SMEMBERS`, `ZRANGEBYSCORE`, `XRANGE`, `XREAD`, a script's table)
 - [x] `CLUSTER FLUSHSLOT slot [ASYNC|SYNC]` - Valkey 9.0+. Delete the node's keys of a slot, in every database
 - [x] `CLUSTER REPLICATE NO ONE` - Valkey 9.0+. Turn a replica into an empty master, a shard of its own without slots (`+OK` and no effect on a master). `CLUSTER REPLICATE node-id` is not implemented
