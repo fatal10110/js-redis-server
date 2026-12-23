@@ -357,8 +357,8 @@ One row per `FeatureId`. A gate that is `-` everywhere is met only by a custom
 | `stream.xread-unbalanced-wording` | - | - | yes | yes | yes | yes | yes | [#384](https://github.com/fatal10110/js-redis-server/issues/384) |
 | `timeout.ceil-ms` | - | yes | yes | yes | yes | yes | yes | [#577](https://github.com/fatal10110/js-redis-server/issues/577), [#592](https://github.com/fatal10110/js-redis-server/issues/592) |
 | `timeout.ms-overflow-check` | - | - | yes | yes | yes | yes | yes | [#250](https://github.com/fatal10110/js-redis-server/issues/250) |
-| `transaction.refusal-empties-queue` | - | - | - | - | - | yes | yes | [#519](https://github.com/fatal10110/js-redis-server/issues/519) |
-| `transaction.watch-dirty-stops-queue` | - | yes | yes | yes | yes | yes | yes | [#519](https://github.com/fatal10110/js-redis-server/issues/519) |
+| `transaction.refusal-empties-queue` | - | - | - | - | - | yes | yes | [#519](https://github.com/fatal10110/js-redis-server/issues/519), [#823](https://github.com/fatal10110/js-redis-server/issues/823) |
+| `transaction.watch-dirty-stops-queue` | - | yes | yes | yes | yes | yes | yes | [#519](https://github.com/fatal10110/js-redis-server/issues/519), [#823](https://github.com/fatal10110/js-redis-server/issues/823) |
 | `watch.ignores-expired-key` | - | yes | yes | yes | yes | yes | yes | [#699](https://github.com/fatal10110/js-redis-server/issues/699) |
 | `xadd.auto-seq-id` | - | yes | yes | yes | yes | yes | yes | [#735](https://github.com/fatal10110/js-redis-server/issues/735) |
 | `xgroup.help-entriesread` | - | yes | yes | yes | yes | yes | yes | [#507](https://github.com/fatal10110/js-redis-server/issues/507) |

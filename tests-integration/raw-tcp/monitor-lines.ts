@@ -9,6 +9,23 @@ export function line(argv: readonly string[]): string {
   return argv.map(arg => `"${arg}"`).join(' ')
 }
 
+/**
+ * Whether MONITOR skips a command that CLIENT PAUSE postponed (#776), by the
+ * version the server reports: the redis 8.0 stack of CI runs the newest patch,
+ * not the preset's 8.0.0. Redis has it from 7.2.0, fixed in 7.4.6 and 8.0.4
+ * (never in 7.2); Valkey from 7.2, fixed in 7.2.10, 8.0.5 and 8.1.2.
+ */
+export function hidesPostponed(info: string): boolean {
+  const valkey = /^valkey_version:(\S+)/m.exec(info)?.[1]
+  const version = valkey ?? /^redis_version:(\S+)/m.exec(info)?.[1]
+  assert.ok(version, 'INFO server has no version')
+  const [major, minor, patch] = version.split('.').map(Number)
+  const fixedIn: Record<string, number> = valkey
+    ? { '7.2': 10, '8.0': 5, '8.1': 2 }
+    : { '7.2': Infinity, '7.4': 6, '8.0': 4 }
+  return patch < (fixedIn[`${major}.${minor}`] ?? 0)
+}
+
 /** A MONITOR connection read for the lines of the connections it follows. */
 export class Monitor {
   readonly sources = new Set<string>()
