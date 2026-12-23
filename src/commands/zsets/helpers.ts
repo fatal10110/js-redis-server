@@ -6,6 +6,7 @@ import type {
   RedisSortedSetMember,
   StoredView,
 } from '../../state/data-types'
+import type { RedisServerState } from '../../state'
 import type { ZsetEncodingRules } from '../../state/zset-encoding'
 import { getSortedMembers } from '../../state/zset-order'
 import { configuredZsetListpackLimits } from '../config'
@@ -39,12 +40,8 @@ export function assertValidResultingScore(score: number) {
   }
 }
 
-type ZsetEncodingServer = { readonly profile: CompatibilityProfile }
-
 /** The server settings that decide a sorted set's encoding (#512). */
-export function zsetEncodingRules(
-  server: ZsetEncodingServer,
-): ZsetEncodingRules {
+export function zsetEncodingRules(server: RedisServerState): ZsetEncodingRules {
   const { maxEntries, maxValue } = configuredZsetListpackLimits(server)
   return {
     maxEntries,

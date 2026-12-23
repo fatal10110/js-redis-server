@@ -179,6 +179,11 @@ export class RedisServerState {
   /** Valkey's `availability-zone`, managed via CONFIG GET/SET. */
   availabilityZone: string
   private readonly startAvailabilityZone: string
+  /**
+   * The values CONFIG SET stored, by parameter name, of the parameters without
+   * a field of their own here; one that is missing has its default.
+   */
+  readonly configValues = new Map<string, string>()
   /** This server's node id, and the state of every node of its cluster. */
   private clusterNodeId?: string
   private clusterNodeStates: ReadonlyMap<string, RedisServerState> = new Map()
@@ -589,11 +594,12 @@ export class RedisServerState {
   }
 
   /**
-   * Put the CONFIG parameters kept on this object, the ACL users
-   * `requirepass` is one of and the ACL log back to their state at startup.
-   * The others live with CONFIG, whose `resetConfig` resets both.
+   * Put the CONFIG parameters, the ACL users `requirepass` is one of and the
+   * ACL log back to their state at startup. The port is the listener's:
+   * `resetConfig` moves that back too.
    */
   resetSettings(): void {
+    this.configValues.clear()
     this.notifyKeyspaceEvents = new Set()
     this.protoMaxBulkLen = DEFAULT_PROTO_MAX_BULK_LEN
     this.maxClients = DEFAULT_MAX_CLIENTS
