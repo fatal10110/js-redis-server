@@ -200,6 +200,7 @@ export type FeatureId =
   | 'xsetid.max-deleted-check'
   | 'glob.nesting-limit'
   | 'client.pending-close-ignores-pushes'
+  | 'reset.no-auth'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

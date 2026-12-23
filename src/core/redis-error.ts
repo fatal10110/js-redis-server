@@ -292,6 +292,17 @@ export const errors = Object.freeze({
   /** `HELLO <version>` where version is not a valid integer at all. */
   helloProtocolNotInteger: () =>
     new RedisCommandError('Protocol version is not an integer or out of range'),
+  /** An unknown or incomplete option of HELLO, named as the client sent it. */
+  helloOptionSyntax: (option: Buffer) =>
+    new RedisCommandError(
+      textOrBytes(
+        Buffer.concat([
+          Buffer.from("Syntax error in HELLO option '"),
+          echoed(option),
+          Buffer.from("'"),
+        ]),
+      ),
+    ),
   /**
    * A keyspace command (readonly, write or may_replicate) sent on a MONITOR
    * connection, which Redis treats as a replica. 6.2 misspells it; see
