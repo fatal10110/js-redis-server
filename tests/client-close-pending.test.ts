@@ -72,13 +72,17 @@ describe('client marked for closing, without a wire', () => {
 
   test('the node-redis mock ends its session after a CLIENT KILL of itself', async () => {
     const mock = await createNodeRedisMock()
+    mock.on('error', () => undefined)
     try {
       const self = String(await mock.sendCommand(['CLIENT', 'ID']))
       assert.strictEqual(
         await mock.sendCommand(['CLIENT', 'KILL', 'ID', self, 'SKIPME', 'no']),
         1,
       )
-      await assert.rejects(mock.sendCommand(['PING']))
+      await assert.rejects(
+        mock.sendCommand(['PING']),
+        SocketClosedUnexpectedlyError,
+      )
     } finally {
       mock.destroy()
     }
@@ -87,6 +91,7 @@ describe('client marked for closing, without a wire', () => {
   for (const api of ['multi()', 'sendCommand()']) {
     test(`the node-redis mock rejects an EXEC cut short by a CLIENT KILL of itself, through ${api}`, async () => {
       const mock = await createNodeRedisMock()
+      mock.on('error', () => undefined)
       try {
         const self = String(await mock.sendCommand(['CLIENT', 'ID']))
         const kill = ['CLIENT', 'KILL', 'ID', self, 'SKIPME', 'no']
