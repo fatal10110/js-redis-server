@@ -36,6 +36,7 @@ import {
   ttlMilliseconds,
   typeName,
 } from './helpers'
+import { pqsort } from './pqsort'
 import { getSortedMembers } from './zsets/helpers'
 import { dbIndexSchema, parseDbIndexToken } from './db-index'
 
@@ -844,21 +845,26 @@ function sortElements(
   const by = options.by
 
   if (options.alpha) {
-    // Known differences from real Redis, both about elements that tie:
-    // - With BY plus a LIMIT that does not cover the whole vector, real Redis
-    //   uses its own partial quicksort (pqsort), which is not stable beyond
-    //   six elements; the mock stays stable.
-    // - A zset is loaded from its dict, whose hash seed is random per
-    //   process: for `ZADD zr 3 c 2 b 1 a`, `SORT zr BY missing_* ALPHA` gave
-    //   `b c a`, `c a b` and `a c b` across three starts of 8.0.6. The mock
-    //   loads rank order. That order is undefined, so it is left untested.
+    // Known difference from real Redis, about elements that tie: a zset is
+    // loaded from its dict, whose hash seed is random per process. For
+    // `ZADD zr 3 c 2 b 1 a`, `SORT zr BY missing_* ALPHA` gave `b c a`,
+    // `c a b` and `a c b` across three starts of 8.0.6. The mock loads rank
+    // order. That order is undefined, so it is left untested.
     const weighted = elements.map(element => ({
       element,
       weight: by ? readSortPattern(db, by, element, announceMiss) : element,
     }))
-    weighted.sort(
-      (a, b) => direction * compareSortAlphaWeights(a.weight, b.weight),
-    )
+    type Weighted = (typeof weighted)[number]
+    const compare = (a: Weighted, b: Weighted) =>
+      direction * compareSortAlphaWeights(a.weight, b.weight)
+    // With BY and a LIMIT that leaves elements out, sortCommand() sorts with
+    // pqsort(), which orders tied elements its own way (#745).
+    const { start, end } = sortLimitRange(elements.length, options.limit)
+    if (by && (start > 0 || end < elements.length)) {
+      pqsort(weighted, compare, start, end - 1)
+    } else {
+      weighted.sort(compare)
+    }
     return weighted.map(entry => entry.element)
   }
 
@@ -870,7 +876,8 @@ function sortElements(
     ),
   }))
   // sortCompare() falls through to compareStringObjects() on equal scores, so
-  // ties are broken lexicographically rather than left in insertion order.
+  // ties are broken lexicographically rather than left in insertion order, and
+  // a pqsort() would give the same order.
   scored.sort(
     (a, b) =>
       direction *
@@ -886,16 +893,24 @@ function compareNumbers(a: number, b: number): number {
   return 0
 }
 
+/** The places LIMIT keeps of `length` elements: `start` up to, not with, `end`. */
+function sortLimitRange(
+  length: number,
+  limit: SortOptions['limit'],
+): { start: number; end: number } {
+  if (!limit) return { start: 0, end: length }
+  // Redis clamps a negative offset to 0; a negative count means "all remaining".
+  const start = Math.min(Math.max(0, limit.offset), length)
+  if (limit.count < 0) return { start, end: length }
+  return { start, end: Math.min(start + limit.count, length) }
+}
+
 function applySortLimit(
   elements: Buffer[],
   limit: SortOptions['limit'],
 ): Buffer[] {
-  if (!limit) return elements
-  // Redis clamps a negative offset to 0; a negative count means "all remaining".
-  const start = Math.max(0, limit.offset)
-  if (start >= elements.length) return []
-  if (limit.count < 0) return elements.slice(start)
-  return elements.slice(start, start + limit.count)
+  const { start, end } = sortLimitRange(elements.length, limit)
+  return elements.slice(start, end)
 }
 
 /**
