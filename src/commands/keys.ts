@@ -252,54 +252,23 @@ const expireOptionsSchema = t.custom<ExpireOptions>((input, index, ctx) => {
     throw new WrongNumberOfArgumentsError(ctx.commandName)
   }
 
-  while (cursor < input.length) {
-    const token = input[cursor]!.toString()
-    const option = asciiUpperCase(token)
-
-    if (option === 'NX') {
-      if (options.condition === 'XX' || options.comparison !== undefined) {
-        throw errors.expireNxXxGtLtConflict()
-      }
-      options.condition = 'NX'
-      cursor += 1
-      continue
+  // An unknown option is refused before any conflict between the known ones,
+  // and a conflict with NX before the one of GT and LT.
+  const seen = new Set<string>()
+  for (; cursor < input.length; cursor++) {
+    const option = asciiUpperCase(input[cursor].toString())
+    if (option === 'NX' || option === 'XX') {
+      options.condition = option
+    } else if (option === 'GT' || option === 'LT') {
+      options.comparison = option
+    } else {
+      throw errors.unsupportedOption(input[cursor])
     }
-
-    if (option === 'XX') {
-      if (options.condition === 'NX') {
-        throw errors.expireNxXxGtLtConflict()
-      }
-      options.condition = 'XX'
-      cursor += 1
-      continue
-    }
-
-    if (option === 'GT') {
-      if (options.condition === 'NX') {
-        throw errors.expireNxXxGtLtConflict()
-      }
-      if (options.comparison === 'LT') {
-        throw errors.expireGtLtConflict()
-      }
-      options.comparison = 'GT'
-      cursor += 1
-      continue
-    }
-
-    if (option === 'LT') {
-      if (options.condition === 'NX') {
-        throw errors.expireNxXxGtLtConflict()
-      }
-      if (options.comparison === 'GT') {
-        throw errors.expireGtLtConflict()
-      }
-      options.comparison = 'LT'
-      cursor += 1
-      continue
-    }
-
-    throw errors.unsupportedOption(input[cursor]!)
+    seen.add(option)
   }
+
+  if (seen.has('NX') && seen.size > 1) throw errors.expireNxXxGtLtConflict()
+  if (seen.has('GT') && seen.has('LT')) throw errors.expireGtLtConflict()
 
   return { value: options, nextIndex: cursor }
 })
@@ -585,36 +554,32 @@ type CopyOptions = { db?: number; replace: boolean }
 
 /**
  * Parses the trailing `[DB destination-db] [REPLACE]` options of COPY. Like
- * real Redis the options may appear in any order and repeat (last DB wins).
+ * real Redis the options may appear in any order and repeat (last DB wins),
+ * and each DB is checked against `databases` before the next option is read.
  */
-const copyOptionsSchema = t.custom<CopyOptions>((input, index) => {
-  let cursor = index
+function parseCopyOptions(
+  tokens: readonly Buffer[],
+  databases: number,
+): CopyOptions {
   let db: number | undefined
   let replace = false
 
-  while (cursor < input.length) {
-    const token = asciiUpperCase(input[cursor].toString())
+  for (let i = 0; i < tokens.length; i++) {
+    const option = asciiUpperCase(tokens[i].toString())
 
-    if (token === 'REPLACE') {
+    if (option === 'REPLACE') {
       replace = true
-      cursor += 1
-      continue
+    } else if (option === 'DB' && i + 1 < tokens.length) {
+      i++
+      db = parseDbIndexToken(tokens[i])
+      if (db < 0 || db >= databases) throw errors.dbIndexOutOfRange()
+    } else {
+      throw errors.syntax()
     }
-
-    if (token === 'DB') {
-      const raw = input[cursor + 1]
-      if (!raw) throw errors.syntax()
-
-      db = parseDbIndexToken(raw)
-      cursor += 2
-      continue
-    }
-
-    throw errors.syntax()
   }
 
-  return { value: { db, replace }, nextIndex: cursor }
-})
+  return { db, replace }
+}
 
 export const copyCommand = defineCommand({
   name: 'copy',
@@ -624,18 +589,16 @@ export const copyCommand = defineCommand({
   schema: t.object({
     source: t.key(),
     destination: t.key(),
-    options: copyOptionsSchema,
+    options: t.variadic(t.bulk()),
   }),
   flags: ['write'],
   keys: args => [args.source, args.destination],
   execute: (args, ctx) => {
-    const { source, destination, options } = args
+    const { source, destination } = args
+    const options = parseCopyOptions(args.options, ctx.server.databases.length)
 
     let targetDb = ctx.db
     if (options.db !== undefined) {
-      if (options.db < 0 || options.db >= ctx.server.databases.length) {
-        throw errors.dbIndexOutOfRange()
-      }
       // The executor tags only the selected database with the command;
       // tag the target too so its write is published as copy_to (#445).
       targetDb = ctx.server

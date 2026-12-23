@@ -50,21 +50,6 @@ const runs = ({ commands }: Difference, pattern: RegExp) =>
 
 const isError = (reply: string) => /^-[A-Z]+ /.test(reply)
 
-/** Two errors, `real` and `mock` as given. */
-function errors(
-  { events, real, mock }: Difference,
-  realError: RegExp,
-  mockError: RegExp,
-): boolean {
-  return (
-    !events &&
-    isError(real) &&
-    isError(mock) &&
-    realError.test(real) &&
-    mockError.test(mock)
-  )
-}
-
 /** The commands of the step whose real reply is one `reply` accepts. */
 function commandsWith(
   { commands, replies }: Difference,
@@ -141,8 +126,6 @@ const lenientScans = ({ commands }: Difference) =>
       ['', '-1'].includes(args[/^scan$/i.test(args[0]) ? 1 : 2]) &&
       /^[hsz]?scan$/i.test(args[0]),
   )
-
-const FIELD_COUNT = /numfields|numFields|Number of fields|FIELDS is missing/
 
 export const KNOWN_DIFFERENCES: readonly KnownDifference[] = [
   {
@@ -230,90 +213,6 @@ export const KNOWN_DIFFERENCES: readonly KnownDifference[] = [
       real.includes('@err_handler_def:') &&
       isError(mock) &&
       mock.includes('@user_script:'),
-  },
-  {
-    issue: 868,
-    what: 'BLMPOP / BZMPOP check the timeout last',
-    profiles: [
-      ...['redis-7.0', 'redis-7.2', 'redis-7.4', 'redis-8.0'],
-      ...['valkey-8.0', 'valkey-9.0'],
-    ],
-    matches: it =>
-      runs(it, /^B[LZ]MPOP$/) &&
-      errors(it, /numkeys|count|syntax/, /^-ERR timeout is /),
-  },
-  {
-    issue: 868,
-    what: 'LMPOP / ZMPOP check COUNT before the options after it',
-    profiles: [
-      ...['redis-7.0', 'redis-7.2', 'redis-7.4', 'redis-8.0'],
-      ...['valkey-8.0', 'valkey-9.0'],
-    ],
-    matches: it =>
-      runs(it, /^B?[LZ]MPOP$/) &&
-      errors(it, /count should be greater than 0/, /syntax error/),
-  },
-  {
-    issue: 868,
-    what: 'LPOS COUNT and MAXLEN that are no integer',
-    matches: it =>
-      runs(it, /^LPOS$/) &&
-      errors(it, /can't be negative$/, /value is not an integer/),
-  },
-  {
-    issue: 868,
-    what: 'too many arguments for GEODIST',
-    matches: it =>
-      runs(it, /^GEODIST$/) &&
-      errors(it, /syntax error/, /wrong number of arguments/),
-  },
-  {
-    issue: 868,
-    what: 'COPY checks DB before the options after it',
-    matches: it =>
-      runs(it, /^COPY$/) &&
-      errors(it, /DB index is out of range/, /syntax error/),
-  },
-  {
-    issue: 868,
-    what: 'too many arguments for LPOP / RPOP',
-    matches: it =>
-      runs(it, /^[LR]POP$/) &&
-      errors(it, /wrong number of arguments/, /out of range/),
-  },
-  {
-    issue: 868,
-    what: 'the HEXPIRE family checks the time before the fields',
-    profiles: ['redis-7.4', 'redis-8.0'],
-    matches: it =>
-      runs(it, /^HP?EXPIRE(AT)?$/) &&
-      errors(it, /invalid expire time/, FIELD_COUNT),
-  },
-  {
-    issue: 868,
-    what: 'HGETDEL checks the type before the fields',
-    profiles: ['redis-8.0'],
-    matches: it =>
-      runs(it, /^HGETDEL$/) && errors(it, /^-WRONGTYPE/, FIELD_COUNT),
-  },
-  {
-    issue: 868,
-    what: 'EXPIRE and the like check for unknown options first',
-    profiles: [
-      ...['redis-7.0', 'redis-7.2', 'redis-7.4', 'redis-8.0'],
-      ...['valkey-8.0', 'valkey-9.0'],
-    ],
-    matches: it =>
-      runs(it, /^P?EXPIRE(AT)?$/) &&
-      errors(it, /Unsupported option/, /options at the same time/),
-  },
-  {
-    issue: 868,
-    what: 'HSETEX checks a time before the options after it',
-    profiles: ['redis-8.0'],
-    matches: it =>
-      runs(it, /^HSETEX$/) &&
-      errors(it, /invalid expire time/, /Only one of EX/),
   },
   {
     issue: 869,

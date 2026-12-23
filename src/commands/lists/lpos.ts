@@ -1,6 +1,7 @@
 import { asciiUpperCase } from '../../core/ascii-case'
 import { defineCommand } from '../../core/command-definition'
 import { t } from '../../core/command-schema'
+import { INT64_MAX, clampInt64 } from '../../core/int64'
 import { WrongNumberOfArgumentsError, errors } from '../../core/redis-error'
 import { RedisValue } from '../../core/redis-value'
 import type { CompatibilityProfile } from '../../core/compatibility/profile'
@@ -10,6 +11,7 @@ import {
   bulk,
   integer,
   parseClampedInt64Token,
+  parseInt64InRange,
   parseInt64Token,
 } from '../helpers'
 
@@ -26,6 +28,11 @@ function parseLposRank(token: Buffer, profile: CompatibilityProfile): number {
     return -1
   }
   return parseClampedInt64Token(token)
+}
+
+/** COUNT or MAXLEN: one message for a negative and for no integer at all. */
+function parseLposLimit(token: Buffer, createError: () => Error): number {
+  return clampInt64(parseInt64InRange(token, 0n, INT64_MAX, createError))
 }
 
 type LposArgs = {
@@ -61,11 +68,9 @@ export const lposCommand = defineCommand({
         rank = parseLposRank(valueToken, ctx.profile)
         if (rank === 0) throw errors.lposRankZero(ctx.profile)
       } else if (option === 'COUNT') {
-        count = parseClampedInt64Token(valueToken)
-        if (count < 0) throw errors.lposCountNegative()
+        count = parseLposLimit(valueToken, errors.lposCountNegative)
       } else if (option === 'MAXLEN') {
-        maxlen = parseClampedInt64Token(valueToken)
-        if (maxlen < 0) throw errors.lposMaxlenNegative()
+        maxlen = parseLposLimit(valueToken, errors.lposMaxlenNegative)
       } else {
         throw errors.syntax()
       }

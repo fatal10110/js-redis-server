@@ -59,13 +59,7 @@ function parseListMultiPopArgs(
     throw new WrongNumberOfArgumentsError(ctx.commandName)
   }
 
-  let cursor = index
-  let timeout: number | undefined
-
-  if (options.blocking) {
-    timeout = parseBlockingTimeout(input[cursor], ctx.profile)
-    cursor++
-  }
+  let cursor = options.blocking ? index + 1 : index
 
   const numKeysToken = input[cursor]
   if (!numKeysToken) {
@@ -89,15 +83,19 @@ function parseListMultiPopArgs(
   let count = 1
   if (cursor < input.length) {
     const option = asciiUpperCase(input[cursor].toString())
-    if (option !== 'COUNT' || cursor + 2 !== input.length) {
+    if (option !== 'COUNT' || cursor + 1 >= input.length) {
       throw errors.syntax()
     }
 
     count = parseListPopCount(input[cursor + 1])
+    cursor += 2
+    if (cursor < input.length) throw errors.syntax()
   }
 
+  // Redis reads the timeout, the first argument, after all the others.
   if (options.blocking) {
-    return { timeout: timeout!, keys, side, count }
+    const timeout = parseBlockingTimeout(input[index], ctx.profile)
+    return { timeout, keys, side, count }
   }
 
   return { keys, side, count }
