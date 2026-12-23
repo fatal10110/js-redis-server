@@ -524,6 +524,63 @@ const SLOWLOG_HELP_3 = [
   '    Print this help.',
 ]
 
+const LATENCY_HELP_1 = [
+  'LATENCY <subcommand> [<arg> [value] [opt] ...]. Subcommands are:',
+  'DOCTOR',
+  '    Return a human readable latency analysis report.',
+  'GRAPH <event>',
+  '    Return an ASCII latency graph for the <event> class.',
+  'HISTORY <event>',
+  '    Return time-latency samples for the <event> class.',
+  'LATEST',
+  '    Return the latest latency samples for all events.',
+  'RESET [<event> ...]',
+  '    Reset latency data of one or more <event> classes.',
+  '    (default: reset all data for all event classes)',
+  'HELP',
+  '    Prints this help.',
+]
+
+const LATENCY_HELP_2 = [
+  'LATENCY <subcommand> [<arg> [value] [opt] ...]. Subcommands are:',
+  'DOCTOR',
+  '    Return a human readable latency analysis report.',
+  'GRAPH <event>',
+  '    Return an ASCII latency graph for the <event> class.',
+  'HISTORY <event>',
+  '    Return time-latency samples for the <event> class.',
+  'LATEST',
+  '    Return the latest latency samples for all events.',
+  'RESET [<event> ...]',
+  '    Reset latency data of one or more <event> classes.',
+  '    (default: reset all data for all event classes)',
+  'HISTOGRAM [COMMAND ...]',
+  '    Return a cumulative distribution of latencies in the format of a histogram for the specified command names.',
+  '    If no commands are specified then all histograms are replied.',
+  'HELP',
+  '    Prints this help.',
+]
+
+const LATENCY_HELP_3 = [
+  'LATENCY <subcommand> [<arg> [value] [opt] ...]. Subcommands are:',
+  'DOCTOR',
+  '    Return a human readable latency analysis report.',
+  'GRAPH <event>',
+  '    Return an ASCII latency graph for the <event> class.',
+  'HISTORY <event>',
+  '    Return time-latency samples for the <event> class.',
+  'LATEST',
+  '    Return the latest latency samples for all events.',
+  'RESET [<event> ...]',
+  '    Reset latency data of one or more <event> classes.',
+  '    (default: reset all data for all event classes)',
+  'HISTOGRAM [COMMAND ...]',
+  '    Return a cumulative distribution of latencies in the format of a histogram for the specified command names.',
+  '    If no commands are specified then all histograms are replied.',
+  'HELP',
+  '    Print this help.',
+]
+
 const ACL_HELP_1 = [
   'ACL <subcommand> [<arg> [value] [opt] ...]. Subcommands are:',
   'CAT [<category>]',
@@ -879,6 +936,15 @@ export const CONTAINER_HELP: Record<
     'redis-8.0': SLOWLOG_HELP_3,
     'valkey-8.0': SLOWLOG_HELP_3,
     'valkey-9.0': SLOWLOG_HELP_3,
+  },
+  LATENCY: {
+    'redis-6.2': LATENCY_HELP_1,
+    'redis-7.0': LATENCY_HELP_2,
+    'redis-7.2': LATENCY_HELP_3,
+    'redis-7.4': LATENCY_HELP_3,
+    'redis-8.0': LATENCY_HELP_3,
+    'valkey-8.0': LATENCY_HELP_3,
+    'valkey-9.0': LATENCY_HELP_3,
   },
   ACL: {
     'redis-6.2': ACL_HELP_1,

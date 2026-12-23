@@ -291,12 +291,13 @@ real Redis does not have) reports what its `introspection` declares.
 
 #### LATENCY
 
-- [ ] `LATENCY LATEST` - Return the latest samples for all event types
-- [ ] `LATENCY HISTORY event` - Return latency history for a given event
-- [ ] `LATENCY RESET [event ...]` - Reset latency data
-- [ ] `LATENCY DOCTOR` - Return a human-readable latency analysis report
-- [ ] `LATENCY GRAPH event` - Return an ASCII-art latency graph for an event
-- [ ] `LATENCY HELP`
+- [x] `LATENCY LATEST` - Return the latest samples for all event types (empty; this mock takes no samples)
+- [x] `LATENCY HISTORY event` - Return latency history for a given event (empty)
+- [x] `LATENCY RESET [event ...]` - Reset latency data (always 0 events)
+- [x] `LATENCY DOCTOR` - Return a human-readable latency analysis report (monitoring is disabled)
+- [x] `LATENCY GRAPH event` - Return an ASCII-art latency graph for an event (an error: no samples)
+- [x] `LATENCY HISTOGRAM [command ...]` - Return the latency distribution of commands (Redis 7.0+; empty)
+- [x] `LATENCY HELP`
 
 #### DEBUG
 
@@ -312,7 +313,7 @@ Redis 6.2 always runs it.
 
 #### LOLWUT
 
-- [ ] `LOLWUT [VERSION version]` - Return a version-specific ASCII art rendering
+- [x] `LOLWUT [VERSION version] [arg ...]` - Return a version-specific ASCII art rendering, or the server version where there is none. The art of versions 5 and 6 is a blank canvas of the size asked for; the poem of version 8 (Redis 8.0.2+) is always the same one
 
 #### Replication / node role
 
@@ -690,6 +691,7 @@ flip its session into transaction mode or register a `WATCH`.
 - [x] `EVALSHA_RO sha1 numkeys [key ...] [arg ...]` - Read-only `EVALSHA` variant
 - [x] `SCRIPT LOAD script` - Load a script into the script cache
 - [x] `SCRIPT EXISTS sha1 [sha1 ...]` - Check existence of scripts in the cache
+- [x] `SCRIPT SHOW sha1` - Return a cached script (Valkey 8.0+ profiles)
 - [x] `SCRIPT FLUSH [ASYNC|SYNC]` - Remove all scripts from the cache
 - [x] `SCRIPT KILL` - Report no script running (no script can run long enough to need killing)
 - [x] `SCRIPT DEBUG YES|SYNC|NO` - Validates the mode and returns `OK` (debug mode itself is a no-op)

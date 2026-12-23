@@ -234,9 +234,10 @@ const LONG_DOUBLE_OVERFLOW_EXPONENT = 16319
 /**
  * {@link parseLongDoubleToken}, except that a finite `long double` beyond the
  * `double` range (`1e400`, `-0x1p1024`) comes back as `+/-Infinity` instead of
- * being refused. For callers that only compare the value against a bound:
- * blocking timeouts (#577), where real Redis takes `1e400` and then answers
- * that it is out of range (or negative, before 7.2).
+ * being refused. For callers that only compare the value against a bound or
+ * narrow it: blocking timeouts (#577), where real Redis takes `1e400` and then
+ * answers that it is out of range (or negative, before 7.2), and the `float`
+ * constants of LOLWUT 9 (#338).
  */
 export function parseLongDoubleMagnitude(
   raw: Buffer | string,

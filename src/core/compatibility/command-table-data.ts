@@ -1055,6 +1055,58 @@ export const REDIS_80: Readonly<Record<string, CommandTableEntry>> = {
     categories: ['@admin', '@fast', '@dangerous'],
     tips: ['nondeterministic_output'],
   },
+  latency: { flags: [], categories: ['@slow'] },
+  'latency|doctor': {
+    flags: ['admin', 'noscript', 'loading', 'stale'],
+    categories: ['@admin', '@slow', '@dangerous'],
+    tips: [
+      'nondeterministic_output',
+      'request_policy:all_nodes',
+      'response_policy:special',
+    ],
+  },
+  'latency|graph': {
+    flags: ['admin', 'noscript', 'loading', 'stale'],
+    categories: ['@admin', '@slow', '@dangerous'],
+    tips: [
+      'nondeterministic_output',
+      'request_policy:all_nodes',
+      'response_policy:special',
+    ],
+  },
+  'latency|help': { flags: ['loading', 'stale'], categories: ['@slow'] },
+  'latency|histogram': {
+    flags: ['admin', 'noscript', 'loading', 'stale'],
+    categories: ['@admin', '@slow', '@dangerous'],
+    tips: [
+      'nondeterministic_output',
+      'request_policy:all_nodes',
+      'response_policy:special',
+    ],
+  },
+  'latency|history': {
+    flags: ['admin', 'noscript', 'loading', 'stale'],
+    categories: ['@admin', '@slow', '@dangerous'],
+    tips: [
+      'nondeterministic_output',
+      'request_policy:all_nodes',
+      'response_policy:special',
+    ],
+  },
+  'latency|latest': {
+    flags: ['admin', 'noscript', 'loading', 'stale'],
+    categories: ['@admin', '@slow', '@dangerous'],
+    tips: [
+      'nondeterministic_output',
+      'request_policy:all_nodes',
+      'response_policy:special',
+    ],
+  },
+  'latency|reset': {
+    flags: ['admin', 'noscript', 'loading', 'stale'],
+    categories: ['@admin', '@slow', '@dangerous'],
+    tips: ['request_policy:all_nodes', 'response_policy:agg_sum'],
+  },
   lcs: {
     flags: ['readonly'],
     categories: ['@read', '@string', '@slow'],
@@ -1107,6 +1159,7 @@ export const REDIS_80: Readonly<Record<string, CommandTableEntry>> = {
       },
     ],
   },
+  lolwut: { flags: ['readonly', 'fast'], categories: ['@read', '@fast'] },
   lpop: {
     flags: ['write', 'fast'],
     categories: ['@write', '@list', '@fast'],
@@ -2455,6 +2508,9 @@ export const REDIS_70: CommandTableDelta = {
   'cluster|slots': { flags: ['stale'] },
   'config|resetstat': { tips: [] },
   'config|rewrite': { tips: [] },
+  'latency|reset': {
+    tips: ['request_policy:all_nodes', 'response_policy:all_succeeded'],
+  },
   msetnx: { tips: ['request_policy:multi_shard', 'response_policy:agg_min'] },
   randomkey: { tips: ['request_policy:all_shards', 'nondeterministic_output'] },
   scan: { tips: ['nondeterministic_output', 'request_policy:special'] },
@@ -2567,6 +2623,17 @@ export const REDIS_62: CommandTableDelta = {
   info: { flags: ['random', 'loading', 'stale'] },
   keys: { flags: ['readonly', 'sort_for_script'] },
   lastsave: { flags: ['random', 'loading', 'stale', 'fast'] },
+  latency: {
+    flags: ['admin', 'noscript', 'loading', 'stale'],
+    categories: ['@admin', '@slow', '@dangerous'],
+  },
+  'latency|doctor': null,
+  'latency|graph': null,
+  'latency|help': null,
+  'latency|histogram': null,
+  'latency|history': null,
+  'latency|latest': null,
+  'latency|reset': null,
   lcs: null,
   lmpop: null,
   memory: {
@@ -2739,6 +2806,7 @@ export const VALKEY_80: CommandTableDelta = {
   multi: {
     flags: ['noscript', 'loading', 'stale', 'fast', 'no_multi', 'allow_busy'],
   },
+  'script|show': { flags: ['noscript'], categories: ['@slow', '@scripting'] },
   sinterstore: {
     keySpecs: [
       { flags: ['OW', 'update'], beginSearchIndex: 1, lastKey: 0, keyStep: 1 },
@@ -2854,4 +2922,5 @@ export const VALKEY_90: CommandTableDelta = {
   'memory|purge': { flags: ['loading'] },
   'script|exists': { flags: ['noscript', 'stale'] },
   'script|flush': { flags: ['noscript', 'stale'] },
+  'script|show': { flags: ['noscript', 'stale'] },
 }

@@ -5,6 +5,7 @@ import {
 } from '../core/command-definition'
 import { t } from '../core/command-schema'
 import type { CompatibilityProfile } from '../core/compatibility/profile'
+import { formatTwoDecimals } from '../core/double-format'
 import { scanDoubleToken } from '../core/double-token'
 import type { RedisExecutionContext } from '../core/redis-context'
 import { errors, RedisCommandError } from '../core/redis-error'
@@ -233,7 +234,7 @@ function quicklistFields(
   const format = rdbFormatFor(server.profile)
   const limits = configuredEncodingLimits(server)
   const nodes = list.nodes ?? quicklistNodeSizes(list.values, format, limits)
-  const average = twoDecimals(list.values.length / nodes.length)
+  const average = formatTwoDecimals(list.values.length / nodes.length)
   const packed = format.listpacks ? 'listpack' : 'ziplist'
   const fields = [
     `ql_nodes:${nodes.length}`,
@@ -247,14 +248,6 @@ function quicklistFields(
     fields.push(`ql_uncompressed_size:${size}`)
   }
   return fields
-}
-
-/** C's `%.2f`: a value halfway between two goes to the even one. */
-function twoDecimals(value: number): string {
-  const halfway = (value * 8) % 2 === 1
-  if (!halfway) return value.toFixed(2)
-  const below = Math.floor(value * 100)
-  return ((below % 2 === 0 ? below : below + 1) / 100).toFixed(2)
 }
 
 /**

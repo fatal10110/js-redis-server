@@ -24,6 +24,7 @@ import {
   parseClampedInt64Token,
   subcommandArityError,
   unknownSubcommandError,
+  verbatimText,
 } from './helpers'
 import { commandKeyArgument } from './introspection'
 
@@ -293,10 +294,6 @@ function mallocStats(ctx: RedisExecutionContext): RedisResult {
       '',
     ].join('\n'),
   )
-}
-
-function verbatimText(text: string): RedisResult {
-  return RedisResult.create(RedisValue.verbatim('txt', Buffer.from(text)))
 }
 
 function totalAllocated(databases: readonly DatabaseUsage[]): number {
