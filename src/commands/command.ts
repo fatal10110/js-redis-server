@@ -16,6 +16,7 @@ import {
 import { t, type CommandSchema } from '../core/command-schema'
 import { redisGlobMatch } from '../core/glob'
 import {
+  fallbackKeyAccessFlags,
   keysFromKeySpecs,
   legacyKeyRange,
   legacyRangeKeys,
@@ -822,19 +823,7 @@ function formatDocsArguments(
   )
 }
 
-function fallbackKeyAccessFlags(flags: readonly string[]): readonly string[] {
-  if (flags.includes('readonly')) {
-    return ['RO', 'access']
-  }
-
-  if (flags.includes('write')) {
-    return ['RW', 'access', 'update']
-  }
-
-  return ['RO', 'access']
-}
-
-function inferCategories(flags: readonly string[]): readonly string[] {
+export function inferCategories(flags: readonly string[]): readonly string[] {
   if (flags.includes('write')) {
     return ['@write', '@slow']
   }

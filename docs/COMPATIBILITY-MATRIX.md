@@ -128,7 +128,13 @@ One row per `FeatureId`. A gate that is `-` everywhere is met only by a custom
 
 | Feature id | redis-6.2 | redis-7.0 | redis-7.2 | redis-7.4 | redis-8.0 | valkey-8.0 | valkey-9.0 | Issue |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `acl.commandlog` | - | - | - | - | - | - | yes | [#342](https://github.com/fatal10110/js-redis-server/issues/342) |
+| `acl.default-resetchannels` | - | yes | yes | yes | yes | yes | yes | [#342](https://github.com/fatal10110/js-redis-server/issues/342) |
+| `acl.default-sanitize-payload` | - | - | yes | yes | yes | yes | yes | [#342](https://github.com/fatal10110/js-redis-server/issues/342) |
+| `acl.denial-names-user` | - | - | yes | yes | yes | yes | yes | [#342](https://github.com/fatal10110/js-redis-server/issues/342) |
 | `acl.dryrun` | - | yes | yes | yes | yes | yes | yes | [#305](https://github.com/fatal10110/js-redis-server/issues/305) |
+| `acl.recorded-command-rules` | - | - | yes | yes | yes | yes | yes | [#342](https://github.com/fatal10110/js-redis-server/issues/342) |
+| `acl.selectors` | - | yes | yes | yes | yes | yes | yes | [#342](https://github.com/fatal10110/js-redis-server/issues/342) |
 | `auth.before-command-lookup` | - | - | - | - | - | - | yes | [#649](https://github.com/fatal10110/js-redis-server/issues/649) |
 | `bgsave.cancel` | - | - | - | - | - | - | yes | [#216](https://github.com/fatal10110/js-redis-server/issues/216) |
 | `bit.byte-bit-range` | - | yes | yes | yes | yes | yes | yes | [#322](https://github.com/fatal10110/js-redis-server/issues/322) |

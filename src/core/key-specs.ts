@@ -446,3 +446,18 @@ function findKeys(
   const start = first + keynum.firstKey
   return { first: start, last: start + count - 1, step: keynum.keyStep }
 }
+
+/** How a command without key specs accesses its keys, by its own flags. */
+export function fallbackKeyAccessFlags(
+  flags: readonly string[],
+): readonly string[] {
+  if (flags.includes('readonly')) {
+    return ['RO', 'access']
+  }
+
+  if (flags.includes('write')) {
+    return ['RW', 'access', 'update']
+  }
+
+  return ['RO', 'access']
+}

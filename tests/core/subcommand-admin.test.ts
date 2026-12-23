@@ -54,7 +54,7 @@ describe('containerSubcommandIsAdmin', () => {
       'cluster|meet',
       'cluster|count-failure-reports',
       'cluster|addslots',
-      'acl|setuser',
+      'acl|save',
     ]) {
       assert.strictEqual(commandTableEntry(name, redis80), undefined, name)
       const [container, subcommand] = name.split('|')

@@ -74,7 +74,7 @@ with the `lua` source. A command is stamped after it ran, or as it parks when it
 blocks (once: not again on its wake or timeout), except the ones the
 real command table flags `skip_monitor` (`EVAL`, `EVALSHA`, `FCALL`, ...),
 which Redis feeds from inside the command and the executor stamps at dispatch.
-A short-circuit from a policy marked `rejectsBeforeCall` (auth, subscribed
+A short-circuit from a policy marked `rejectsBeforeCall` (auth, ACL, subscribed
 mode, the monitor connection's keyspace refusal) is not published, as Redis
 rejects those in `processCommand`, before `call()`; a refused `EXEC` still is, as
 Redis's `execCommandAbort` feeds the monitors itself. Every subscriber, the
@@ -241,13 +241,20 @@ Order matters: `ProtectedCommandPolicy` refuses `DEBUG` unless
 `enable-debug-command` allows it, even before the password check (after it on
 Valkey 9.0), and `AuthPolicy` rejects unauthenticated clients with `NOAUTH`
 before any routing or queueing happens (only `AUTH`/`HELLO`/`RESET`/`QUIT` pass
-when `requirepass` is set and the session is unauthenticated, `RESET` only from
-7.0; on Valkey 9.0 also ahead of the lookup's unknown-command and arity errors,
+when the default user has a password or is off and the session is
+unauthenticated, `RESET` only from 7.0; on Valkey 9.0 also ahead of the lookup's unknown-command and arity errors,
 through the policy's `onLookupError` hook), then
 [`NoMultiPolicy`](../src/core/execution-policies/no-multi-policy.ts) refuses,
 inside MULTI, a command the profile's command table flags `no_multi` (the
 entry it resolves to, `container|subcommand` from 7.0, such as Valkey 9.0's
-`client|reply`; dirtying the transaction), and cluster
+`client|reply`; dirtying the transaction),
+[`AclPolicy`](../src/core/execution-policies/acl-policy.ts) answers `NOPERM` for
+a command, key or channel the session's user
+([`AclUsers`](../src/state/acl-users.ts), one per server state) is not allowed,
+when it is sent, again when `EXEC` replays it, and again when a waiting command
+goes on (`refuseRerun`: held back by `CLIENT PAUSE`, or from 7.2 blocked and
+woken by a key; the Lua runtime makes the same check for `redis.call`, with its
+own wording), and cluster
 routing must validate (and possibly redirect/reject) **before** a command is
 queued into a transaction — exactly like real Redis Cluster refuses a `MOVED`
 key, or a command whose own keys span slots, at queue time. Queued commands

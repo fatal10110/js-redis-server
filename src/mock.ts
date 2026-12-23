@@ -267,8 +267,9 @@ export interface RedisMock {
   flush(): Promise<void>
   /**
    * {@link RedisMock.flush}, and also put the `CONFIG SET` parameters back to
-   * their startup values (a moved `port` included), empty the script cache and
-   * forget the saved RDB file (`SAVE`, `BGSAVE`, `DEBUG RELOAD`).
+   * their startup values (a moved `port` included), empty the script cache,
+   * forget the saved RDB file (`SAVE`, `BGSAVE`, `DEBUG RELOAD`) and remove the
+   * users `ACL SETUSER` made, closing their connections.
    */
   reset(): Promise<void>
   close(): Promise<void>

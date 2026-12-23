@@ -21,6 +21,7 @@ import { RedisValue } from './redis-value'
 import { encodeRedisValue, type RespVersion } from './resp-encoder'
 import { type RedisTurnHandle } from './turn-queue'
 import type { Logger } from '../logger'
+import type { AclUser } from '../state/acl-users'
 import type { RedisClusterNodeRole } from '../state/cluster-topology'
 import type { RedisDatabase } from '../state/database'
 import type { RedisServerState } from '../state/server-state'
@@ -210,6 +211,7 @@ export class ClientSession implements RedisClientSession {
    * one: only connections opened (or RESET) from then on have to AUTH.
    */
   private authenticated: boolean
+  private currentUser: AclUser
   /** Set by READONLY, cleared by READWRITE/RESET; lets a replica serve reads. */
   private clusterReadOnlyMode = false
   private clusterAskingMode = false
@@ -277,7 +279,8 @@ export class ClientSession implements RedisClientSession {
 
   constructor(options: ClientSessionOptions) {
     this.server = options.server
-    this.authenticated = !this.server.requirepass
+    this.currentUser = this.server.acl.defaultUser
+    this.authenticated = !this.server.acl.authRequired
     this.clientId = this.server.allocateClientId()
     this.id = options.id ?? `client-${this.clientId}`
     this.clientAddress = options.clientAddress
@@ -383,8 +386,29 @@ export class ClientSession implements RedisClientSession {
     return total
   }
 
-  setAuthenticated(value: boolean): void {
-    this.authenticated = value
+  get user(): AclUser {
+    return this.currentUser
+  }
+
+  logIn(user: AclUser): void {
+    this.currentUser = user
+    this.authenticated = true
+  }
+
+  resetUser(): void {
+    this.currentUser = this.server.acl.defaultUser
+    this.authenticated = !this.server.acl.authRequired
+  }
+
+  logOut(): void {
+    this.currentUser = this.server.acl.defaultUser
+    this.authenticated = false
+  }
+
+  pubsubTargets(kind: PubSubKind): Buffer[] {
+    return [...this.pubsubSubscriptions[kind].values()].map(
+      ({ value }) => value,
+    )
   }
 
   /** The live database object for the currently selected index. */

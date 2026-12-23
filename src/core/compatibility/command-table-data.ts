@@ -3,11 +3,33 @@ import type { CommandTableDelta, CommandTableEntry } from './command-table'
 
 export const REDIS_80: Readonly<Record<string, CommandTableEntry>> = {
   acl: { flags: [], categories: ['@slow'] },
+  'acl|deluser': {
+    flags: ['admin', 'noscript', 'loading', 'stale'],
+    categories: ['@admin', '@slow', '@dangerous'],
+    tips: ['request_policy:all_nodes', 'response_policy:all_succeeded'],
+  },
   'acl|dryrun': {
     flags: ['admin', 'noscript', 'loading', 'stale'],
     categories: ['@admin', '@slow', '@dangerous'],
   },
+  'acl|getuser': {
+    flags: ['admin', 'noscript', 'loading', 'stale'],
+    categories: ['@admin', '@slow', '@dangerous'],
+  },
   'acl|help': { flags: ['loading', 'stale'], categories: ['@slow'] },
+  'acl|list': {
+    flags: ['admin', 'noscript', 'loading', 'stale'],
+    categories: ['@admin', '@slow', '@dangerous'],
+  },
+  'acl|setuser': {
+    flags: ['admin', 'noscript', 'loading', 'stale'],
+    categories: ['@admin', '@slow', '@dangerous'],
+    tips: ['request_policy:all_nodes', 'response_policy:all_succeeded'],
+  },
+  'acl|users': {
+    flags: ['admin', 'noscript', 'loading', 'stale'],
+    categories: ['@admin', '@slow', '@dangerous'],
+  },
   'acl|whoami': {
     flags: ['noscript', 'loading', 'stale'],
     categories: ['@slow'],
@@ -2653,6 +2675,8 @@ export const REDIS_72: CommandTableDelta = {
 }
 
 export const REDIS_70: CommandTableDelta = {
+  'acl|deluser': { tips: [] },
+  'acl|setuser': { tips: [] },
   blmove: { flags: ['write', 'denyoom', 'noscript', 'blocking'] },
   blpop: { flags: ['write', 'noscript', 'blocking'] },
   brpop: { flags: ['write', 'noscript', 'blocking'] },
@@ -2681,8 +2705,13 @@ export const REDIS_62: CommandTableDelta = {
     flags: ['admin', 'noscript', 'loading', 'stale'],
     categories: ['@admin', '@slow', '@dangerous'],
   },
+  'acl|deluser': null,
   'acl|dryrun': null,
+  'acl|getuser': null,
   'acl|help': null,
+  'acl|list': null,
+  'acl|setuser': null,
+  'acl|users': null,
   'acl|whoami': null,
   asking: { categories: ['@keyspace', '@fast'] },
   auth: { flags: ['noscript', 'loading', 'stale', 'fast', 'no_auth'] },

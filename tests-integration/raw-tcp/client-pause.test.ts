@@ -234,6 +234,46 @@ describe(`Raw TCP CLIENT PAUSE / UNPAUSE (${testRunner.getBackendName()})`, () =
     assert.ok(Date.now() - started >= 500, 'an ALL pause ended early')
   })
 
+  test('a postponed command is checked again: the ACL may refuse it now', async () => {
+    const issuer = await connect()
+    const user = `pause-${randomKey()}`
+    const key = randomKey()
+    const setUser = async (...rules: string[]) =>
+      assert.strictEqual(
+        await reply(issuer, 'ACL', 'SETUSER', user, ...rules),
+        '+OK\r\n',
+      )
+    try {
+      await setUser('on', 'nopass', '+@all', '~*')
+      const writer = await connect()
+      const inMulti = await connect()
+      await reply(writer, 'AUTH', user, 'x')
+      await reply(inMulti, 'AUTH', user, 'x')
+      await reply(inMulti, 'MULTI')
+      await reply(inMulti, 'SET', key, 'v')
+
+      await reply(issuer, 'CLIENT', 'PAUSE', '5000', 'WRITE')
+      const set = await sendPending(writer, ['SET', key, 'v'])
+      const exec = await sendPending(inMulti, ['EXEC'])
+      assert.ok(set.pending && exec.pending)
+      await setUser('-set', '-exec')
+      await reply(issuer, 'CLIENT', 'UNPAUSE')
+
+      assert.match(await set.reply, /^-NOPERM .* run the 'set' command/)
+      assert.match(
+        await exec.reply,
+        /^-EXECABORT Transaction discarded because of: NOPERM .* run the 'exec' command/,
+      )
+      assert.strictEqual(await reply(issuer, 'EXISTS', key), ':0\r\n')
+      // Both connections go on, out of the transaction.
+      assert.strictEqual(await reply(writer, 'PING'), '+PONG\r\n')
+      assert.strictEqual(await reply(inMulti, 'PING'), '+PONG\r\n')
+    } finally {
+      await reply(issuer, 'CLIENT', 'UNPAUSE')
+      await reply(issuer, 'ACL', 'DELUSER', user)
+    }
+  })
+
   test('ALL postpones QUIT from 7.0; Redis 6.2 answers it at once', async () => {
     const issuer = await connect()
     const quitter = await connect()

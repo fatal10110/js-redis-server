@@ -14,6 +14,7 @@ import {
   VALKEY_REDIS_COMPAT_VERSION,
   type CompatibilityProfile,
 } from './compatibility/profile'
+import { aclDenial } from './acl-check'
 import { commandTableEntry } from './compatibility/command-table'
 import { mayReplicate } from './compatibility/may-replicate'
 import type { CommandDefinition, CommandPlan } from './command-definition'
@@ -400,6 +401,17 @@ export class RedisLuaRuntime {
         profile,
         call,
       )
+    }
+
+    // Without a plan the parser failed, which is after this check in Redis;
+    // `planForQueue` only throws for the lookups handled above.
+    const denial = plan && aclDenial(ctx.session.user, plan, profile)
+    if (denial) {
+      countRefusal(lookup.name, REFUSED, ctx, true)
+      const error = errors.noPermInScript(denial, profile)
+      return profile.has('script.abort-error-suffix')
+        ? redisErrorToLuaReply(error)
+        : legacyScriptError(error.message, call)
     }
 
     // Read-only scripts (EVAL_RO) are 7.0+, so this has no 6.2 wording.

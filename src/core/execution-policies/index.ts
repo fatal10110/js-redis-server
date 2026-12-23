@@ -1,5 +1,6 @@
 import type { CommandDefinition, CommandPlan } from '../command-definition'
 import type { RedisExecutionContext } from '../redis-context'
+import type { RedisCommandError } from '../redis-error'
 import type { RedisResult } from '../redis-result'
 
 export type PolicyResult = RedisResult | void
@@ -53,10 +54,22 @@ export interface ExecutionPolicy {
     ctx: RedisExecutionContext,
     dispatch: CommandDispatch,
   ): PolicyResult | Promise<PolicyResult>
+
+  /**
+   * Runs when the server processes a waiting command again: one CLIENT PAUSE
+   * held back, or, from 7.2, a blocked one that a ready key woke
+   * (`blocking.reexecute-on-wake`). The error of a check that refuses it now,
+   * which the command then gets instead of running.
+   */
+  refuseRerun?(
+    plan: CommandPlan,
+    ctx: RedisExecutionContext,
+  ): RedisCommandError | undefined
 }
 
 export { createTransactionPolicy } from './transaction-policy'
 export { createAuthPolicy } from './auth-policy'
+export { createAclPolicy } from './acl-policy'
 export { createProtectedCommandPolicy } from './protected-command-policy'
 export { createNoMultiPolicy } from './no-multi-policy'
 export { createSubscribedModePolicy } from './subscribed-policy'

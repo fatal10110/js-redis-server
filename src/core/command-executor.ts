@@ -11,6 +11,7 @@ import {
   type CommandStatsAccount,
 } from './command-stats-accounting'
 import type { CommandDispatch, ExecutionPolicy } from './execution-policies'
+import { refuseCommand } from './execution-policies/auth-policy'
 import {
   accountSlotStats,
   type SlotStatsAccount,
@@ -433,11 +434,23 @@ export class CommandExecutor {
   ): Promise<RedisResult> {
     try {
       for (const policy of this.policies) {
+        const waited = monitor.postponed
         const policyResult = await policy.beforeExecute?.(plan, ctx, monitor)
         if (policyResult) {
           monitor.rejected = refusedUnseen(policy, plan)
           if (isOwnRefusal(policy, policyResult)) monitor.stats?.called()
           return applyPolicyShortCircuit(plan, ctx, policyResult)
+        }
+        // Held back by CLIENT PAUSE: the checks before it start over.
+        const refusal =
+          monitor.postponed && !waited ? this.refuseRerun(plan, ctx) : undefined
+        if (refusal) {
+          monitor.rejected = plan.definition.name !== 'exec'
+          return applyPolicyShortCircuit(
+            plan,
+            ctx,
+            refuseCommand(plan.definition, refusal, ctx),
+          )
         }
       }
 
@@ -451,9 +464,10 @@ export class CommandExecutor {
 
       const commandCtx: RedisExecutionContext = withMutationOrigin(
         plan,
-        withMonitorFedAtPark(plan, ctx, monitor, () =>
-          noteKeyLookups(plan, commandCtx),
-        ),
+        withMonitorFedAtPark(plan, ctx, monitor, {
+          onRerun: () => noteKeyLookups(plan, commandCtx),
+          refuse: () => this.refuseRerun(plan, ctx),
+        }),
       )
       noteKeyLookups(plan, commandCtx)
       try {
@@ -464,6 +478,18 @@ export class CommandExecutor {
     } catch (err) {
       return executionErrorResult(plan, ctx, err)
     }
+  }
+
+  /** What refuses a command that waited, now that it is processed again. */
+  private refuseRerun(
+    plan: CommandPlan,
+    ctx: RedisExecutionContext,
+  ): RedisCommandError | undefined {
+    for (const policy of this.policies) {
+      const refusal = policy.refuseRerun?.(plan, ctx)
+      if (refusal) return refusal
+    }
+    return undefined
   }
 
   /**
@@ -646,14 +672,18 @@ function isOwnRefusal(policy: ExecutionPolicy, result: RedisResult): boolean {
  * 7.2+ re-execution is guarded by `reprocessing_command`,
  * redis@7.2.4:src/server.c:3580-3585). A monitor that starts while the command
  * is blocked never sees it. Only the command's own park counts: a policy's
- * (CLIENT PAUSE) postpones a command that has not run yet. `onRerun` is told
- * when a ready key, not a timeout or CLIENT UNBLOCK, makes it run again.
+ * (CLIENT PAUSE) postpones a command that has not run yet. `rerun.onRerun` is
+ * told when a ready key, not a timeout or CLIENT UNBLOCK, makes it run again,
+ * unless `rerun.refuse` has an error for it.
  */
 function withMonitorFedAtPark(
   plan: CommandPlan,
   ctx: RedisExecutionContext,
   monitor: MonitorDispatch,
-  onRerun: () => void,
+  rerun: {
+    onRerun: () => void
+    refuse: () => RedisCommandError | undefined
+  },
 ): RedisExecutionContext {
   const ctxPark: ParkHandler = request => ctx.park(request)
   const slotWait = monitor.slotStats?.watchPark(ctxPark) ?? ctxPark
@@ -664,14 +694,21 @@ function withMonitorFedAtPark(
     if (
       woken !== null &&
       ctx.session.attributes.blockedCommands.size > 0 &&
-      ctx.server.profile.has('blocking.reexecute-on-wake')
+      ctx.server.profile.has('blocking.reexecute-on-wake') &&
+      !rerun.refuse()
     ) {
-      onRerun()
+      rerun.onRerun()
     }
     return woken
   }
+  const refuseRerun = (): RedisCommandError | undefined => {
+    const refusal = rerun.refuse()
+    if (refusal) monitor.stats?.refusedOnRerun()
+    return refusal
+  }
   return Object.create(ctx, {
     park: { value: park, enumerable: true, writable: true, configurable: true },
+    refuseRerun: { value: refuseRerun, enumerable: true, configurable: true },
   }) as RedisExecutionContext
 }
 

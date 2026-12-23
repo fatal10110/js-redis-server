@@ -7,12 +7,7 @@ import type {
   RedisClientSession,
   RedisExecutionContext,
 } from '../core/redis-context'
-import {
-  NoAuthError,
-  RedisCommandError,
-  UnknownSubcommandError,
-  errors,
-} from '../core/redis-error'
+import { NoAuthError, RedisCommandError, errors } from '../core/redis-error'
 import { RedisResult } from '../core/redis-result'
 import { RedisValue } from '../core/redis-value'
 import {
@@ -29,14 +24,11 @@ import {
   verbatimText,
 } from './helpers'
 import { commandSubcommandInfo } from './introspection'
-import {
-  aclHelpLines,
-  clientHelpLines,
-  slowlogHelpLines,
-} from './container-help'
+import { clientHelpLines, slowlogHelpLines } from './container-help'
 import { isClientBlocked, unblockClient } from './blocking'
 import { resetClientReplyMode, setClientReplyMode } from '../core/client-reply'
 import { findClientById } from '../core/client-id'
+import { DEFAULT_ACL_USER, type AclUser } from '../state/acl-users'
 import type { ClientPauseMode } from '../state/client-pause'
 import type { ClientTrackingTable } from '../state/client-tracking'
 import type { RedisDataValue, StoredView } from '../state/data-types'
@@ -367,7 +359,7 @@ function formatClientLine(
   session: RedisClientSession,
   profile: CompatibilityProfile,
   tracking: ClientTrackingTable,
-): string {
+): Buffer {
   const { name, libraryName, libraryVersion } = session.attributes
   const redis7 = profile.has('client.list.redis7-fields')
   const fields = [
@@ -406,7 +398,7 @@ function formatClientLine(
     'tot-mem=0',
     'events=r',
     `cmd=${session.lastCommand ?? 'NULL'}`,
-    'user=default',
+    `user=${session.user.name}`,
     `redir=${clientTrackingRedirect(session, tracking)}`,
   )
   if (redis7) {
@@ -425,7 +417,8 @@ function formatClientLine(
     fields.push('tot-net-in=0', 'tot-net-out=0', 'tot-cmds=0')
   }
 
-  return `${fields.join(' ')}\n`
+  // The user's name is bytes held as latin1; the rest is ASCII.
+  return Buffer.from(`${fields.join(' ')}\n`, 'latin1')
 }
 
 /**
@@ -578,7 +571,7 @@ type ClientConditions = {
   addr?: string
   laddr?: string
   type?: ClientType
-  user?: string
+  user?: AclUser
   name?: Buffer
   libraryName?: Buffer
   libraryVersion?: Buffer
@@ -849,9 +842,9 @@ function parseClientFilter(
     }
 
     if (option === 'user') {
-      const user = value.toString()
-      if (user !== DEFAULT_ACL_USER) {
-        throw new RedisCommandError(`No such user '${user}'`)
+      const user = ctx.server.acl.get(value.toString('latin1'))
+      if (!user) {
+        throw errors.noSuchUser(value)
       }
       conditions.user = user
       continue
@@ -1009,8 +1002,7 @@ function clientConditionResults(
   if (addr !== undefined) results.push(clientPeerAddress(session) === addr)
   if (laddr !== undefined) results.push(clientLocalAddress(session) === laddr)
   if (type !== undefined) results.push(clientType(session) === type)
-  // The only user there is, so every client is logged in as it.
-  if (user !== undefined) results.push(user === DEFAULT_ACL_USER)
+  if (user !== undefined) results.push(session.user === user)
   if (conditions.name !== undefined) {
     results.push(clientAttributeEquals(name, conditions.name))
   }
@@ -1122,44 +1114,20 @@ function helloNoAuthMessage(profile: CompatibilityProfile): string {
 }
 
 /**
- * The only user this server knows about. Redis' `requirepass` is the password of
- * the built-in `default` user; without an ACL system (no `ACL SETUSER`) it is
- * the sole valid username — any other is rejected with WRONGPASS. Replace this
- * constant with a real user lookup if/when ACL support lands.
- */
-const DEFAULT_ACL_USER = 'default'
-
-/**
- * Authenticate `username`/`password` against the server's `requirepass` (the
- * two-argument `AUTH <user> <pass>` / `HELLO ... AUTH <user> <pass>` form). On
- * success the session is marked authenticated.
- *
- *  - With `requirepass` set: only `default` + the matching password succeeds;
- *    anything else is WRONGPASS.
- *  - Without `requirepass`: the `default` user is `nopass`, so any password for
- *    `default` succeeds (no-op); any other username is WRONGPASS.
+ * Log the connection in as `username`: the two-argument `AUTH <user> <pass>`
+ * and `HELLO ... AUTH <user> <pass>`. An unknown user, one that is off and a
+ * wrong password are all WRONGPASS; a `nopass` user takes any password.
  */
 function authenticateUser(
   ctx: RedisExecutionContext,
-  username: string,
+  username: Buffer,
   password: Buffer,
 ): void {
-  if (!ctx.server.requirepass) {
-    if (username !== DEFAULT_ACL_USER) {
-      throw errors.wrongPass()
-    }
-    ctx.session.setAuthenticated(true)
-    return
-  }
-
-  if (
-    username !== DEFAULT_ACL_USER ||
-    !password.equals(ctx.server.defaultUserPassword)
-  ) {
+  const user = ctx.server.acl.get(username.toString('latin1'))
+  if (!user?.accepts(password)) {
     throw errors.wrongPass()
   }
-
-  ctx.session.setAuthenticated(true)
+  ctx.session.logIn(user)
 }
 
 /**
@@ -1178,7 +1146,7 @@ function parseHelloOptions(
   args: readonly Buffer[],
 ): { pendingName?: Buffer } {
   const collect = ctx.server.profile.has('hello.setname-after-auth')
-  let credentials: { username: string; password: Buffer } | undefined
+  let credentials: { username: Buffer; password: Buffer } | undefined
   let pendingName: Buffer | undefined
 
   for (let i = 0; i < args.length; i++) {
@@ -1189,7 +1157,7 @@ function parseHelloOptions(
         throw errors.helloOptionSyntax(args[i])
       }
 
-      const username = args[i + 1].toString()
+      const username = args[i + 1]
       const password = args[i + 2]
       if (collect) {
         credentials = { username, password }
@@ -1626,7 +1594,7 @@ export const clientCommand = defineCommand({
           ctx.server.clientTracking,
         ),
       )
-      return verbatimText(lines.join(''))
+      return verbatimText(Buffer.concat(lines))
     }
 
     if (subcommand === 'tracking') {
@@ -1790,14 +1758,14 @@ export const authCommand = defineCommand({
     // Single-arg AUTH targets the default user. When no password is configured
     // Redis answers with a dedicated hint instead of authenticating.
     if (args.args.length === 1) {
-      if (!ctx.server.requirepass) {
+      if (ctx.server.acl.defaultUser.state.nopass) {
         throw errors.noPasswordConfigured()
       }
-      authenticateUser(ctx, DEFAULT_ACL_USER, args.args[0])
+      authenticateUser(ctx, Buffer.from(DEFAULT_ACL_USER), args.args[0])
       return ok()
     }
 
-    authenticateUser(ctx, args.args[0].toString(), args.args[1])
+    authenticateUser(ctx, args.args[0], args.args[1])
     return ok()
   },
 })
@@ -1828,7 +1796,7 @@ export const resetCommand = defineCommand({
     ctx.session.selectDatabase(0)
     ctx.session.setProtocolVersion(2)
     ctx.session.setClusterReadOnly(false)
-    ctx.session.setAuthenticated(!ctx.server.requirepass)
+    ctx.session.resetUser()
     return simpleString('RESET')
   },
 })
@@ -1855,89 +1823,6 @@ export const lastsaveCommand = defineCommand({
   flags: ['readonly', 'fast'],
   keys: () => [],
   execute: (_args, ctx) => integer(ctx.server.persistence.lastSave),
-})
-
-export const aclCommand = defineCommand({
-  name: 'acl',
-  schema: t.object({
-    // Raw bytes, not `t.string()`: the unknown-subcommand reply echoes the
-    // name the client sent, and a UTF-8 decode here would lose its bytes.
-    subcommand: t.bulk(),
-    args: t.variadic(t.bulk()),
-  }),
-  flags: ['admin', 'noscript'],
-  introspection: {
-    subcommands: [
-      commandSubcommandInfo('acl|whoami', 2),
-      commandSubcommandInfo('acl|dryrun', -4),
-      commandSubcommandInfo('acl|help', 2),
-    ],
-  },
-  keys: () => [],
-  execute: (args, ctx) => {
-    const subcommand = asciiLowerCase(args.subcommand.toString())
-
-    if (subcommand === 'whoami') {
-      expectSubcommandArgCount(
-        'ACL',
-        args.subcommand,
-        args.args,
-        0,
-        ctx.server.profile,
-      )
-      return bulk(Buffer.from(DEFAULT_ACL_USER))
-    }
-
-    if (subcommand === 'dryrun') {
-      if (!ctx.server.profile.has('acl.dryrun')) {
-        throw unknownSubcommandError('ACL', args.subcommand, ctx.server.profile)
-      }
-
-      expectSubcommandArgCount(
-        'ACL',
-        args.subcommand,
-        args.args,
-        { min: 2 },
-        ctx.server.profile,
-      )
-
-      const username = args.args[0].toString()
-      if (username !== DEFAULT_ACL_USER) {
-        throw new RedisCommandError(`User '${username}' not found`)
-      }
-
-      const command = args.args[1]
-      if (!ctx.executor.getCommandDefinition(command.toString())) {
-        throw new RedisCommandError(`Command '${command.toString()}' not found`)
-      }
-      try {
-        ctx.executor.plan(command, args.args.slice(2))
-      } catch (err) {
-        // A 7.0+ lookup resolves `command|subcommand` as one name, so an
-        // unknown subcommand is an unknown command here too (acl.c).
-        if (err instanceof UnknownSubcommandError) {
-          throw new RedisCommandError(
-            `Command '${command.toString()}' not found`,
-          )
-        }
-        throw err
-      }
-      return ok()
-    }
-
-    if (subcommand === 'help') {
-      expectSubcommandArgCount(
-        'ACL',
-        args.subcommand,
-        args.args,
-        0,
-        ctx.server.profile,
-      )
-      return helpReply(aclHelpLines(ctx.server.profile), ctx.server.profile)
-    }
-
-    throw unknownSubcommandError('ACL', args.subcommand, ctx.server.profile)
-  },
 })
 
 export const slowlogCommand = defineCommand({
@@ -2111,7 +1996,6 @@ export const connectionCommands = [
   resetCommand,
   timeCommand,
   lastsaveCommand,
-  aclCommand,
   slowlogCommand,
   shutdownCommand,
 ]

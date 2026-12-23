@@ -27,7 +27,8 @@ shapes; see the gate matrix in [Compatibility Profiles](API.md#compatibility-pro
 
 > With no `requirepass` configured the default user is `nopass`: single-arg
 > `AUTH` returns the "no password configured" error, while `AUTH default <pass>`
-> is a no-op `OK` (any other username is `WRONGPASS`). When `requirepass` is set,
+> is a no-op `OK`. `AUTH <user> <pass>` also logs in as a user made with
+> [`ACL SETUSER`](#16-acl-commands). When `requirepass` is set,
 > connections start unauthenticated and every command except `AUTH`/`HELLO`/
 > `RESET`/`QUIT` is rejected with `NOAUTH Authentication required.` until a
 > correct `AUTH` (or `HELLO ... AUTH`) succeeds (`EXEC` with `EXECABORT
@@ -915,16 +916,27 @@ Redis 7.0+, so the `redis-6.2` profile rejects it.
 
 ## 16. ACL Commands
 
-The auth system (`requirepass` / `AUTH`) is functional for the built-in
-`default` user. The full multi-user ACL rule engine is not implemented.
+Users are kept per server (each node of a cluster has its own) and enforced for
+every command: a call its user may not make is `-NOPERM`, also when it is
+queued, again at `EXEC`, and from a script. A command `CLIENT PAUSE` held back
+is checked again when it goes on, and from 7.2 a blocked one when a key wakes
+it. Rules cover commands, categories,
+subcommands and first arguments, keys (`~`, and from 7.0 `%R~` / `%W~`),
+channels (`&`), passwords and, from 7.0, `(...)` selectors.
 
-- [x] `ACL WHOAMI` - Return the username of the current connection (`default`)
-- [x] `ACL DRYRUN username command [arg ...]` - Validate whether the built-in `default` user can run a syntactically valid command
-- [ ] `ACL LIST` - List all user accounts in the ACL config format
-- [ ] `ACL USERS` - Return a list of all usernames
-- [ ] `ACL GETUSER username` - Return the full ACL definition for a user
-- [ ] `ACL SETUSER username [rule ...]` - Create or modify a user and set rules
-- [ ] `ACL DELUSER username [username ...]` - Delete one or more users
+`requirepass` is the password of the `default` user. `ACL SETUSER default`
+changes who can log in, but not what `CONFIG GET requirepass` answers. Before
+Redis 7.2 the server works out the command rules it reports from the commands a
+user may run; real servers then print single commands in an arbitrary order, the
+mock in a fixed one.
+
+- [x] `ACL WHOAMI` - Return the username of the current connection
+- [x] `ACL DRYRUN username command [arg ...]` - Say whether a user can run a command, without running it (7.0+)
+- [x] `ACL LIST` - List all user accounts in the ACL config format
+- [x] `ACL USERS` - Return a list of all usernames
+- [x] `ACL GETUSER username` - Return the full ACL definition for a user
+- [x] `ACL SETUSER username [rule ...]` - Create or modify a user and set rules, all of them or none
+- [x] `ACL DELUSER username [username ...]` - Delete one or more users and close their connections
 - [ ] `ACL CAT [category]` - List ACL categories or the commands in a given category
 - [ ] `ACL LOG [count | RESET]` - Return or clear the ACL security-event log
 - [ ] `ACL SAVE` - Save the current ACL rules to the `aclfile`

@@ -62,8 +62,7 @@ export class Resp2SessionAdapter {
       // Live as well: AUTH lifts the unauthenticated request caps and RESET
       // puts them back, from the very next request header.
       authRequired: () =>
-        Boolean(this.session.server.requirepass) &&
-        !this.session.isAuthenticated,
+        this.session.server.acl.authRequired && !this.session.isAuthenticated,
     })
   }
 

@@ -20,6 +20,7 @@ import {
   isSelfSortPattern,
   sortPatternWildcardIndex,
 } from '../core/sort-patterns'
+import { aclReadsEveryKey } from '../core/acl-check'
 import { sortGetKeys, sortRoGetKeys } from '../core/key-specs'
 import { assertSortPatternAllowed } from '../core/sort-cluster-guard'
 import type { ExpirationState, RedisDatabase } from '../state'
@@ -724,6 +725,7 @@ function scanSortOptions(
   ctx: RedisExecutionContext,
 ): SortOptions {
   const { key, options } = args
+  const command = allowStore ? 'sort' : 'sort_ro'
   const scanned: SortOptions = {
     desc: false,
     alpha: false,
@@ -767,14 +769,14 @@ function scanSortOptions(
       if (isConstantSortPattern(pattern)) {
         scanned.dontsort = true
       } else {
-        assertSortPatternAllowed(ctx, 'BY', pattern, key)
+        assertSortReads(ctx, command, 'BY', pattern, key)
       }
       continue
     }
 
     if (option === 'GET' && remaining >= 1) {
       const pattern = options[++j]!
-      assertSortPatternAllowed(ctx, 'GET', pattern, key)
+      assertSortReads(ctx, command, 'GET', pattern, key)
       scanned.get.push(pattern)
       continue
     }
@@ -783,6 +785,22 @@ function scanSortOptions(
   }
 
   return scanned
+}
+
+/** The checks SORT makes as its option scan reaches a BY or GET pattern. */
+function assertSortReads(
+  ctx: RedisExecutionContext,
+  command: 'sort' | 'sort_ro',
+  option: 'BY' | 'GET',
+  pattern: Buffer,
+  key: Buffer,
+): void {
+  assertSortPatternAllowed(ctx, option, pattern, key)
+  if (!aclReadsEveryKey(ctx.session.user, command, ctx.server.profile)) {
+    throw new RedisCommandError(
+      `${option} option of SORT denied due to insufficient ACL permissions.`,
+    )
+  }
 }
 
 // The source's type travels with its elements so the rest of SORT never looks
