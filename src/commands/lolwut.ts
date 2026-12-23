@@ -3,7 +3,7 @@ import { defineCommand } from '../core/command-definition'
 import { t } from '../core/command-schema'
 import type { CompatibilityProfile } from '../core/compatibility'
 import { formatTwoDecimals } from '../core/double-format'
-import { parseLongDoubleToken } from '../core/long-double-token'
+import { parseLongDoubleMagnitude } from '../core/long-double-token'
 import { errors, RedisCommandError } from '../core/redis-error'
 import type { RedisResult } from '../core/redis-result'
 import {
@@ -73,8 +73,10 @@ function schotter(
     Math.fround(Math.fround(side * squaresPerColumn) + padding * 2),
   )
   const row = `${'\u2800'.repeat(columns)}\n`
+  // `renderCanvas()` ends no line whose first dot row is the canvas's last.
+  const blankLine = height % 4 === 1 ? '' : '\n'
   return verbatimText(
-    `${row.repeat(Math.ceil(height / 4))}\nGeorg Nees - schotter, plotter on paper, 1968. ${signature(profile)}`,
+    `${row.repeat(Math.ceil(height / 4))}${blankLine}Georg Nees - schotter, plotter on paper, 1968. ${signature(profile)}`,
   )
 }
 
@@ -127,7 +129,7 @@ function juliaSet(
 }
 
 function juliaConstant(token: Buffer | undefined): number {
-  const value = token ? parseLongDoubleToken(token) : Math.random() * 2 - 1
+  const value = token ? parseLongDoubleMagnitude(token) : Math.random() * 2 - 1
   if (value === undefined) throw errors.expectedFloat()
   return Math.fround(value)
 }

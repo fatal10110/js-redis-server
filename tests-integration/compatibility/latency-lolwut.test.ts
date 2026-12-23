@@ -241,18 +241,21 @@ describe(`LATENCY and LOLWUT (${testRunner.getBackendName()}, ${profile})`, () =
     })
 
     test('VERSION 5: braille art of the size asked for', async () => {
-      for (const [args, columns, rows] of [
+      for (const [args, columns, rows, blankLine = '\\n'] of [
         [[], 66, 49],
         [['4', '1', '2'], 4, 3],
         [['4', '1', '2', 'ignored'], 4, 3],
         [['0', '0', '0'], 1, 1],
         [['1001', '201', '201'], 1000, 500],
+        // One dot row in the last line of the canvas: no blank line after it.
+        [['1', '2', '1'], 1, 1, ''],
+        [['3', '7', '5'], 3, 2, ''],
       ] as const) {
         assert.match(
           await text('LOLWUT', 'VERSION', '5', ...args),
           new RegExp(
-            `^([\u2800-\u28ff]{${columns}}\\n){${rows}}` +
-              `\\nGeorg Nees - schotter, plotter on paper, 1968\\. ${escapeRegExp(serverLine())}$`,
+            `^([\u2800-\u28ff]{${columns}}\\n){${rows}}${blankLine}` +
+              `Georg Nees - schotter, plotter on paper, 1968\\. ${escapeRegExp(serverLine())}$`,
           ),
           args.join(' '),
         )
@@ -317,6 +320,14 @@ describe(`LATENCY and LOLWUT (${testRunner.getBackendName()}, ${profile})`, () =
           [['VERSION', '90', '0', '0', '0', '0'], ['@'], '0.00 + 0.00'],
           [['1', '1', '-0.125', 'inf'], [' '], '-0.12 + inf'],
           [['1', '1', '-0', '0'], ['@'], '-0.00 + 0.00'],
+          // Past the `double` range, within the `long double` one.
+          [
+            ['8', '4', '1e400', '0'],
+            ['        ', '        ', '        ', '        '],
+            'inf + 0.00',
+          ],
+          [['1', '1', '0', '-1e4000'], [' '], '0.00 + -inf'],
+          [['1', '1', '0x1p1030', '0'], [' '], 'inf + 0.00'],
         ] as const) {
           await assertVerbatim(['LOLWUT', ...args], julia([...rows], constant))
         }
@@ -349,6 +360,10 @@ describe(`LATENCY and LOLWUT (${testRunner.getBackendName()}, ${profile})`, () =
         )
         assert.strictEqual(
           await send('LOLWUT', '1', '1', '1', 'x'),
+          NOT_A_FLOAT,
+        )
+        assert.strictEqual(
+          await send('LOLWUT', '1', '1', '1e5000', '0'),
           NOT_A_FLOAT,
         )
       },
