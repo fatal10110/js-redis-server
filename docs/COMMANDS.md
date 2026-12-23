@@ -752,8 +752,9 @@ Known differences from Redis:
 - A library runs again on every `FCALL`, because the Lua engine cannot keep a
   function between two calls: what it stores in its own locals (a counter, a
   cache) starts over each time ([#694](https://github.com/fatal10110/js-redis-server/issues/694)).
-- A library that never finishes loading is not stopped after 500 ms (`FUNCTION
-  LOAD timeout`).
+- A library that never finishes loading is refused with Redis's `FUNCTION LOAD
+  timeout`, but after 10 million Lua instructions (about 0.1 s) instead of
+  500 ms.
 - Assigning to `redis` itself while the library loads is not refused, and the
   `KEYS` / `ARGV` a function must not see are still reachable through `_G`.
 - `FUNCTION DUMP` returns a payload only this server can restore.

@@ -913,7 +913,8 @@ metadata (`line`, `sha`, and a `kind` for its own errors, `compile` for a
 script that is not valid Lua); [`renderScriptError`](../src/core/lua-runtime.ts)
 turns it into the profile's wire form. The host callback also receives the
 calling Lua frame, which Redis 6.2's script-level rejections name
-(`@user_script: <line>: `).
+(`@user_script: <line>: `). What a 6.2 script `print`s goes to stderr
+(`withPrintOnStderr`), not to the stdout of the process that runs the tests.
 
 `EVAL`/`EVALSHA`/`SCRIPT LOAD`/`SCRIPT EXISTS`/`SCRIPT FLUSH` are implemented in
 [`src/commands/scripts.ts`](../src/commands/scripts.ts); compiled scripts live
