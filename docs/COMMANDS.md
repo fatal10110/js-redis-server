@@ -950,8 +950,8 @@ or `RESTORE` can be counted, extended and merged.
 - [x] `PFADD key [element ...]` - Add elements to the HyperLogLog
 - [x] `PFCOUNT key [key ...]` - Return the approximated cardinality. With one key, a count computed anew is stored in the value, which dirties `WATCH`
 - [x] `PFMERGE destkey [sourcekey ...]` - Merge multiple HyperLogLogs into one
-- [ ] `PFDEBUG subcommand key` - Internal debug subcommand
-- [ ] `PFSELFTEST` - Run an internal self-test
+- [x] `PFDEBUG GETREG|DECODE|ENCODING|TODENSE key` - Internal debug subcommands: the registers, the sparse opcodes, the encoding, a conversion to the dense one. `PFDEBUG SIMD ON|OFF` (Redis 8.0+ / Valkey 8.1+) only changes its own reply
+- [x] `PFSELFTEST` - Internal self-test; answers `OK` without testing anything
 
 ## 19. Geo Commands
 

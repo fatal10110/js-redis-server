@@ -1405,6 +1405,13 @@ export const REDIS_80: Readonly<Record<string, CommandTableEntry>> = {
       },
     ],
   },
+  pfdebug: {
+    flags: ['write', 'denyoom', 'admin'],
+    categories: ['@write', '@hyperloglog', '@admin', '@slow', '@dangerous'],
+    keySpecs: [
+      { flags: ['RW', 'access'], beginSearchIndex: 2, lastKey: 0, keyStep: 1 },
+    ],
+  },
   pfmerge: {
     flags: ['write', 'denyoom'],
     categories: ['@write', '@hyperloglog', '@slow'],
@@ -1417,6 +1424,10 @@ export const REDIS_80: Readonly<Record<string, CommandTableEntry>> = {
       },
       { flags: ['RO', 'access'], beginSearchIndex: 2, lastKey: -1, keyStep: 1 },
     ],
+  },
+  pfselftest: {
+    flags: ['admin'],
+    categories: ['@hyperloglog', '@admin', '@slow', '@dangerous'],
   },
   ping: {
     flags: ['fast'],

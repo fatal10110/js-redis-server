@@ -239,6 +239,8 @@ export type FeatureId =
   | 'cluster.flushslot'
   | 'cluster.replicate-no-one'
   | 'geosearch.bypolygon'
+  | 'pfdebug.simd'
+  | 'pfdebug.fixed-arity'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

@@ -206,7 +206,9 @@ export {
   hyperloglogCommands,
   pfaddCommand,
   pfcountCommand,
+  pfdebugCommand,
   pfmergeCommand,
+  pfselftestCommand,
 } from './hyperloglog'
 export {
   discardCommand,
