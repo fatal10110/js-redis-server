@@ -383,7 +383,9 @@ entries.
 The *curated* methods on the node-redis facade
 are protocol-independent where node-redis' own `transformReply` is: `hGetAll()`
 returns an object at RESP2 as well, because the real client builds that object
-from the flat array itself. The facade's raw paths follow the table:
+from the flat array itself. As there, the configured `RESP` picks the
+`transformReply`, so a raw `HELLO` afterwards makes such a method misread its
+reply; pass `RESP` instead. The facade's raw paths follow the table:
 `sendCommand()`, `eval()` (real node-redis gives `EVAL` no `transformReply`),
 and `multi().addCommand(…).exec()`.
 
