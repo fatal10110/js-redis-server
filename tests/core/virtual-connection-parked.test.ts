@@ -5,7 +5,7 @@ import {
   RedisServerState,
   createRedisCommandExecutor,
 } from '../../src/internal'
-import { isClientBlocked } from '../../src/commands/blocking'
+import { isClientBlocked } from '../../src/core/client-info'
 import { createVirtualConnection } from '../../src/core/transports/virtual-connection'
 import { commandFrame } from '../shared-test-helpers'
 

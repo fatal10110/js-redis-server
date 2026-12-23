@@ -9,7 +9,7 @@ import { nodePolyfills } from 'vite-plugin-node-polyfills'
 // set, whose `crypto-browserify` drags `elliptic`, `bn.js` and curve tables
 // into the Pages artifact (#393). The Buffer/process/global *globals* are
 // injected regardless of `include`. The graph's only other builtin, crypto
-// (`createHash('sha1')`), goes to the small ./crypto-shim.ts below instead.
+// (`createHash('sha1')`, `randomBytes`), goes to the small ./crypto-shim.ts below instead.
 //
 // `lua-redis-wasm` ≥1.4 ships a browser build with no `node:*` imports
 // (resolved via its `browser` export condition), and main.ts points its WASM +
@@ -78,7 +78,7 @@ export default defineConfig({
   plugins: [stripBundledLuaAssets, nodePolyfills({ include: ['buffer'] })],
   resolve: {
     alias: {
-      // Sync SHA-1 only; see crypto-shim.ts. Anything else from crypto throws.
+      // Sync SHA-1 and randomBytes only; see crypto-shim.ts. Anything else from crypto throws.
       'node:crypto': abs('./crypto-shim.ts'),
       crypto: abs('./crypto-shim.ts'),
       'vite-plugin-node-polyfills/shims/buffer': shim('buffer'),

@@ -1,7 +1,7 @@
 import { test, describe } from 'node:test'
 import assert from 'node:assert'
 import nodeCrypto from 'node:crypto'
-import shim, { createHash } from './crypto-shim'
+import shim, { createHash, randomBytes } from './crypto-shim'
 
 const nodeSha1 = (data: string | Buffer) =>
   nodeCrypto.createHash('sha1').update(data).digest('hex')
@@ -56,5 +56,15 @@ describe('crypto shim sha1', () => {
 
   test('rejects any other algorithm loudly', () => {
     assert.throws(() => createHash('md5'), /unsupported hash md5/)
+  })
+})
+
+describe('crypto shim randomBytes', () => {
+  test('gives a Buffer of that many bytes, different every time', () => {
+    const bytes = randomBytes(512)
+    assert.ok(Buffer.isBuffer(bytes))
+    assert.strictEqual(bytes.length, 512)
+    assert.match(bytes.toString('hex'), /^[0-9a-f]{1024}$/)
+    assert.notDeepStrictEqual(randomBytes(512), bytes)
   })
 })

@@ -254,7 +254,8 @@ a command, key or channel the session's user
 when it is sent, again when `EXEC` replays it, and again when a waiting command
 goes on (`refuseRerun`: held back by `CLIENT PAUSE`, or from 7.2 blocked and
 woken by a key; the Lua runtime makes the same check for `redis.call`, with its
-own wording), and cluster
+own wording; each refusal, and each failed AUTH, goes in the server's
+[`AclLog`](../src/state/acl-log.ts), which `ACL LOG` lists), and cluster
 routing must validate (and possibly redirect/reject) **before** a command is
 queued into a transaction — exactly like real Redis Cluster refuses a `MOVED`
 key, or a command whose own keys span slots, at queue time. Queued commands

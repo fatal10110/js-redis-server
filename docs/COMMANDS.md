@@ -937,11 +937,11 @@ mock in a fixed one.
 - [x] `ACL GETUSER username` - Return the full ACL definition for a user
 - [x] `ACL SETUSER username [rule ...]` - Create or modify a user and set rules, all of them or none
 - [x] `ACL DELUSER username [username ...]` - Delete one or more users and close their connections
-- [ ] `ACL CAT [category]` - List ACL categories or the commands in a given category
-- [ ] `ACL LOG [count | RESET]` - Return or clear the ACL security-event log
-- [ ] `ACL SAVE` - Save the current ACL rules to the `aclfile`
-- [ ] `ACL LOAD` - Reload ACL rules from the `aclfile`
-- [ ] `ACL GENPASS [bits]` - Generate a pseudo-random hex password
+- [x] `ACL CAT [category]` - List ACL categories or the commands in a given category (not those of the modules bundled with the Redis 8.0 image)
+- [x] `ACL LOG [count | RESET]` - Return or clear the log of refused commands, keys, channels and logins, up to `acllog-max-len` entries
+- [x] `ACL SAVE` - Always the error of a server without an `aclfile`: one cannot be configured
+- [x] `ACL LOAD` - The same error
+- [x] `ACL GENPASS [bits]` - Generate a pseudo-random hex password
 - [x] `ACL HELP`
 
 ## 17. Bitmap Commands

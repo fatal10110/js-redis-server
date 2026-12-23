@@ -21,15 +21,6 @@ import { parseInt64Token } from './helpers'
 const MAX_TIMER_DELAY_MS = 2 ** 31 - 1
 
 /**
- * Whether `session` is parked in a blocking command (BLPOP, XREAD BLOCK, ...):
- * the clients real Redis flags `CLIENT_BLOCKED` (`flags=b` in CLIENT LIST,
- * counted by INFO's `blocked_clients`).
- */
-export function isClientBlocked(session: RedisClientSession): boolean {
-  return session.attributes.blockedCommands.size > 0
-}
-
-/**
  * CLIENT UNBLOCK: end the wait of a client blocked on keys, `false` when it is
  * not. A client CLIENT PAUSE holds back is not blocked on keys, so it is left
  * alone, as on Valkey 9.0 (blockedClientMayTimeout, valkey@9.0.0
@@ -173,12 +164,24 @@ export async function blockOnKeys<TResult>(
   const { blockedCommands } = ctx.session.attributes
   // `null` is the timeout.
   const outcomes: Array<{ result: TResult | null } | { error: unknown }> = []
+  // Real Redis takes the client out of the blocked state before it processes
+  // the command again (unblockClientOnKey, redis@7.2.4:src/blocked.c:650), so
+  // ACL LOG quotes it unblocked. Only for the check: the command counts as
+  // blocked here until it resumes.
+  const refusalUnblocked = () => {
+    blockedCommands.delete(command)
+    try {
+      return ctx.refuseRerun?.()
+    } finally {
+      blockedCommands.add(command)
+    }
+  }
   const command: BlockedCommand = {
     serve(key) {
       // Woken, then killed: a client that is gone takes nothing.
       if (outcomes.length > 0 || ctx.signal.aborted) return
       if (type !== undefined && db.getType(key) !== type) return
-      const refusal = reexecutes ? ctx.refuseRerun?.() : undefined
+      const refusal = reexecutes ? refusalUnblocked() : undefined
       if (refusal) {
         outcomes.push({ error: refusal })
         return

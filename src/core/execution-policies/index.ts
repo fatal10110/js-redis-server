@@ -59,11 +59,13 @@ export interface ExecutionPolicy {
    * Runs when the server processes a waiting command again: one CLIENT PAUSE
    * held back, or, from 7.2, a blocked one that a ready key woke
    * (`blocking.reexecute-on-wake`). The error of a check that refuses it now,
-   * which the command then gets instead of running.
+   * which the command then gets instead of running. With `peek` the caller
+   * only asks: the refusal is not recorded (`ACL LOG`).
    */
   refuseRerun?(
     plan: CommandPlan,
     ctx: RedisExecutionContext,
+    peek?: boolean,
   ): RedisCommandError | undefined
 }
 

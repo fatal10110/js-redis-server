@@ -250,9 +250,12 @@ function cString(value: Buffer, precision: number): Buffer {
   return value.subarray(0, Math.min(end, precision))
 }
 
-/** A client argument as `addReplyErrorFormat`'s `%s` puts it in the reply. */
-function echoed(value: Buffer): Buffer {
-  return Buffer.from(cString(value, value.length)).map(byte =>
+/**
+ * A client argument as `addReplyErrorFormat`'s `%s` (`%.<precision>s`) puts
+ * it in the reply.
+ */
+function echoed(value: Buffer, precision = value.length): Buffer {
+  return Buffer.from(cString(value, precision)).map(byte =>
     byte === 0x0d || byte === 0x0a ? 0x20 : byte,
   ) as Buffer
 }
@@ -309,6 +312,30 @@ export const errors = Object.freeze({
         ]),
       ),
     ),
+  /** ACL CAT with a name that is no category. */
+  unknownAclCategory: (name: Buffer, profile: CompatibilityProfile) =>
+    new RedisCommandError(
+      textOrBytes(
+        Buffer.concat([
+          Buffer.from("Unknown category '"),
+          echoed(name, profile.has('acl.cat-name-limit') ? 128 : undefined),
+          Buffer.from("'"),
+        ]),
+      ),
+    ),
+  /** ACL SAVE / LOAD: `aclfile` is a startup setting this server has not. */
+  noAclFile: (profile: CompatibilityProfile) => {
+    const [instance, file, users] = profile.has('acl.valkey-file-wording')
+      ? ['This instance', 'a configuration file', 'the configuration']
+      : [
+          'This Redis instance',
+          'a Redis configuration file',
+          'the Redis configuration',
+        ]
+    return new RedisCommandError(
+      `${instance} is not configured to use an ACL file. You may want to specify users via the ACL SETUSER command and then issue a CONFIG REWRITE (assuming you have ${file} set) in order to store users in ${users}.`,
+    )
+  },
   /** What the user of the connection may not run (`ACL SETUSER`). */
   noPerm: (denial: AclDenial, profile: CompatibilityProfile) =>
     new RedisCommandError(latin1Text(aclDenialText(denial, profile)), 'NOPERM'),
