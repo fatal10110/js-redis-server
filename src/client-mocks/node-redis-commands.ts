@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module'
+import type { NodeRedisDecoder } from './node-redis-type-mapping'
 
 /**
  * node-redis' own command definitions, borrowed so the facade's typed command
@@ -38,6 +39,7 @@ export type NodeRedisCommandSet = {
   commands: Readonly<Record<string, NodeRedisCommandDefinition>>
   /** `BasicCommandParser`. */
   Parser: new () => NodeRedisCommandParser
+  Decoder: NodeRedisDecoder
 }
 
 let resolved: { set: NodeRedisCommandSet | undefined } | undefined
@@ -71,6 +73,9 @@ function loadCommandSet(
     const parserModule = fromRedis('@redis/client/dist/lib/client/parser') as {
       BasicCommandParser?: new () => NodeRedisCommandParser
     }
+    const { Decoder } = fromRedis('@redis/client/dist/lib/RESP/decoder') as {
+      Decoder: NodeRedisDecoder
+    }
     const commands = commandsModule.default
     const Parser = parserModule.BasicCommandParser
     if (
@@ -79,7 +84,7 @@ function loadCommandSet(
     ) {
       return undefined
     }
-    return { commands, Parser }
+    return { commands, Parser, Decoder }
   } catch {
     return undefined
   }
