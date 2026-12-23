@@ -234,6 +234,7 @@ export type FeatureId =
   | 'lolwut.redis8'
   | 'lolwut.redis8-signature'
   | 'script.show'
+  | 'client.valkey90-filters'
   | 'geosearch.bypolygon'
 
 export interface CompatibilityProfile {

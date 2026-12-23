@@ -188,6 +188,7 @@ Current profile gates:
 | `CLIENT KILL ID` `client-id should be greater than 0` (6.2: any integer, `ID 0` is no filter) | `redis-7.0+` | all |
 | `CLIENT KILL TYPE primary` | never | `valkey-8.0+` |
 | `CLIENT KILL ID id [id ...]` (several ids after one `ID`) | never | `valkey-9.0+` |
+| `CLIENT LIST` / `CLIENT KILL` filters `NAME`, `IDLE`, `FLAGS`, `DB`, `IP`, `LIB-NAME`, `LIB-VER`, `CAPA` and the `NOT-*` forms | never | `valkey-9.0+` |
 | Redis 8.0 hash-field read commands: `HGETDEL`, `HGETEX` | `redis-8.0+` | `HGETEX` from `valkey-9.0`; `HGETDEL` from Valkey 9.1.0 (no preset) |
 | Redis 8.0 hash-field write command: `HSETEX` | `redis-8.0+` | `valkey-9.0+` |
 | `COMMAND DOCS` and `COMMAND GETKEYSANDFLAGS` | `redis-7.0+` | `valkey-8.0+` |
