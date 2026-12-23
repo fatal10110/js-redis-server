@@ -1071,4 +1071,20 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // 9.0.0 (#653).
   'config.availability-zone': { valkey: '8.0.0' },
   'hello.availability-zone': { valkey: '8.1.0' },
+  // MEMORY HELP: 6.2 lacks a comma after `MALLOC-STATS`, so its description is
+  // on the same line, and does not say what SAMPLES 0 means (redis@6.2.24
+  // object.c:1319, redis@7.0.0:1491). Probed, like the MEMORY STATS fields, on
+  // redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey-server 8.0.0,
+  // 8.1.0, 9.0.0 (#336).
+  'help.memory-redis7-text': { redis: '7.0.0', valkey: '7.2.0' },
+  // MEMORY STATS (`memoryCommand()`, object.c). 7.0 added `cluster.links`,
+  // `functions.caches` and, per database, `overhead.hashtable.slot-to-keys`,
+  // which 7.4 and Valkey 8.0 dropped as they added `overhead.db.hashtable.*`,
+  // `db.dict.rehashing.count` and `allocator.muzzy`. Redis 8.0 added
+  // `replica.fullsync.buffer` and `script.VMs`, Valkey 9.0
+  // `cluster.slot_import` and `cluster.slot_export`.
+  'memory.stats-redis7-fields': { redis: '7.0.0', valkey: '7.2.0' },
+  'memory.stats-redis74-fields': { redis: '7.4.0', valkey: '8.0.0' },
+  'memory.stats-redis8-fields': { redis: '8.0.0' },
+  'memory.stats-slot-migration-fields': { valkey: '9.0.0' },
 }

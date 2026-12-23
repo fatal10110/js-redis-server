@@ -1164,6 +1164,45 @@ export const REDIS_80: Readonly<Record<string, CommandTableEntry>> = {
       { flags: ['RW', 'delete'], beginSearchIndex: 1, lastKey: 0, keyStep: 1 },
     ],
   },
+  memory: { flags: [], categories: ['@slow'] },
+  'memory|doctor': {
+    flags: [],
+    categories: ['@slow'],
+    tips: [
+      'nondeterministic_output',
+      'request_policy:all_shards',
+      'response_policy:special',
+    ],
+  },
+  'memory|help': { flags: ['loading', 'stale'], categories: ['@slow'] },
+  'memory|malloc-stats': {
+    flags: [],
+    categories: ['@slow'],
+    tips: [
+      'nondeterministic_output',
+      'request_policy:all_shards',
+      'response_policy:special',
+    ],
+  },
+  'memory|purge': {
+    flags: [],
+    categories: ['@slow'],
+    tips: ['request_policy:all_shards', 'response_policy:all_succeeded'],
+  },
+  'memory|stats': {
+    flags: [],
+    categories: ['@slow'],
+    tips: [
+      'nondeterministic_output',
+      'request_policy:all_shards',
+      'response_policy:special',
+    ],
+  },
+  'memory|usage': {
+    flags: ['readonly'],
+    categories: ['@read', '@slow'],
+    keySpecs: [{ flags: ['RO'], beginSearchIndex: 2, lastKey: 0, keyStep: 1 }],
+  },
   mget: {
     flags: ['readonly', 'fast'],
     categories: ['@read', '@string', '@fast'],
@@ -2496,6 +2535,16 @@ export const REDIS_62: CommandTableDelta = {
   lastsave: { flags: ['random', 'loading', 'stale', 'fast'] },
   lcs: null,
   lmpop: null,
+  memory: {
+    flags: ['readonly', 'random', 'movablekeys'],
+    categories: ['@read', '@slow'],
+  },
+  'memory|doctor': null,
+  'memory|help': null,
+  'memory|malloc-stats': null,
+  'memory|purge': null,
+  'memory|stats': null,
+  'memory|usage': null,
   migrate: { flags: ['write', 'random', 'movablekeys'] },
   multi: { flags: ['noscript', 'loading', 'stale', 'fast'] },
   object: {
@@ -2755,6 +2804,8 @@ export const VALKEY_90: CommandTableDelta = {
       { flags: ['RO', 'access'], beginSearchIndex: 1, lastKey: 0, keyStep: 1 },
     ],
   },
+  'memory|malloc-stats': { flags: ['loading'] },
+  'memory|purge': { flags: ['loading'] },
   'script|exists': { flags: ['noscript', 'stale'] },
   'script|flush': { flags: ['noscript', 'stale'] },
 }

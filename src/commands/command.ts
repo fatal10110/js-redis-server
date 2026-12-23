@@ -388,7 +388,12 @@ function commandKeys(
     ? introspectionFor(subcommand.introspection, profile, subcommand.name)
     : introspectionFor(definition.introspection, profile, definition.name)
   const specs = entry?.keySpecs ?? []
-  const proc = subcommand ? undefined : definition.rawKeys
+  // From 7.0 a container has none itself: its subcommands' entries know the
+  // keys (MEMORY, whose 6.2 entry has `memoryGetKeys`).
+  const container =
+    definition.introspection?.subcommands !== undefined &&
+    profile.has('error.unknown-subcommand-dispatch-timing')
+  const proc = container ? undefined : definition.rawKeys
   const range = legacyKeyRange(
     entry,
     subcommand ? undefined : definition.schema,
