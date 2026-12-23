@@ -154,11 +154,13 @@ export const restoreCommand = defineCommand({
  * RESTORE-ASKING: RESTORE with the `asking` flag, which a cluster node
  * importing the key's slot serves without a preceding ASKING (redis-cli
  * `--cluster` and MIGRATE send it to the target). Everything else is
- * RESTORE's.
+ * RESTORE's, its `restore` event included.
  */
 export const restoreAskingCommand = defineCommand({
   ...restoreSpec,
   name: 'restore-asking',
+  notifyEvent: 'restore',
+  notifyGeneric: true,
   flags: ['write', 'denyoom', 'asking'],
 })
 
