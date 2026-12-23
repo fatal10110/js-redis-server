@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert'
-import { createRequire } from 'node:module'
+import { createRequire, Module } from 'node:module'
 import type { Redis } from 'ioredis'
 import { createIoredisMock } from '../../src/client-mocks/ioredis-mock'
 
@@ -23,12 +23,12 @@ class LegacyRedis extends installed.Redis {
   static readonly AbstractConnector = installed.AbstractConnector
 }
 
-mockRequire.cache[ioredisPath] = {
-  id: ioredisPath,
+// A real `Module`: Node 22.6 reads its `path` when it is `import()`ed.
+mockRequire.cache[ioredisPath] = Object.assign(new Module(ioredisPath), {
   filename: ioredisPath,
   loaded: true,
   exports: LegacyRedis,
-} as unknown as NodeJS.Module
+})
 
 test('an ioredis with no `Redis` export is built from its default export', async () => {
   const redis = (await createIoredisMock()) as Redis
