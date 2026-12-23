@@ -1029,7 +1029,8 @@ approximate/exact similarity search. Gated behind the `redis-8.0`+ profiles
   case, an attribute that is `null` or a nested array leaves the element out, and
   so does JSON that is malformed anywhere. From 8.0.1 a real server compares the
   case, reads those values, does not decode `\uXXXX`, and may not notice a
-  malformed value it does not need.
+  malformed value it does not need. The last bit of a `**` result can differ from
+  a real server's for about 0.2% of the operands.
 - `VLINKS` is an approximation, as there is no graph to read links from: it
   always replies one level, the `2 * M` elements nearest to the given one (as
   many as level 0 of a real graph holds), nearest first. A real server draws the

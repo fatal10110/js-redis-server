@@ -1,3 +1,4 @@
+import { cPow } from '../core/c-pow'
 import { scanDoubleToken } from '../core/double-token'
 import { RedisCommandError } from '../core/redis-error'
 import { asCString } from '../core/subcommand-errors'
@@ -73,13 +74,6 @@ function equal(a: FilterValue, b: FilterValue): boolean {
   return toNumber(a) === toNumber(b)
 }
 
-/** C `pow()`, which JavaScript departs from for a base of 1 or -1. */
-function power(base: number, exponent: number): number {
-  if (base === 1) return 1
-  if (base === -1 && Math.abs(exponent) === Infinity) return 1
-  return base ** exponent
-}
-
 // ---------------------------------------------------------------------------
 // Operators
 // ---------------------------------------------------------------------------
@@ -104,7 +98,7 @@ const or: Operator = {
   arity: 2,
   apply: (a, b) => toBoolean(a) || toBoolean(b),
 }
-const pow = numeric(5, power)
+const pow = numeric(5, cPow)
 
 const OPERATORS = new Map<string, Token>([
   ['(', { kind: 'open' }],
