@@ -13,6 +13,7 @@ export type CliOptions = {
   basePort: number
   host?: string
   compatibility?: CompatibilitySpec
+  availabilityZone?: string
   help: boolean
   debug: boolean
 }
@@ -103,6 +104,15 @@ export function parseArgs(args: string[]): CliOptions {
       continue
     }
 
+    if (arg === '--availability-zone') {
+      const value = args[++i]
+      if (value === undefined) {
+        throw new Error('Missing value for --availability-zone')
+      }
+      options.availabilityZone = value
+      continue
+    }
+
     throw new Error(`Unknown argument "${arg}"`)
   }
 
@@ -175,6 +185,8 @@ General:
   --host <address>       Address to bind (default 127.0.0.1; 0.0.0.0 accepts
                          connections on every interface)
   --compat <preset>       Compatibility profile (or REDIS_COMPAT env)
+  --availability-zone <zone>
+                         Zone CONFIG GET and HELLO report (Valkey 8.0+ profiles)
   -d, --debug            Enable debug logging and error stack traces
   -h, --help             Show help
 `)
@@ -188,6 +200,7 @@ async function runSingle(options: CliOptions, logger: Logger) {
     port: options.port,
     host: options.host,
     compatibility: resolveCliCompatibility(options),
+    availabilityZone: options.availabilityZone,
     logger,
   })
   logger.info(`Single Redis server listening at ${server.getAddress()}`)
@@ -214,6 +227,7 @@ async function runCluster(options: CliOptions, logger: Logger) {
     basePort: options.basePort,
     host: options.host,
     compatibility: resolveCliCompatibility(options),
+    availabilityZone: options.availabilityZone,
     logger,
   })
 

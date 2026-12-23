@@ -210,6 +210,11 @@ export type FeatureId =
   | 'shutdown.safe'
   | 'bgsave.cancel'
   | 'persistence.scheduled-in-exec'
+  | 'config.io-threads-dynamic'
+  | 'config.io-threads-do-reads-on'
+  | 'config.io-threads-do-reads-removed'
+  | 'config.availability-zone'
+  | 'hello.availability-zone'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

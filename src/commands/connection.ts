@@ -1514,6 +1514,10 @@ export const helloCommand = defineCommand({
       [value('role'), value(ctx.nodeRole ?? 'master')],
       [value('modules'), RedisValue.array([])],
     ]
+    const { availabilityZone, profile } = ctx.server
+    if (availabilityZone !== '' && profile.has('hello.availability-zone')) {
+      fields.push([value('availability_zone'), value(availabilityZone)])
+    }
 
     if (version === 3) {
       return RedisResult.create(RedisValue.map(fields))

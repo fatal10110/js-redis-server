@@ -69,5 +69,5 @@ export {
   REDIS_CLUSTER_SLOT_COUNT,
   RedisClusterTopology,
 } from './cluster-topology'
-export type { RedisServerStateOptions } from './server-state'
+export type { RedisServerStateOptions, ServerListener } from './server-state'
 export { RedisServerState } from './server-state'
