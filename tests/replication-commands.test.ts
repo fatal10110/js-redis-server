@@ -11,8 +11,8 @@ import { buildClusterNodes } from '../src/cluster'
 // #120, #340: replication as the nodes of a cluster report it. Captured from
 // real clusters of a master and its replica: redis 6.2.14, 7.0.15, 7.2.4,
 // 7.4.4, 8.0.0 and valkey 8.0.0, 9.0.0; the replies while the replica lags from
-// a master whose replica was paused (`docker pause`), on the same versions but
-// 7.4.4. The offsets count changes here, and bytes there.
+// a master whose replica was paused (`docker pause`), on the same versions (7.4.4
+// only for blocked clients). The offsets count changes here, and bytes there.
 
 const PROFILES = [
   'redis-6.2',
@@ -26,7 +26,7 @@ const PROFILES = [
 type Profile = (typeof PROFILES)[number]
 
 const ZEROS = '0'.repeat(40)
-const LAG_MS = 60
+const LAG_MS = 200
 
 function show(value: RedisValue): string {
   switch (value.kind) {
@@ -44,6 +44,8 @@ function show(value: RedisValue): string {
       return `[${value.items.map(show).join(',')}]`
     case 'map':
       return `{${value.entries.map(pair => pair.map(show).join('=')).join(',')}}`
+    case 'null-array':
+      return 'nil'
     default:
       return JSON.stringify(value)
   }
@@ -224,6 +226,66 @@ for (const profile of PROFILES) {
 
       assert.strictEqual(await writer('WAIT', '1', '0'), ':1')
       assert.strictEqual(await replica('GET', 'k'), '"v"')
+    })
+
+    test('WAIT does not wait for what was written while the client was blocked', async () => {
+      const cluster = createCluster(profile, { lagMs: LAG_MS })
+      const writer = cluster.onMaster()
+      const blockedDuring = async (
+        command: string[],
+        write: string[],
+        clients = 1,
+      ) => {
+        const waiters = Array.from({ length: clients }, cluster.onMaster)
+        for (const waiter of waiters) {
+          await waiter('SET', 'own', 'v')
+          await waiter('WAIT', '1', '0')
+        }
+        const replies = waiters.map(waiter => waiter(...command))
+        await writer(...write)
+        const waits: string[] = []
+        for (const [index, waiter] of waiters.entries()) {
+          await replies[index]
+          waits.push(await waiter('WAIT', '1', '1'))
+        }
+        assert.strictEqual(await writer('WAIT', '1', '1'), ':0')
+        return [await Promise.all(replies), waits]
+      }
+
+      assert.deepStrictEqual(
+        await blockedDuring(['BLPOP', 'none', '0.02'], ['SET', 'k', 'v']),
+        [['nil'], [':1']],
+      )
+      assert.deepStrictEqual(
+        await blockedDuring(['WAIT', '2', '20'], ['SET', 'k', 'v']),
+        [[':1'], [':1']],
+      )
+      // Not even for the pop that served it.
+      assert.deepStrictEqual(
+        await blockedDuring(['BLPOP', 'q', '0'], ['RPUSH', 'q', 'a', 'b'], 2),
+        [
+          ['["q","a"]', '["q","b"]'],
+          [':1', ':1'],
+        ],
+      )
+      // One that did not have to block is a write like any other.
+      await writer('RPUSH', 'q', 'a')
+      const popper = cluster.onMaster()
+      assert.strictEqual(await popper('BLPOP', 'q', '0'), '["q","a"]')
+      assert.strictEqual(await popper('WAIT', '1', '1'), ':0')
+    })
+
+    test('WAIT after commands CLIENT PAUSE held back', async () => {
+      const cluster = createCluster(profile, { lagMs: LAG_MS })
+      const writer = cluster.onMaster()
+      const reader = cluster.onMaster()
+      await cluster.onMaster()('CLIENT', 'PAUSE', '20', 'ALL')
+      const written = writer('SET', 'k', 'v')
+      const read = reader('GET', 'k')
+      assert.strictEqual(await written, '+OK')
+      assert.strictEqual(await read, '"v"')
+      assert.strictEqual(await writer('WAIT', '1', '1'), ':0')
+      assert.strictEqual(await reader('WAIT', '1', '1'), before72 ? ':0' : ':1')
     })
 
     test('WAIT inside EXEC does not see the writes of the EXEC', async () => {

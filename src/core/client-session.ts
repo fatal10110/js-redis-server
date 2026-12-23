@@ -1100,6 +1100,21 @@ export class ClientSession implements RedisClientSession {
       }
     }
     holdOwnPushes()
+    // Where the server's replication offset was when the command started;
+    // undefined once it blocked. A blocked command is over for the client's
+    // offset: neither what others write meanwhile nor what serves it counts.
+    // One that CLIENT PAUSE holds back starts when it gets the turn again.
+    let startOffset: number | undefined
+    const endCallOnBlock = () => {
+      if (
+        startOffset === undefined ||
+        this.attributes.blockedCommands.size === 0
+      ) {
+        return
+      }
+      this.rememberReplicationOffset(startOffset)
+      startOffset = undefined
+    }
     const turnAccess: TurnAccess = {
       get: () => turn,
       set: nextTurn => {
@@ -1107,8 +1122,12 @@ export class ClientSession implements RedisClientSession {
         this.ownMonitorLines = nextTurn ? ownLines : null
         if (nextTurn) {
           holdOwnPushes()
+          if (startOffset !== undefined) {
+            startOffset = this.server.replication.offset
+          }
         } else {
           flushOwnPushes()
+          endCallOnBlock()
         }
       },
     }
@@ -1125,7 +1144,7 @@ export class ClientSession implements RedisClientSession {
       const ctx = this.createExecutionContext(turnAccess)
       const droppedFromStart = dropsReply(this)
       const wasInTransaction = this.sessionMode === 'transaction'
-      const { offset } = this.server.replication
+      startOffset = this.server.replication.offset
       // CLIENT REPLY OFF / SKIP drop the reply of every command processed,
       // refused ones included, as real Redis checks before writing any reply.
       result = applyClientReplyMode(
@@ -1140,8 +1159,11 @@ export class ClientSession implements RedisClientSession {
         this.clusterAskingMode = false
       }
       // Not for a command MULTI queued.
-      if (!wasInTransaction || this.sessionMode !== 'transaction') {
-        this.rememberReplicationOffset(offset)
+      if (
+        startOffset !== undefined &&
+        (!wasInTransaction || this.sessionMode !== 'transaction')
+      ) {
+        this.rememberReplicationOffset(startOffset)
       }
     } finally {
       this.lastInteraction = Date.now()
