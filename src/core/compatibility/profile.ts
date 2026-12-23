@@ -235,6 +235,9 @@ export type FeatureId =
   | 'lolwut.redis8-signature'
   | 'script.show'
   | 'client.valkey90-filters'
+  | 'cluster.slot-stats'
+  | 'cluster.flushslot'
+  | 'cluster.replicate-no-one'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

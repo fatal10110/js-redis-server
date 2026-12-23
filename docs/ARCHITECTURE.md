@@ -382,6 +382,11 @@ command unless that leaves the client in MULTI) or for an `asking`-flagged
 command (RESTORE-ASKING). EXEC routes its whole queue again before running
 it; the queued commands themselves are not routed a second time.
 
+While `cluster-slot-stats-enabled` is on (Valkey 8.0+), the policy also tells
+the executor the slot a command counts for (`CommandDispatch.slot`), and
+[`accountSlotStats`](../src/core/slot-stats-accounting.ts) adds its time and
+bytes to the node's `ClusterSlotStats`, which `CLUSTER SLOT-STATS` reads.
+
 A client's command is always planned the way MULTI queues one
 (`CommandExecutor.planForQueue` from `executeRaw`): Redis's `processCommand`
 refuses only an unknown command or a bad argument count before `call()`, and

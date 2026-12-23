@@ -433,6 +433,16 @@ const CONFIG_PARAMS: readonly ConfigParam[] = [
     immutable: true,
     current: server => (server.clusterEnabled ? 'yes' : 'no'),
   },
+  {
+    name: 'cluster-slot-stats-enabled',
+    defaultValue: 'no',
+    kind: BOOL,
+    since: 'cluster.slot-stats',
+    current: server => (server.slotStats.enabled ? 'yes' : 'no'),
+    apply: (server, value) => {
+      server.slotStats.enabled = value === 'yes'
+    },
+  },
   { name: 'daemonize', defaultValue: 'no', kind: BOOL, immutable: true },
   {
     name: 'databases',
@@ -1144,6 +1154,7 @@ function configResetStat(
 ): RedisResult {
   expectSubcommandArgCount('CONFIG', subcommand, args, 0, ctx.server.profile)
   ctx.server.rejectedConnections = 0
+  ctx.server.slotStats.resetAll()
   return ok()
 }
 

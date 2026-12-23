@@ -46,7 +46,8 @@ export function infoReplicationLines(server: RedisServerState): string[] {
   const replicas = replicasOf(server)
   const masterId = master && server.clusterNodeState(master.id)?.replication.id
   const { offset } = replication
-  const backlog = master !== undefined || replicas.length > 0
+  const backlog =
+    master !== undefined || replicas.length > 0 || replication.keepsBacklog
 
   const lines = ['# Replication', `role:${master ? 'slave' : 'master'}`]
   if (master) {
@@ -85,9 +86,9 @@ export function infoReplicationLines(server: RedisServerState): string[] {
   lines.push(
     'master_failover_state:no-failover',
     `master_replid:${masterId ?? replication.id}`,
-    `master_replid2:${'0'.repeat(40)}`,
+    `master_replid2:${replication.previous?.id ?? '0'.repeat(40)}`,
     `master_repl_offset:${offset}`,
-    'second_repl_offset:-1',
+    `second_repl_offset:${replication.previous?.endOffset ?? -1}`,
     `repl_backlog_active:${backlog ? 1 : 0}`,
     `repl_backlog_size:${valkey8 ? 10485760 : 1048576}`,
     `repl_backlog_first_byte_offset:${backlog ? 1 : 0}`,

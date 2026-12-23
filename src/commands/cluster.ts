@@ -1,4 +1,4 @@
-import { asciiLowerCase } from '../core/ascii-case'
+import { asciiLowerCase, equalsAscii } from '../core/ascii-case'
 import type { CompatibilityProfile } from '../core/compatibility'
 import {
   defineCommand,
@@ -21,6 +21,9 @@ import {
   type RedisDatabase,
   type RedisServerState,
 } from '../state'
+import { parseTimeoutMs } from './blocking'
+import { parseClusterSlot } from './cluster-slot'
+import { clusterSlotStats } from './cluster-slot-stats'
 import { parseInt64Token, unknownSubcommandError } from './helpers'
 import { subcommandSyntaxError } from '../core/subcommand-errors'
 import { commandSubcommandInfo } from './introspection'
@@ -45,6 +48,9 @@ const clusterIntrospection = {
     commandSubcommandInfo('cluster|countkeysinslot', 3),
     commandSubcommandInfo('cluster|getkeysinslot', 4),
     commandSubcommandInfo('cluster|setslot', -4),
+    commandSubcommandInfo('cluster|slot-stats', -4),
+    commandSubcommandInfo('cluster|flushslot', -3),
+    commandSubcommandInfo('cluster|replicate', -3),
   ],
 }
 
@@ -130,20 +136,33 @@ export function createClusterCommand(localNodeId: string): CommandDefinition {
               ctx.server.profile,
             )
           }
-          return clusterSetSlot(
-            args.rest,
-            topology,
-            localNodeId,
-            ctx.server.getDatabase(0),
-            ctx.server.profile,
-          )
-        default:
-          throw unknownSubcommandError(
-            'CLUSTER',
-            args.subcommand,
-            ctx.server.profile,
-          )
+          return clusterSetSlot(args.rest, topology, localNodeId, ctx.server)
+        case 'slot-stats':
+          if (ctx.server.profile.has('cluster.slot-stats')) {
+            return clusterSlotStats(args.subcommand, args.rest, ctx.server)
+          }
+          break
+        case 'flushslot':
+          if (ctx.server.profile.has('cluster.flushslot')) {
+            return clusterFlushSlot(args.subcommand, args.rest, ctx.server)
+          }
+          break
+        case 'replicate':
+          // REPLICATE <node-id>, the only form before Valkey 9.0, is not
+          // implemented.
+          if (
+            args.rest.length > 1 &&
+            ctx.server.profile.has('cluster.replicate-no-one')
+          ) {
+            return clusterReplicateNoOne(args.subcommand, args.rest, ctx.server)
+          }
+          break
       }
+      throw unknownSubcommandError(
+        'CLUSTER',
+        args.subcommand,
+        ctx.server.profile,
+      )
     },
   })
 }
@@ -325,21 +344,24 @@ function clusterSetSlot(
   rest: readonly Buffer[],
   topology: RedisClusterTopology,
   localNodeId: string,
-  db: RedisDatabase,
-  profile: CompatibilityProfile,
+  server: RedisServerState,
 ): RedisResult {
+  const { profile } = server
   if (topology.getNode(localNodeId)?.role !== 'master') {
     throw new RedisCommandError('Please use SETSLOT only with masters.')
   }
 
-  const slot = parseSlot(rest[0])
+  const slot = parseClusterSlot(rest[0])
   const action = asciiLowerCase(rest[1].toString())
   const argc = rest.length + 2
-  // Valkey 8.0+ parses optional arguments (TIMEOUT) after the action.
+  // Valkey 8.0+ takes optional arguments after the action, and reads them once
+  // the action itself is checked.
+  const optional = profile.has('cluster.setslot-extra-args-ignored')
   const fits = (expected: number) =>
-    profile.has('cluster.setslot-extra-args-ignored')
-      ? argc >= expected
-      : argc === expected
+    optional ? argc >= expected : argc === expected
+  const checkOptions = (from: number) => {
+    if (optional) checkSetSlotTimeout(rest.slice(from), profile)
+  }
   const owner = topology.getSlotOwner(slot)
   const lookupMaster = (unknown: string): RedisClusterNode => {
     const id = rest[2].toString()
@@ -358,28 +380,33 @@ function clusterSetSlot(
       throw new RedisCommandError(`I'm not the owner of hash slot ${slot}`)
     }
     const target = lookupMaster("I don't know about node")
+    checkOptions(3)
     topology.setMigrating(localNodeId, slot, target.id)
   } else if (action === 'importing' && fits(5)) {
     if (owner?.id === localNodeId) {
       throw new RedisCommandError(`I'm already the owner of hash slot ${slot}`)
     }
     const source = lookupMaster("I don't know about node")
+    checkOptions(3)
     topology.setImporting(localNodeId, slot, source.id)
   } else if (action === 'stable' && fits(4)) {
+    checkOptions(2)
     topology.setImporting(localNodeId, slot, null)
     topology.setMigrating(localNodeId, slot, null)
   } else if (action === 'node' && fits(5)) {
     const target = lookupMaster('Unknown node')
-    const keyCount = keysInSlot(db, slot).length
+    const keyCount = keysInSlot(server.getDatabase(0), slot).length
     if (owner?.id === localNodeId && target.id !== localNodeId && keyCount) {
       throw new RedisCommandError(
         `Can't assign hashslot ${slot} to a different node while I still hold keys for this hash slot.`,
       )
     }
+    checkOptions(3)
     if (keyCount === 0) {
       topology.setMigrating(localNodeId, slot, null)
     }
     topology.assignSlot(slot, target.id)
+    resetSlotStats(server, slot, owner?.id !== target.id)
     if (target.id === localNodeId) {
       topology.setImporting(localNodeId, slot, null)
     }
@@ -392,18 +419,87 @@ function clusterSetSlot(
   return RedisResult.ok()
 }
 
-/** `getSlotOrReply`: an integer in 0..16383. */
-function parseSlot(token: Buffer): number {
-  let slot: bigint
-  try {
-    slot = parseInt64Token(token)
-  } catch {
-    throw new RedisCommandError('Invalid or out of range slot')
+/**
+ * The TIMEOUT `<milliseconds>` of Valkey 8.0+'s SETSLOT, among arguments that
+ * are otherwise ignored (valkey@9.0.0 cluster_legacy.c:7345). It bounds the
+ * wait for the replicas to take the change, which here is instant, so it is
+ * only checked.
+ */
+function checkSetSlotTimeout(
+  options: readonly Buffer[],
+  profile: CompatibilityProfile,
+): void {
+  for (const [index, option] of options.entries()) {
+    if (equalsAscii(option, 'timeout')) {
+      if (index + 1 >= options.length) {
+        throw new RedisCommandError('Missing timeout value')
+      }
+      parseTimeoutMs(options[index + 1], profile)
+    }
   }
-  if (slot < 0n || slot >= BigInt(REDIS_CLUSTER_SLOT_COUNT)) {
-    throw new RedisCommandError('Invalid or out of range slot')
+}
+
+/** A slot's counters start over on every node that sees it change hands. */
+function resetSlotStats(
+  server: RedisServerState,
+  slot: number,
+  moved: boolean,
+): void {
+  server.slotStats.reset(slot)
+  if (!moved) return
+  for (const node of server.clusterTopology.nodes) {
+    server.clusterNodeState(node.id)?.slotStats.reset(slot)
   }
-  return Number(slot)
+}
+
+/**
+ * CLUSTER FLUSHSLOT `<slot>` [ASYNC|SYNC] (valkey@9.0.0 cluster.c:1613):
+ * deletes this node's keys of the slot, owned or not, in every database. Each
+ * is a deletion of its own (WATCH, `del` events, the replicas), made for no
+ * client, so a NOLOOP tracking caller hears of it too.
+ */
+function clusterFlushSlot(
+  subcommand: Buffer,
+  rest: readonly Buffer[],
+  server: RedisServerState,
+): RedisResult {
+  if (rest.length > 2) {
+    throw subcommandSyntaxError('CLUSTER', subcommand, server.profile)
+  }
+  const slot = parseClusterSlot(rest[0])
+  if (
+    rest.length === 2 &&
+    !equalsAscii(rest[1], 'async') &&
+    !equalsAscii(rest[1], 'sync')
+  ) {
+    throw errors.syntax()
+  }
+  for (const database of server.databases) {
+    for (const key of keysInSlot(database, slot)) {
+      database.delete(key)
+    }
+  }
+  return RedisResult.ok()
+}
+
+/**
+ * CLUSTER REPLICATE NO ONE (valkey@9.0.0 cluster_legacy.c:7691): a replica
+ * becomes an empty master of its own shard; a master stays as it is.
+ */
+function clusterReplicateNoOne(
+  subcommand: Buffer,
+  rest: readonly Buffer[],
+  server: RedisServerState,
+): RedisResult {
+  if (
+    rest.length !== 2 ||
+    !equalsAscii(rest[0], 'no') ||
+    !equalsAscii(rest[1], 'one')
+  ) {
+    throw subcommandSyntaxError('CLUSTER', subcommand, server.profile)
+  }
+  server.becomeEmptyMaster()
+  return RedisResult.ok()
 }
 
 function expectClusterRestLength(
@@ -530,22 +626,25 @@ function clusterShards(server: RedisServerState): RedisResult {
   return RedisResult.create(RedisValue.array(shards))
 }
 
+/**
+ * A master's config epoch, unique to it, and on a replica its master's: the
+ * place in the topology, whose first nodes are its masters.
+ */
+function configEpoch(
+  topology: RedisClusterTopology,
+  node: RedisClusterNode | undefined,
+): number {
+  const masterId = node?.role === 'replica' ? node.masterId : node?.id
+  return topology.nodes.findIndex(({ id }) => id === masterId) + 1
+}
+
 function clusterNodes(
   topology: RedisClusterTopology,
   localNodeId: string,
 ): RedisResult {
-  const masterList = masters(topology)
-  const epochs = new Map<string, number>()
-  masterList.forEach((master, index) => epochs.set(master.id, index + 1))
-
-  const lines: string[] = []
-  for (const node of topology.nodes) {
-    const epoch =
-      node.role === 'master'
-        ? (epochs.get(node.id) ?? 0)
-        : (epochs.get(node.masterId ?? '') ?? 0)
-    lines.push(formatNodeLine(node, localNodeId, epoch, topology))
-  }
+  const lines = topology.nodes.map(node =>
+    formatNodeLine(node, localNodeId, configEpoch(topology, node), topology),
+  )
 
   return RedisResult.create(
     RedisValue.verbatim('txt', Buffer.from(lines.join(''))),
@@ -592,12 +691,12 @@ function clusterInfo(
 ): RedisResult {
   const masterList = masters(topology)
   const knownNodes = topology.nodes.length
-  const size = masterList.length
-
-  const local = topology.getNode(localNodeId)
-  const myMasterId =
-    local?.role === 'replica' ? (local.masterId ?? localNodeId) : localNodeId
-  const myEpoch = masterList.findIndex(master => master.id === myMasterId) + 1
+  // The masters that serve a slot (`clusterUpdateState`).
+  const size = masterList.filter(({ slots }) => slots.length > 0).length
+  const currentEpoch = Math.max(
+    ...masterList.map(master => configEpoch(topology, master)),
+  )
+  const myEpoch = configEpoch(topology, topology.getNode(localNodeId))
 
   // Real CLUSTER INFO has no cluster_enabled line (INFO's cluster section
   // does).
@@ -617,7 +716,7 @@ function clusterInfo(
       : []),
     `cluster_known_nodes:${knownNodes}`,
     `cluster_size:${size}`,
-    `cluster_current_epoch:${size}`,
+    `cluster_current_epoch:${currentEpoch}`,
     `cluster_my_epoch:${myEpoch}`,
     'cluster_stats_messages_sent:0',
     'cluster_stats_messages_received:0',

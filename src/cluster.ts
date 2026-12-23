@@ -225,6 +225,8 @@ export type ReplicationLink = {
   close(): void
   /** Undo {@link close}: resync the replica, then follow its master again. */
   reopen(): void
+  /** Close for good: {@link reopen} does nothing any more. */
+  detach(): void
 }
 
 function createClusterNodeStates(
@@ -271,9 +273,13 @@ function createClusterNodeStates(
       followedMasters.add(master)
       countReplicatedChanges(master)
     }
-    replicationLinks.push(
-      ...createReplicationLinks(master, replica, replicaUpdateDelayMs),
-    )
+    const links = createReplicationLinks(master, replica, replicaUpdateDelayMs)
+    replicationLinks.push(...links)
+    // For CLUSTER REPLICATE NO ONE.
+    replica.following = {
+      stop: () => links.forEach(link => link.detach()),
+      countOwnChanges: () => countReplicatedChanges(replica),
+    }
   }
 
   RedisServerState.connectClusterNodes(states)
@@ -388,6 +394,7 @@ type ReplicationOffsets = {
 class StateReplicationLink<TEvent extends object> implements ReplicationLink {
   private unsubscribe?: Unsubscribe
   private readonly timers = new Set<ReturnType<typeof setTimeout>>()
+  private detached = false
 
   constructor(
     private readonly sync: () => void,
@@ -402,12 +409,17 @@ class StateReplicationLink<TEvent extends object> implements ReplicationLink {
   }
 
   reopen(): void {
-    if (this.unsubscribe) {
+    if (this.unsubscribe || this.detached) {
       return
     }
     this.sync()
     this.offsets.replica.moveTo(this.offsets.master.offset)
     this.unsubscribe = this.subscribe(event => this.replicate(event))
+  }
+
+  detach(): void {
+    this.detached = true
+    this.close()
   }
 
   close(): void {

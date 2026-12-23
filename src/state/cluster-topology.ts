@@ -205,6 +205,18 @@ export class RedisClusterTopology {
     }
   }
 
+  /** Makes a replica a master without slots, a shard of its own. */
+  promoteReplica(nodeId: string): void {
+    const node = this.getNode(nodeId)
+    if (node?.role !== 'replica') {
+      throw new Error(`Cannot promote ${nodeId}: not a replica`)
+    }
+    node.role = 'master'
+    delete node.masterId
+    // Not emptied in place: the array may be its former master's.
+    node.slots = []
+  }
+
   /**
    * Returns whether a node may serve a readonly command for the slot after the
    * client enabled Redis Cluster READONLY mode. Masters may serve their own

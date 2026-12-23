@@ -78,7 +78,7 @@ export function createClusterPolicy(
   return {
     name: 'cluster',
     rejectsBeforeCall: true,
-    beforeExecute(plan, ctx) {
+    beforeExecute(plan, ctx, dispatch) {
       const topology = options.topology ?? ctx.server.clusterTopology
 
       if (!localNodeChecked) {
@@ -159,6 +159,7 @@ export function createClusterPolicy(
             ctx.server.profile.has('transaction.refusal-empties-queue')
           )
         ) {
+          dispatch.slot = queuedSlot
           const queuedPubSub =
             queued.pubSub && ctx.server.profile.has('cluster.exec-shard-pubsub')
           // Redis notices the pub/sub command as it walks the queue, so it has
@@ -198,6 +199,10 @@ export function createClusterPolicy(
       // runs queued commands without routing them again; a script's own
       // calls are still checked. Valkey 9.0 looks the keys up only at EXEC.
       const replay = ctx.transactionReplay === true && ctx.inScript !== true
+      if (ctx.server.slotStats.enabled && plan.keys.length > 0) {
+        const keySlot = topology.calculateSlotForKeys(plan.keys)
+        dispatch.slot = keySlot === -1 ? undefined : (keySlot ?? undefined)
+      }
       let slot: number | null
       try {
         slot = validateClusterSlot(topology, options.localNodeId, plan.keys, {
