@@ -52,6 +52,13 @@ export type SetOptions = {
    * `server.dirty` unchanged).
    */
   unsignalled?: boolean
+  /**
+   * Store the new value of an existing key with a `propagate` event alone: the
+   * replicas get it, but no WATCH is dirtied and nothing published. For the
+   * HyperLogLog conversions of PFDEBUG (`server.dirty++` without
+   * `signalModifiedKey`).
+   */
+  propagateOnly?: boolean
   /** See {@link RedisMutationEvent.replicaEvents}. */
   replicaEvents?: readonly string[]
 }
