@@ -10,6 +10,7 @@ import type {
   RedisStreamConsumerGroup,
   RedisStreamData,
   RedisStreamEntry,
+  RedisVectorSetData,
   StreamId,
 } from './data-types'
 import type { KeyspaceMutationTracker } from './keyspace'
@@ -65,6 +66,7 @@ import {
   streamIdKey,
 } from './stream-ids'
 import { appendToNodes, deleteFromNodes, streamNodes } from './stream-nodes'
+import type { EncodedVector } from './vector-set'
 import { deleteZsetMember } from './zset-order'
 
 // Dirty tracking is operation-based, not a final-value diff. An effective
@@ -1145,5 +1147,47 @@ export class TrackedStreamData {
       removedPending++
     }
     return removedPending
+  }
+}
+
+export class TrackedVectorSetData {
+  constructor(
+    private readonly set: RedisVectorSetData,
+    private readonly tracker: KeyspaceMutationTracker,
+  ) {}
+
+  /**
+   * Adds `element`, or replaces its vector, and says whether it is new. As in
+   * `vectorSetInsert()`, an existing one keeps its attributes when none are
+   * given and loses them to empty ones, which a new one is given as they are.
+   */
+  put(element: Buffer, vector: EncodedVector, attributes?: Buffer): boolean {
+    const id = element.toString('hex')
+    const existing = this.set.elements.get(id)
+    const kept = attributes ?? existing?.attributes
+    // Replacing a vector makes a new node, which joins the list as the newest.
+    this.set.elements.delete(id)
+    this.set.elements.set(id, {
+      element,
+      nodeId: ++this.set.lastNodeId,
+      ...vector,
+      ...(kept && (!existing || kept.length > 0) && { attributes: kept }),
+    })
+    this.tracker.markChanged()
+    return !existing
+  }
+
+  delete(element: Buffer): void {
+    this.set.elements.delete(element.toString('hex'))
+    this.tracker.markChanged()
+  }
+
+  /** Empty `attributes` remove what the element has. */
+  setAttributes(element: Buffer, attributes: Buffer): void {
+    const entry = this.set.elements.get(element.toString('hex'))
+    if (!entry) return
+    if (attributes.length > 0) entry.attributes = attributes
+    else delete entry.attributes
+    this.tracker.markChanged()
   }
 }

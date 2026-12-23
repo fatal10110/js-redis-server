@@ -1987,6 +1987,114 @@ export const REDIS_80: Readonly<Record<string, CommandTableEntry>> = {
     flags: ['noscript', 'loading', 'stale', 'fast', 'allow_busy'],
     categories: ['@fast', '@transaction'],
   },
+  vadd: {
+    flags: ['write', 'denyoom', 'module'],
+    categories: [],
+    keySpecs: [
+      {
+        flags: ['RW', 'access', 'update'],
+        beginSearchIndex: 1,
+        lastKey: 0,
+        keyStep: 1,
+      },
+    ],
+  },
+  vcard: {
+    flags: ['readonly', 'module', 'fast'],
+    categories: [],
+    keySpecs: [
+      {
+        flags: ['RW', 'access', 'update'],
+        beginSearchIndex: 1,
+        lastKey: 0,
+        keyStep: 1,
+      },
+    ],
+  },
+  vdim: {
+    flags: ['readonly', 'module', 'fast'],
+    categories: [],
+    keySpecs: [
+      {
+        flags: ['RW', 'access', 'update'],
+        beginSearchIndex: 1,
+        lastKey: 0,
+        keyStep: 1,
+      },
+    ],
+  },
+  vemb: {
+    flags: ['readonly', 'module', 'fast'],
+    categories: [],
+    keySpecs: [
+      {
+        flags: ['RW', 'access', 'update'],
+        beginSearchIndex: 1,
+        lastKey: 0,
+        keyStep: 1,
+      },
+    ],
+  },
+  vgetattr: {
+    flags: ['readonly', 'module', 'fast'],
+    categories: [],
+    keySpecs: [
+      {
+        flags: ['RW', 'access', 'update'],
+        beginSearchIndex: 1,
+        lastKey: 0,
+        keyStep: 1,
+      },
+    ],
+  },
+  vinfo: {
+    flags: ['readonly', 'module', 'fast'],
+    categories: [],
+    keySpecs: [
+      {
+        flags: ['RW', 'access', 'update'],
+        beginSearchIndex: 1,
+        lastKey: 0,
+        keyStep: 1,
+      },
+    ],
+  },
+  vrandmember: {
+    flags: ['readonly', 'module'],
+    categories: [],
+    keySpecs: [
+      {
+        flags: ['RW', 'access', 'update'],
+        beginSearchIndex: 1,
+        lastKey: 0,
+        keyStep: 1,
+      },
+    ],
+  },
+  vrem: {
+    flags: ['write', 'module'],
+    categories: [],
+    keySpecs: [
+      {
+        flags: ['RW', 'access', 'update'],
+        beginSearchIndex: 1,
+        lastKey: 0,
+        keyStep: 1,
+      },
+    ],
+  },
+  vsetattr: {
+    flags: ['write', 'module', 'fast'],
+    categories: [],
+    keySpecs: [
+      {
+        flags: ['RW', 'access', 'update'],
+        beginSearchIndex: 1,
+        lastKey: 0,
+        keyStep: 1,
+      },
+    ],
+  },
   wait: {
     flags: ['blocking'],
     categories: ['@slow', '@blocking', '@connection'],
@@ -2487,6 +2595,15 @@ export const REDIS_74: CommandTableDelta = {
   hpttl: { tips: [] },
   hsetex: null,
   httl: { tips: [] },
+  vadd: null,
+  vcard: null,
+  vdim: null,
+  vemb: null,
+  vgetattr: null,
+  vinfo: null,
+  vrandmember: null,
+  vrem: null,
+  vsetattr: null,
 }
 
 export const REDIS_72: CommandTableDelta = {

@@ -3,14 +3,14 @@ import type { RedisMutationEvent } from './mutation-events'
 import type { RedisPubSubBroker } from './pubsub-broker'
 
 /** An event class a mutation is published under. */
-type NotifyClass = 'g' | '$' | 'l' | 's' | 'h' | 'z' | 'x' | 'e' | 't'
+type NotifyClass = 'g' | '$' | 'l' | 's' | 'h' | 'z' | 'x' | 'e' | 't' | 'd'
 
 /**
- * One `notify-keyspace-events` flag character: an event class, module (`d`),
- * key-miss (`m`), new-key (`n`), or a delivery channel (`K`/`E`). `A` is not a
+ * One `notify-keyspace-events` flag character: an event class (`d` is the
+ * modules' own), key-miss (`m`), new-key (`n`), or a delivery channel (`K`/`E`). `A` is not a
  * flag — it is shorthand, expanded at parse time.
  */
-export type KeyspaceNotifyFlag = NotifyClass | 'd' | 'm' | 'n' | 'K' | 'E'
+export type KeyspaceNotifyFlag = NotifyClass | 'm' | 'n' | 'K' | 'E'
 
 /**
  * Parsed `notify-keyspace-events`: the set of enabled flags, with 'A' already
@@ -108,10 +108,6 @@ type ResolvedNotification = {
   eventClass: NotifyClass | 'n' | 'm'
 }
 
-// Commands whose write real Redis signals (`signalModifiedKey`) without
-// announcing it: a PFCOUNT storing the cardinality it computed.
-const UNANNOUNCED_WRITE_COMMANDS = new Set(['pfcount'])
-
 const CLASS_FOR_TYPE: Readonly<Record<RedisDataValue['type'], NotifyClass>> = {
   string: '$',
   list: 'l',
@@ -119,6 +115,7 @@ const CLASS_FOR_TYPE: Readonly<Record<RedisDataValue['type'], NotifyClass>> = {
   hash: 'h',
   zset: 'z',
   stream: 't',
+  vectorset: 'd',
 }
 
 /**
@@ -168,7 +165,7 @@ export class KeyspaceNotifier {
     switch (event.type) {
       case 'write':
       case 'notify': {
-        if (!command || UNANNOUNCED_WRITE_COMMANDS.has(command)) {
+        if (!command || event.notification?.unannounced) {
           return null
         }
         const name = event.notification?.notifyEvent ?? command
@@ -183,6 +180,9 @@ export class KeyspaceNotifier {
         }
       }
       case 'delete': {
+        if (event.notification?.unannounced) {
+          return null
+        }
         const name = event.notification?.notifyDeleteEvent ?? 'del'
         return {
           database: event.database,

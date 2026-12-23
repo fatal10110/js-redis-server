@@ -82,9 +82,13 @@ export function loadRdbFile(
     const database = server.getDatabase(id)
     for (const { key, value, expiresAt, idle, frequency } of keys) {
       const access = newKeyAccess(now)
+      const loaded = deserializeValue(value, format, limits)
+      if (loaded.type === 'vectorset') {
+        loaded.uid = server.allocateVectorSetUid()
+      }
       database.load({
         key: Buffer.from(key),
-        value: deserializeValue(value, format, limits),
+        value: loaded,
         expiresAt,
         access: {
           at: idle === undefined ? access.at : now - idle * 1000,

@@ -610,6 +610,16 @@ records the nodes of the payload.
 server that way for `SAVE`, `BGSAVE` and `DEBUG RELOAD`. The result is an object
 on `RedisServerState` (`persistence.rdbFile`), never a file on disk.
 
+A vector set (Redis 8.0's vectorset module) is a map of elements to normalized,
+quantized vectors ([`src/state/vector-set.ts`](../src/state/vector-set.ts) has
+the float32 math) with no HNSW graph, so
+[`src/state/rdb/vector-set.ts`](../src/state/rdb/vector-set.ts) writes nodes
+without links and drops those it reads. Its commands
+([`src/commands/vectors.ts`](../src/commands/vectors.ts)) are module commands:
+`COMMAND` spells them in upper case (`introspection.name`), their arity is
+checked by the command itself, and their definitions are `unannounced`, so
+their writes are signalled without a keyspace event.
+
 A stream value keeps the layout of its listpack nodes next to its entries
 ([`src/state/stream-nodes.ts`](../src/state/stream-nodes.ts)): `~` trimming
 removes whole nodes only, and their bounds depend on past deletions and byte

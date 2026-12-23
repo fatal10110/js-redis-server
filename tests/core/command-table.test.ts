@@ -10,6 +10,7 @@ import {
   resolveCompatibilityProfile,
   type CompatibilitySpec,
 } from '../../src/core/compatibility'
+import { asciiLowerCase } from '../../src/core/ascii-case'
 import { commandTableEntry } from '../../src/core/compatibility/command-table'
 import {
   defineCommand,
@@ -60,7 +61,8 @@ function listed(value: RedisValue): Map<string, string[]> {
   const out = new Map<string, string[]>()
   const visit = (entry: RedisValue) => {
     const fields = items(entry)
-    out.set(text(fields[0]), items(fields[2]).map(text))
+    // COMMAND spells a module's command in upper case.
+    out.set(asciiLowerCase(text(fields[0])), items(fields[2]).map(text))
     if (fields[9]) {
       items(fields[9]).forEach(visit)
     }

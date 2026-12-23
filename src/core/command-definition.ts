@@ -78,10 +78,13 @@ export type CommandKeySpec = {
 
 /** A `COMMAND DOCS` entry; its fields are in the order of the reply. */
 export type CommandDocumentation = {
-  summary: string
+  /** Every built-in command has one; a module's command may not. */
+  summary?: string
   since?: string
   group: string
   complexity?: string
+  /** The module the command comes from. */
+  module?: string
   /** `deprecated`, `syscmd`. */
   docFlags?: readonly string[]
   deprecatedSince?: string
@@ -125,6 +128,10 @@ export type CommandDocumentationArgument = {
  * documents it (src/core/compatibility/command-docs.ts).
  */
 export type CommandIntrospection = {
+  /**
+   * The entry's name in the command table. On a command itself, only for one
+   * the table spells other than in lowercase: a module's `VADD`.
+   */
   name?: string
   arity?: number | ((profile: CompatibilityProfile) => number)
   flags?: readonly string[]
@@ -194,6 +201,12 @@ export type CommandNotification = {
   readonly notifyDeleteEvent?: string
   /** Writes are of the generic class (`g`), not the value type's. */
   readonly notifyGeneric?: boolean
+  /**
+   * Real Redis signals its writes and deletions (`signalModifiedKey`) without
+   * announcing them: PFCOUNT storing the cardinality it computed, and the
+   * vector set commands. A key it creates is still announced `new`.
+   */
+  readonly unannounced?: boolean
 }
 
 export interface CommandDefinition<

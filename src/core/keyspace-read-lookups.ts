@@ -120,6 +120,9 @@ const READONLY_OVERRIDES: Readonly<Record<string, ReadKeys>> = {
     keys.length === 1 && !profile.has('notify.keyspace.keymiss-store-sources')
       ? []
       : keys,
+  // A count of 0 is answered before the key is looked up.
+  vrandmember: (keys, _profile, plan) =>
+    (plan.args as { count?: bigint }).count === 0n ? [] : keys,
   // XREAD looks every stream up while parsing the IDs and, when it takes them
   // all, again while serving them.
   xread: (keys, _profile, plan) => {

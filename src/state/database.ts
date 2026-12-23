@@ -13,6 +13,7 @@ import {
   type RedisSetData,
   type RedisSortedSetData,
   type RedisStreamData,
+  type RedisVectorSetData,
   type StoredView,
 } from './data-types'
 import {
@@ -38,6 +39,7 @@ import {
   TrackedSetData,
   TrackedSortedSetData,
   TrackedStreamData,
+  TrackedVectorSetData,
 } from './tracked-values'
 
 /** An entry as the database holds it: `access` is for OBJECT IDLETIME / FREQ. */
@@ -239,6 +241,10 @@ export class RedisDatabase {
 
   readStream(key: Buffer): StoredView<RedisStreamData> | null {
     return this.readTyped<RedisStreamData>(key, 'stream')
+  }
+
+  readVectorSet(key: Buffer): StoredView<RedisVectorSetData> | null {
+    return this.readTyped<RedisVectorSetData>(key, 'vectorset')
   }
 
   getType(key: Buffer): RedisDataValue['type'] | null {
@@ -742,6 +748,36 @@ export class RedisDatabase {
       mutator,
       (value, tracker) => new TrackedStreamData(value, tracker),
     )
+  }
+
+  /** Unlike the other types' updates, a missing key is made by `create`. */
+  updateVectorSet<TResult>(
+    key: Buffer,
+    create: () => RedisVectorSetData,
+    mutator: (set: TrackedVectorSetData) => TResult,
+  ): TResult {
+    return this.updateTyped(
+      key,
+      'vectorset',
+      create,
+      mutator,
+      (value, tracker) => new TrackedVectorSetData(value, tracker),
+    )
+  }
+
+  /**
+   * Real Redis' `signalModifiedKey` on its own, for a command that signals a
+   * key it left as it was, or that does not exist: it dirties a WATCH and
+   * invalidates client-side caches, and is not propagated.
+   */
+  signalModified(key: Buffer): void {
+    const entry = this.getLiveEntry(key)
+    const db = this.unpropagated()
+    if (entry) {
+      db.emitWrite(entry)
+      return
+    }
+    db.emit({ type: 'delete', database: this.id, key })
   }
 
   /**
@@ -1298,8 +1334,10 @@ function isEmptyCollection(value: RedisDataValue): boolean {
     case 'set':
     case 'zset':
       return value.members.size === 0
+    case 'vectorset':
+      return value.elements.size === 0
     // 'string' is unreachable today and therefore untested: `update` is private
-    // and its only caller, `updateTyped`, is reached through the five typed
+    // and its only caller, `updateTyped`, is reached through the typed
     // wrappers, none of which passes 'string' (there is no `updateString` —
     // strings are written whole via `set`/`setString`, which has no
     // empty-collection rule). Kept for exhaustiveness: the switch has no

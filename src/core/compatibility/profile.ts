@@ -241,6 +241,7 @@ export type FeatureId =
   | 'geosearch.bypolygon'
   | 'pfdebug.simd'
   | 'pfdebug.fixed-arity'
+  | 'rdb.vector-sets'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

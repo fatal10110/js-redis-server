@@ -1,7 +1,7 @@
 import type { Int64 } from '../core/int64'
 
 export type RedisDataTypeName =
-  'string' | 'hash' | 'list' | 'set' | 'zset' | 'stream'
+  'string' | 'hash' | 'list' | 'set' | 'zset' | 'stream' | 'vectorset'
 
 export type RedisStringData = {
   type: 'string'
@@ -169,6 +169,39 @@ export type RedisStreamData = {
   groups: Map<string, RedisStreamConsumerGroup>
 }
 
+/** How a vector set stores its vectors, as VINFO names it. */
+export type VectorQuantization = 'f32' | 'int8' | 'bin'
+
+export type RedisVectorSetElement = {
+  element: Buffer
+  /** A new one each time the element is added or its vector replaced. */
+  nodeId: number
+  /** The normalized vector as VEMB RAW replies it: floats, int8 or bits. */
+  vector: Buffer
+  /** The length the vector had, 1 for a zero vector. */
+  l2: number
+  /** int8 only: the magnitude 127 stands for. */
+  range: number
+  /** Kept as given; VSETATTR and VADD never check that it is JSON. */
+  attributes?: Buffer
+}
+
+/** A vector set, the data type of Redis 8's vectorset module (#347). */
+export type RedisVectorSetData = {
+  type: 'vectorset'
+  /** Numbers the vector sets the server created, from 0. */
+  uid: number
+  quantization: VectorQuantization
+  /** The HNSW M; there is no graph, so it is only reported and compared. */
+  m: number
+  dim: number
+  /** The dimension of the vectors VADD takes with REDUCE; 0 without. */
+  inputDim: number
+  lastNodeId: number
+  // The element last added, or whose vector was last replaced, is last.
+  elements: Map<string, RedisVectorSetElement>
+}
+
 export type RedisDataValue =
   | RedisStringData
   | RedisHashData
@@ -176,6 +209,7 @@ export type RedisDataValue =
   | RedisSetData
   | RedisSortedSetData
   | RedisStreamData
+  | RedisVectorSetData
 
 /**
  * A stored value as a reader sees it: every container and property is
@@ -305,6 +339,23 @@ export function cloneRedisDataValue(
                   },
                 ]),
               ),
+            },
+          ]),
+        ),
+      }
+    case 'vectorset':
+      return {
+        ...value,
+        elements: new Map(
+          Array.from(value.elements, ([id, element]) => [
+            id,
+            {
+              ...element,
+              element: Buffer.from(element.element),
+              vector: Buffer.from(element.vector),
+              ...(element.attributes && {
+                attributes: Buffer.from(element.attributes),
+              }),
             },
           ]),
         ),

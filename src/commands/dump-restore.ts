@@ -120,6 +120,9 @@ const restoreSpec = {
       if (error instanceof RdbFormatError) throw errors.badDataFormat()
       throw error
     }
+    if (value.type === 'vectorset') {
+      value.uid = ctx.server.allocateVectorSetUid()
+    }
 
     const now = Date.now()
     // A relative deadline is `ttl + now` in int64, as real servers compute it
