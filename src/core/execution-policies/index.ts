@@ -51,6 +51,7 @@ export interface ExecutionPolicy {
 
 export { createTransactionPolicy } from './transaction-policy'
 export { createAuthPolicy } from './auth-policy'
+export { createProtectedCommandPolicy } from './protected-command-policy'
 export { createNoMultiPolicy } from './no-multi-policy'
 export { createSubscribedModePolicy } from './subscribed-policy'
 export { createMonitorClientPolicy } from './monitor-client-policy'

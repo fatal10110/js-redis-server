@@ -441,6 +441,14 @@ const CONFIG_PARAMS: readonly ConfigParam[] = [
     immutable: true,
   },
   {
+    name: 'enable-debug-command',
+    defaultValue: 'no',
+    kind: { type: 'enum', values: () => ['no', 'yes', 'local'] },
+    immutable: true,
+    since: 'command.protected-debug',
+    current: server => server.enableDebugCommand,
+  },
+  {
     name: 'hash-max-listpack-entries',
     alias: 'hash-max-ziplist-entries',
     defaultValue: '512',

@@ -299,6 +299,7 @@ createRedisMock(options?: CreateRedisMockOptions): Promise<RedisMock>
 | `cluster`       | `{ masters: number; replicas?: number }` | `undefined`   | When set, builds a cluster mock instead of a standalone one. |
 | `host`          | `string`                                 | `'127.0.0.1'` | Address to bind; `0.0.0.0` accepts other machines.           |
 | `databaseCount` | `number`                                 | `16`          | Standalone-only: logical database count.                     |
+| `enableDebugCommand` | `'no' \| 'local' \| 'yes'` | `'no'` | Who may run `DEBUG`; Redis 6.2 ignores it. |
 | `compatibility` | `CompatibilitySpec`                      | `'redis-8.0'` | Redis / Valkey compatibility profile.                        |
 | `availabilityZone` | `string` | `''` | Zone CONFIG GET and HELLO report (Valkey 8.0+). |
 | `port`          | `number`                                 | `0`           | Standalone bind port (`0` = OS-assigned).                    |

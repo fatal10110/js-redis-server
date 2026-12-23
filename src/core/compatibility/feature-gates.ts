@@ -1035,6 +1035,17 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // before, more than one is a syntax error. Probed on redis-server 6.2.14,
   // 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey-server 8.0.0, 8.1.0, 9.0.0 (#725).
   'client.unblock-extra-args': { valkey: '8.1.0' },
+  // DEBUG runs only as `enable-debug-command` allows (redis@7.0.0
+  // server.c:3611; 6.2 has no such option). This and the next two were probed
+  // on redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey-server
+  // 7.2.11, 8.0.0, 9.0.0 (#119).
+  'command.protected-debug': { redis: '7.0.0', valkey: '7.2.0' },
+  // DEBUG RELOAD's load failure ends in `, check server logs.`
+  // (redis@7.2.0 debug.c:576, absent in 7.0.15 debug.c:574).
+  'debug.reload-error-check-logs': { redis: '7.2.0', valkey: '7.2.0' },
+  // DEBUG OBJECT takes a second argument, FAST, and reports the LFU fields
+  // (valkey@8.0.0 debug.c:609-664, absent in valkey@7.2.11 debug.c:612).
+  'debug.object-fast': { valkey: '8.0.0' },
   // SHUTDOWN SAFE (valkey@9.0.0 db.c:1396); a syntax error before. Probed on
   // valkey-server 8.0.0, 9.0.0 (#655).
   'shutdown.safe': { valkey: '9.0.0' },

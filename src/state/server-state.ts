@@ -41,6 +41,8 @@ export type RedisServerStateOptions = {
    * the default user is `nopass` and no authentication is enforced.
    */
   requirepass?: string
+  /** See {@link EnableDebugCommand}. Defaults to `no`, like the real server. */
+  enableDebugCommand?: EnableDebugCommand
   /**
    * Valkey's `--availability-zone`: the zone CONFIG GET and HELLO report.
    * Unset by default; an error on a profile without the parameter.
@@ -48,6 +50,13 @@ export type RedisServerStateOptions = {
   availabilityZone?: string
   compatibility?: CompatibilitySpec
 }
+
+/**
+ * Redis `enable-debug-command`, set at startup: whether clients may run DEBUG.
+ * `local` allows those connected over loopback. Redis 6.2 has no such option
+ * and always allows it.
+ */
+export type EnableDebugCommand = 'no' | 'local' | 'yes'
 
 /** The TCP listener of a server, as CONFIG SET port moves it. */
 export interface ServerListener {
@@ -77,6 +86,7 @@ export class RedisServerState {
   readonly functionRegistry: RedisFunctionRegistry
   readonly clusterTopology: RedisClusterTopology
   readonly requirepass?: string
+  readonly enableDebugCommand: EnableDebugCommand
   readonly profile: CompatibilityProfile
   /**
    * The server's single serialization turn. Every command on every database —
@@ -92,7 +102,7 @@ export class RedisServerState {
    * policy postpones commands while it is active.
    */
   readonly clientPause = new ClientPauseState()
-  /** SAVE, BGSAVE, BGREWRITEAOF and LASTSAVE. */
+  /** SAVE, BGSAVE, BGREWRITEAOF, LASTSAVE and the file of DEBUG RELOAD. */
   readonly persistence = new PersistenceState()
   /** CLIENT TRACKING: the keys tracking clients read, and their modes. */
   readonly clientTracking = new ClientTrackingTable(() =>
@@ -143,6 +153,7 @@ export class RedisServerState {
 
   constructor(options?: RedisServerStateOptions) {
     this.requirepass = options?.requirepass
+    this.enableDebugCommand = options?.enableDebugCommand ?? 'no'
     this.profile = resolveCompatibilityProfile(options?.compatibility)
     this.startAvailabilityZone = options?.availabilityZone ?? ''
     this.availabilityZone = this.startAvailabilityZone

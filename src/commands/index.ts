@@ -13,6 +13,7 @@ import {
   createAuthPolicy,
   createClusterCommandPolicy,
   createNoMultiPolicy,
+  createProtectedCommandPolicy,
   createMonitorClientPolicy,
   createClientPausePolicy,
   createSubscribedModePolicy,
@@ -22,6 +23,7 @@ import { bitmapsCommands } from './bitmaps'
 import { standaloneClusterCommands } from './cluster'
 import { commandCommand } from './command'
 import { configCommands } from './config'
+import { debugCommand } from './debug'
 import { connectionCommands } from './connection'
 import { geoCommands } from './geo'
 import { hashesCommands } from './hashes'
@@ -56,6 +58,7 @@ export const redisCommandDefinitions: readonly CommandDefinition[] = [
   ...hyperloglogCommands,
   ...keysCommands,
   objectCommand,
+  debugCommand,
   ...dumpRestoreCommands,
   ...migrateCommands,
   ...scanCommands,
@@ -109,7 +112,10 @@ export function createRedisCommandExecutor(options?: {
     registry: createRedisCommandRegistry(options?.extraCommands, profile),
     profile,
     policies: [
-      createAuthPolicy(),
+      // Valkey 9.0 wants the password before anything else.
+      ...(profile.has('auth.before-command-lookup')
+        ? [createAuthPolicy(), createProtectedCommandPolicy()]
+        : [createProtectedCommandPolicy(), createAuthPolicy()]),
       createNoMultiPolicy(),
       ...(options?.policies ?? []),
       createSubscribedModePolicy(),
