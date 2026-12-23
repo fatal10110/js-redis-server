@@ -1,7 +1,8 @@
 // Browser stand-in for `node:crypto`, aliased in vite.config.ts. The library
-// source the demo bundles uses exactly one thing from it — synchronous
+// source the demo bundles uses `randomBytes` (ACL GENPASS, src/commands/acl.ts),
+// which is Web Crypto's getRandomValues here, and synchronous
 // `createHash('sha1')` (Lua script SHA1s in src/state/script-cache.ts, and the
-// HyperLogLog element hash in src/commands/hyperloglog.ts). Both call sites are
+// HyperLogLog element hash in src/commands/hyperloglog.ts). The hash callers are
 // synchronous, so SubtleCrypto (async-only) cannot replace it, and the full
 // `crypto-browserify` polyfill drags `elliptic` and friends into the Pages
 // bundle for no reason (#393). This is a small pure-JS SHA-1 instead.
@@ -38,7 +39,12 @@ export function createHash(algorithm: string): Hash {
   return hash
 }
 
-export default { createHash }
+/** `size` random bytes; getRandomValues gives at most 65536 at a time. */
+export function randomBytes(size: number): Buffer {
+  return Buffer.from(globalThis.crypto.getRandomValues(new Uint8Array(size)))
+}
+
+export default { createHash, randomBytes }
 
 /** SHA-1 (FIPS 180-4) of `message`, as 20 bytes. */
 export function sha1(message: Uint8Array): Uint8Array {
