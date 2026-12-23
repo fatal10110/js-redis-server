@@ -508,7 +508,7 @@ function persistHashFields(
 ): RedisResult {
   const { key, rawArgs } = args
   const fieldsFirst = ctx.server.profile.has('hash.field-args-first')
-  const parsed = fieldsFirst && parseValkeyPersistFields(rawArgs)
+  const parsed = fieldsFirst && parseValkeyCountedFields(rawArgs)
 
   const type = ctx.db.getType(key)
   if (parsed && type !== null && type !== 'hash') {
@@ -596,8 +596,11 @@ function hashFieldTtls(
   })
 }
 
-/** Valkey does not look at the FIELDS keyword (valkey@9.0.0 t_hash.c:1764). */
-function parseValkeyPersistFields(rawArgs: readonly Buffer[]): Buffer[] {
+/**
+ * HPERSIST and HGETDEL on Valkey, which does not look at the FIELDS keyword
+ * (valkey@9.0.0 t_hash.c:1764, valkey@9.1.0 t_hash.c:1155).
+ */
+function parseValkeyCountedFields(rawArgs: readonly Buffer[]): Buffer[] {
   const fieldCount = parseInt64Token(rawArgs[1])
   const fields = rawArgs.slice(2)
   if (fieldCount !== BigInt(fields.length)) {
@@ -1068,9 +1071,11 @@ export const hgetdelCommand = defineCommand({
   flags: ['write', 'fast'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    // Redis looks at the type before the fields.
+    // Redis looks at the type before the fields, Valkey after them.
+    const fieldsFirst = ctx.server.profile.has('hash.field-args-first')
+    const parsed = fieldsFirst && parseValkeyCountedFields(args.rawArgs)
     const existingHash = ctx.db.readHash(args.key)
-    const fields = parseHashFields(args.rawArgs)
+    const fields = parsed || parseHashFields(args.rawArgs)
     if (!existingHash) {
       return array(fields.map(() => RedisValue.bulkString(null)))
     }
