@@ -297,3 +297,61 @@ jobs:
       - name: Stop servers
         if: always()
         run: docker rm -f standalone standalone-auth || true
+
+  # The same commands to a real server of every profile and to the mock, and
+  # any reply that differs fails the job (#726): generated option and value
+  # combinations, several connections, RESP2 / RESP3, MULTI, scripts, and the
+  # keyspace events of every write command. It empties its server and changes
+  # its configuration, so it has one of its own.
+  differential:
+    name: differential (${{ matrix.profile }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    strategy:
+      fail-fast: false
+      matrix:
+        # Keep in step with src/core/compatibility/profile.ts, which has the
+        # version of each: the script prints its image.
+        profile:
+          - redis-6.2
+          - redis-7.0
+          - redis-7.2
+          - redis-7.4
+          - redis-8.0
+          - valkey-8.0
+          - valkey-9.0
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Start the real server
+        env:
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          image=$(npm run --silent test:differential -- --image "$PROFILE")
+          docker run -d --name differential -p 6399:6379 "$image"
+
+      - name: Compare the mock with it
+        timeout-minutes: 12
+        env:
+          PROFILE: ${{ matrix.profile }}
+        run: npm run test:differential -- --profile "$PROFILE" --port 6399
+
+      - name: Dump server logs on failure
+        if: failure()
+        run: docker logs --timestamps differential || true
+
+      - name: Stop the server
+        if: always()
+        run: docker rm -f differential || true
