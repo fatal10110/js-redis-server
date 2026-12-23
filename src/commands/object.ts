@@ -1,9 +1,5 @@
 import { asciiLowerCase } from '../core/ascii-case'
-import {
-  defineCommand,
-  type CommandDocumentation,
-  type CommandIntrospection,
-} from '../core/command-definition'
+import { defineCommand } from '../core/command-definition'
 import { t } from '../core/command-schema'
 import type { CompatibilityProfile } from '../core/compatibility/profile'
 import type { RedisExecutionContext } from '../core/redis-context'
@@ -25,7 +21,10 @@ import {
   subcommandArityError,
   unknownSubcommandError,
 } from './helpers'
-import { commandKeyArgument, commandKeySpec } from './introspection'
+import {
+  commandSubcommandInfo,
+  keyedContainerIntrospection,
+} from './introspection'
 
 /** `OBJ_SHARED_REFCOUNT` (INT_MAX): the count of a shared object. */
 const SHARED_REFCOUNT = 2147483647
@@ -115,88 +114,13 @@ function tracksFrequency(ctx: RedisExecutionContext): boolean {
   return configuredMaxMemory(ctx.server).policy.endsWith('-lfu')
 }
 
-type Summaries = { before72: string; from72: string }
-
-function documented(
-  summaries: Summaries,
-  docs: Omit<CommandDocumentation, 'summary' | 'group'>,
-): Pick<CommandIntrospection, 'docs' | 'forProfile'> {
-  const build = (summary: string) => ({ summary, group: 'generic', ...docs })
-  return {
-    docs: build(summaries.from72),
-    forProfile: profile =>
-      profile.has('docs.summary-7.2-wording')
-        ? undefined
-        : { docs: build(summaries.before72) },
-  }
-}
-
-function keySubcommand(
-  name: string,
-  since: string,
-  summaries: Summaries,
-): CommandIntrospection {
-  return {
-    name: `object|${name}`,
-    arity: 3,
-    ...documented(summaries, {
-      since,
-      complexity: 'O(1)',
-      arguments: [commandKeyArgument('key', 0)],
-    }),
-  }
-}
-
-const container = documented(
-  {
-    before72: 'A container for object introspection commands',
-    from72: 'A container for object introspection commands.',
-  },
-  { since: '2.2.3', complexity: 'Depends on subcommand.' },
-)
-
-const introspection: CommandIntrospection = {
-  docs: container.docs,
-  forProfile: profile =>
-    profile.has('error.unknown-subcommand-dispatch-timing')
-      ? container.forProfile?.(profile)
-      : // 6.2 has no subcommand entries: OBJECT itself names the key.
-        {
-          ...container.forProfile?.(profile),
-          keySpecs: [commandKeySpec(2, 0, 1, [])],
-        },
-  subcommands: [
-    keySubcommand('encoding', '2.2.3', {
-      before72: 'Inspect the internal encoding of a Redis object',
-      from72: 'Returns the internal encoding of a Redis object.',
-    }),
-    keySubcommand('freq', '4.0.0', {
-      before72:
-        'Get the logarithmic access frequency counter of a Redis object',
-      from72:
-        'Returns the logarithmic access frequency counter of a Redis object.',
-    }),
-    {
-      name: 'object|help',
-      arity: 2,
-      ...documented(
-        {
-          before72: 'Show helpful text about the different subcommands',
-          from72: 'Returns helpful text about the different subcommands.',
-        },
-        { since: '6.2.0', complexity: 'O(1)' },
-      ),
-    },
-    keySubcommand('idletime', '2.2.3', {
-      before72: 'Get the time since a Redis object was last accessed',
-      from72: 'Returns the time since the last access to a Redis object.',
-    }),
-    keySubcommand('refcount', '2.2.3', {
-      before72: 'Get the number of references to the value of the key',
-      from72: 'Returns the reference count of a value of a key.',
-    }),
-  ],
-}
+const introspection = keyedContainerIntrospection([
+  commandSubcommandInfo('object|encoding', 3),
+  commandSubcommandInfo('object|freq', 3),
+  commandSubcommandInfo('object|help', 2),
+  commandSubcommandInfo('object|idletime', 3),
+  commandSubcommandInfo('object|refcount', 3),
+])
 
 /**
  * OBJECT ENCODING | REFCOUNT | IDLETIME | FREQ key, OBJECT HELP (#117, #595).

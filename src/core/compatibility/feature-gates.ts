@@ -177,11 +177,12 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // 6.2 echoes fewer args (30 one-to-two-digit args: a0..a19 on 6.2, a0..a22
   // on 7.0+). Verified against redis-server 6.2.24, 7.0, 7.2, 8.0.6 and
   // Valkey 7.2 / 8.0, which answer the 7.0 form (#384).
-  // COMMAND DOCS summaries were rewritten for Redis 7.2 / Valkey 7.2 (`Get
-  // information about a stream` became `Returns information about a
-  // stream.`). Only the XINFO / XGROUP entries read it so far. Verified
-  // against redis-server 7.0.15, 7.2, 8.0.6 and Valkey 8.0 / 9.0.
-  'docs.summary-7.2-wording': { redis: '7.2.0', valkey: '7.2.0' },
+  // COMMAND DOCS gives every argument that is not a `oneof` or a `block` a
+  // `display_text` (addReplyCommandArgList: redis@7.2.0:src/server.c:4672,
+  // absent from 7.0.15). What the entries say is per version as well, in
+  // command-docs-data.ts. Verified against redis-server 7.0.15, 7.2.4, 7.4.4,
+  // 8.0.0 and Valkey 8.0.0 / 9.0.0.
+  'docs.argument-display-text': { redis: '7.2.0', valkey: '7.2.0' },
   // XREAD / XREADGROUP's odd STREAMS tail: 6.2 and 7.0 say `Unbalanced XREAD
   // list of streams ... an ID or '$'` for both; 7.2 names the command and
   // gives XREADGROUP its `'>'`. Verified against redis-server 6.2.24, 7.0.15,

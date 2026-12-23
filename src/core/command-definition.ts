@@ -76,22 +76,37 @@ export type CommandKeySpec = {
   notes?: string
 }
 
+/** A `COMMAND DOCS` entry; its fields are in the order of the reply. */
 export type CommandDocumentation = {
   summary: string
   since?: string
   group: string
   complexity?: string
+  /** `deprecated`, `syscmd`. */
+  docFlags?: readonly string[]
+  deprecatedSince?: string
+  replacedBy?: string
+  /** Each version that changed the command, with what it changed. */
+  history?: readonly (readonly [since: string, change: string])[]
   arguments?: readonly CommandDocumentationArgument[]
 }
 
 export type CommandDocumentationArgument = {
   name: string
   type: string
-  /** Redis 7.2+ / Valkey: the argument's display name in COMMAND DOCS. */
+  /**
+   * Redis 7.2+ / Valkey: the argument's display name in COMMAND DOCS. The
+   * name when left out; a `oneof` or a `block` has none.
+   */
   displayText?: string
   keySpecIndex?: number
   token?: string
+  summary?: string
+  since?: string
+  deprecatedSince?: string
   flags?: readonly string[]
+  /** The alternatives of a `oneof`, the parts of a `block`. */
+  arguments?: readonly CommandDocumentationArgument[]
 }
 
 /**
@@ -105,7 +120,9 @@ export type CommandDocumentationArgument = {
  * `flags`, `categories`, `tips` and `keySpecs` are for commands the real
  * command table does not have (one added with `extraCommands`): for every
  * other name the table captured from real servers supplies them (see
- * `introspectionFor` and src/core/compatibility/command-table.ts).
+ * `introspectionFor` and src/core/compatibility/command-table.ts). `docs` is
+ * for those too: without it a real command is documented as the real server
+ * documents it (src/core/compatibility/command-docs.ts).
  */
 export type CommandIntrospection = {
   name?: string
@@ -118,8 +135,7 @@ export type CommandIntrospection = {
   docs?: CommandDocumentation
   /**
    * The fields that differ on some profiles, merged over the rest when it
-   * returns them (see `introspectionFor`): XINFO's 6.2 key range, say, or
-   * the docs summaries Redis 7.2 rewrote.
+   * returns them (see `introspectionFor`): XINFO's 6.2 key range, say.
    */
   forProfile?: (
     profile: CompatibilityProfile,

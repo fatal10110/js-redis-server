@@ -1,7 +1,6 @@
 import { asciiLowerCase, equalsAscii } from '../core/ascii-case'
 import {
   defineCommand,
-  type CommandDocumentation,
   type CommandIntrospection,
 } from '../core/command-definition'
 import { t } from '../core/command-schema'
@@ -26,7 +25,7 @@ import {
   unknownSubcommandError,
   verbatimText,
 } from './helpers'
-import { commandKeyArgument } from './introspection'
+import { commandSubcommandInfo } from './introspection'
 
 // Sizes. There is no allocator to ask, so these are estimates: what
 // `objectComputeSize()` (redis@7.2.4 object.c:1002) counts, from the lengths of
@@ -409,116 +408,14 @@ function stats(ctx: RedisExecutionContext): RedisResult {
   )
 }
 
-// COMMAND INFO and DOCS.
-
-function documented(
-  summaries: { before72: string; from72: string },
-  docs: Omit<CommandDocumentation, 'summary' | 'group' | 'since'>,
-): Pick<CommandIntrospection, 'docs' | 'forProfile'> {
-  const build = (summary: string) => ({
-    summary,
-    since: '4.0.0',
-    group: 'server',
-    ...docs,
-  })
-  return {
-    docs: build(summaries.from72),
-    forProfile: profile =>
-      profile.has('docs.summary-7.2-wording')
-        ? undefined
-        : { docs: build(summaries.before72) },
-  }
-}
-
-const ALLOCATOR_COMPLEXITY =
-  'Depends on how much memory is allocated, could be slow'
-
 const introspection: CommandIntrospection = {
-  ...documented(
-    {
-      before72: 'A container for memory diagnostics commands',
-      from72: 'A container for memory diagnostics commands.',
-    },
-    { complexity: 'Depends on subcommand.' },
-  ),
   subcommands: [
-    {
-      name: 'memory|doctor',
-      arity: 2,
-      ...documented(
-        {
-          before72: 'Outputs memory problems report',
-          from72: 'Outputs a memory problems report.',
-        },
-        { complexity: 'O(1)' },
-      ),
-    },
-    {
-      name: 'memory|help',
-      arity: 2,
-      ...documented(
-        {
-          before72: 'Show helpful text about the different subcommands',
-          from72: 'Returns helpful text about the different subcommands.',
-        },
-        { complexity: 'O(1)' },
-      ),
-    },
-    {
-      name: 'memory|malloc-stats',
-      arity: 2,
-      ...documented(
-        {
-          before72: 'Show allocator internal stats',
-          from72: 'Returns the allocator statistics.',
-        },
-        { complexity: ALLOCATOR_COMPLEXITY },
-      ),
-    },
-    {
-      name: 'memory|purge',
-      arity: 2,
-      ...documented(
-        {
-          before72: 'Ask the allocator to release memory',
-          from72: 'Asks the allocator to release memory.',
-        },
-        { complexity: ALLOCATOR_COMPLEXITY },
-      ),
-    },
-    {
-      name: 'memory|stats',
-      arity: 2,
-      ...documented(
-        {
-          before72: 'Show memory usage details',
-          from72: 'Returns details about memory usage.',
-        },
-        { complexity: 'O(1)' },
-      ),
-    },
-    {
-      name: 'memory|usage',
-      arity: -3,
-      ...documented(
-        {
-          before72: 'Estimate the memory usage of a key',
-          from72: 'Estimates the memory usage of a key.',
-        },
-        {
-          complexity: 'O(N) where N is the number of samples.',
-          arguments: [
-            commandKeyArgument('key', 0),
-            {
-              name: 'count',
-              type: 'integer',
-              token: 'SAMPLES',
-              flags: ['optional'],
-            },
-          ],
-        },
-      ),
-    },
+    commandSubcommandInfo('memory|doctor', 2),
+    commandSubcommandInfo('memory|help', 2),
+    commandSubcommandInfo('memory|malloc-stats', 2),
+    commandSubcommandInfo('memory|purge', 2),
+    commandSubcommandInfo('memory|stats', 2),
+    commandSubcommandInfo('memory|usage', -3),
   ],
 }
 

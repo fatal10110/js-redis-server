@@ -36,7 +36,6 @@ import {
   stringExpireDeadlineMs,
   type ExpireUnit,
 } from './helpers'
-import { commandDocs, commandKeyArgument } from './introspection'
 
 /**
  * Largest string this mock will actually materialise, regardless of how high
@@ -81,11 +80,6 @@ export const getCommand = defineCommand({
     key: t.key(),
   }),
   flags: ['readonly', 'fast'],
-  introspection: {
-    docs: commandDocs('Returns the string value of a key.', 'string', [
-      commandKeyArgument('key', 0),
-    ]),
-  },
   keys: args => [args.key],
   execute: (args, ctx) => bulk(ensureStringOrMissing(ctx.db, args.key)),
 })
@@ -95,12 +89,6 @@ export const setCommand = defineCommand({
   rawKeys: setGetKeys,
   schema: createSetSchema(),
   flags: ['write', 'denyoom'],
-  introspection: {
-    docs: commandDocs('Set the string value of a key', 'string', [
-      commandKeyArgument('key', 0),
-      { name: 'value', type: 'string' },
-    ]),
-  },
   keys: args => [args.key],
   execute: (args, ctx) => {
     const existingType = ctx.db.getType(args.key)
@@ -160,11 +148,6 @@ export const mgetCommand = defineCommand({
     keys: t.variadic(t.key(), { min: 1 }),
   }),
   flags: ['readonly'],
-  introspection: {
-    docs: commandDocs('Get the values of all the given keys', 'string', [
-      commandKeyArgument('key', 0, { flags: ['multiple'] }),
-    ]),
-  },
   keys: args => args.keys,
   execute: (args, ctx) =>
     RedisResult.create(
@@ -343,17 +326,6 @@ export const delifeqCommand = defineCommand({
   since: { valkey: '9.0.0' },
   schema: t.object({ key: t.key(), value: t.bulk() }),
   flags: ['write', 'fast'],
-  introspection: {
-    docs: commandDocs(
-      'Delete key if value matches string.',
-      'string',
-      [
-        { ...commandKeyArgument('key', 0), displayText: 'key' },
-        { name: 'value', type: 'string', displayText: 'value' },
-      ],
-      { since: '9.0.0', complexity: 'O(1)' },
-    ),
-  },
   keys: args => [args.key],
   // Valkey 9.0 t_string.c delifeqCommand: the delete is a plain one, so it
   // signals the key (WATCH), replicates and announces `del` like DEL.
