@@ -31,8 +31,10 @@ describe(`Sharded Pub/Sub cluster integration (node-redis, ${testRunner.getBacke
       },
     )
 
+    // Asked on the channel's node: the cluster client picks any for PUBSUB.
+    const owner = await connectToNodeRedisSlotOwner(publisher, channel)
     const shardNumSub = (): Promise<unknown> =>
-      publisher.sendCommand(channel, true, ['PUBSUB', 'SHARDNUMSUB', channel])
+      owner.sendCommand(['PUBSUB', 'SHARDNUMSUB', channel])
 
     try {
       await publisher.sSubscribe(channel, (message: string, ch: string) => {
@@ -50,6 +52,7 @@ describe(`Sharded Pub/Sub cluster integration (node-redis, ${testRunner.getBacke
       assert.deepStrictEqual(await shardNumSub(), [channel, 0])
     } finally {
       await publisher.sUnsubscribe(channel).catch(() => undefined)
+      owner.destroy()
     }
   })
 

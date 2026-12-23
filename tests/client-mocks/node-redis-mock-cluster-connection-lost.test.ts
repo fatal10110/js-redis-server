@@ -9,6 +9,7 @@ import {
   createNodeRedisMock,
   type NodeRedisMockCluster,
 } from '../../src/client-mocks/node-redis-mock'
+import { keyHashSlot } from '../../src/state/cluster-topology'
 
 // #774 on a cluster client: only the node that closed is concerned. Observed
 // through real node-redis 6.0.0 createCluster() against Redis 8.0.0.
@@ -29,6 +30,15 @@ function recordEvents(cluster: NodeRedisMockCluster): string[] {
   return events
 }
 
+/** Run a keyless command on the node of key `a`. */
+async function onOwnerOfA(
+  cluster: NodeRedisMockCluster,
+  command: string[],
+): Promise<unknown> {
+  const { master } = cluster.slots[keyHashSlot(Buffer.from('a'))]
+  return (await cluster.nodeClient(master)).sendCommand(command)
+}
+
 const LOST = 'node-error SocketClosedUnexpectedlyError'
 
 describe('node-redis cluster mock: a node closes the connection', () => {
@@ -38,7 +48,7 @@ describe('node-redis cluster mock: a node closes the connection', () => {
       try {
         const events = recordEvents(cluster)
         await cluster.set('a', '1')
-        const closing = cluster.sendCommand('a', false, command)
+        const closing = onOwnerOfA(cluster, command)
         if (command[0] === 'QUIT') {
           assert.strictEqual(await closing, 'OK')
           await assert.rejects(cluster.get('a'), SocketClosedUnexpectedlyError)
@@ -70,7 +80,7 @@ describe('node-redis cluster mock: a node closes the connection', () => {
     try {
       const events = recordEvents(cluster)
       await assert.rejects(
-        cluster.sendCommand('a', false, ['POST', 'x']),
+        onOwnerOfA(cluster, ['POST', 'x']),
         SocketClosedUnexpectedlyError,
       )
       await assert.rejects(cluster.get('a'), ClientClosedError)
@@ -105,7 +115,7 @@ describe('node-redis cluster mock: a node closes the connection', () => {
           ]).then(() => resolve(), reject)
         })
       })
-      assert.strictEqual(await cluster.sendCommand('a', false, ['QUIT']), 'OK')
+      assert.strictEqual(await onOwnerOfA(cluster, ['QUIT']), 'OK')
       await issued
       await assert.rejects(cluster.get('a'), ClientClosedError)
       assert.deepStrictEqual(events, [LOST, LOST])
@@ -130,10 +140,7 @@ describe('node-redis cluster mock: a node closes the connection', () => {
         })
         const events = recordEvents(cluster)
         cluster.once('node-error', () => void cluster[close]())
-        await assert.rejects(
-          cluster.sendCommand('a', false, ['POST', 'x']),
-          error,
-        )
+        await assert.rejects(onOwnerOfA(cluster, ['POST', 'x']), error)
         await new Promise(resolve => setTimeout(resolve, 20))
         assert.deepStrictEqual(events, [LOST, 'disconnect'])
       })
@@ -153,7 +160,7 @@ describe('node-redis cluster mock: a node closes the connection', () => {
     })
     const events = recordEvents(cluster)
     await assert.rejects(
-      cluster.sendCommand('a', false, ['POST', 'x']),
+      onOwnerOfA(cluster, ['POST', 'x']),
       SocketClosedUnexpectedlyError,
     )
     assert.deepStrictEqual(events, [LOST, 'disconnect', 'node-reconnecting'])

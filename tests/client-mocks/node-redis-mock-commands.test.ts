@@ -340,7 +340,10 @@ for (const RESP of [2, 3] as const) {
       await c.zAdd('{t}z', { score: 1.5, value: 'a' })
       assert.strictEqual(await c.zScore('{t}z', 'a'), 1.5)
       assert.deepStrictEqual(await c.mGet(['{t}z', '{t}none']), [null, null])
-      await assert.rejects(c.mGet(['a', 'b']), {
+      // `a` and `b` live on two nodes: split per slot, refused by a node.
+      assert.deepStrictEqual(await c.mGet(['a', 'b']), [null, null])
+      const node = await c.nodeClient(c.masters[0])
+      await assert.rejects(node.mGet(['a', 'b']), {
         message: "CROSSSLOT Keys in request don't hash to the same slot",
       })
       assert.strictEqual(await c.ping(), 'PONG')

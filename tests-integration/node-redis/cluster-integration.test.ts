@@ -56,29 +56,27 @@ describe(`Cluster protocol integration (node-redis, ${testRunner.getBackendName(
     }
   })
 
-  test('an empty first hash tag hashes the whole key; node-redis gives up on the MOVED (#88)', async () => {
-    // node-redis routes with cluster-key-slot, which hashes `{}{x}` as `{x`.
-    // The server hashes the whole key, so every try lands on the wrong master.
-    // On MOVED, node-redis rediscovers the topology and re-routes by its own
-    // slot, so it never reaches the owner and fails once it runs out of
-    // redirections (16 by default) — against real Redis too.
-    const { key, serverSlot, serverOwner, clientOwner } =
+  test('an empty first hash tag hashes the whole key, in node-redis too (#88, #885)', async () => {
+    // cluster-key-slot, which node-redis routed with before 6.3, hashes
+    // `{}{x}` as `{x`: the node of that slot answers MOVED.
+    const { key, serverSlot, serverOwner, otherOwner } =
       await findEmptyTagKeyOnTwoMasters(redisClient)
-    const moved = errorWithMessage(
-      `MOVED ${serverSlot} ${serverOwner.host}:${serverOwner.port}`,
-    )
-    const clientOwnerClient = await connectToNodeRedisEndpoint(clientOwner)
+    const otherOwnerClient = await connectToNodeRedisEndpoint(otherOwner)
     const serverOwnerClient = await connectToNodeRedisEndpoint(serverOwner)
 
     try {
-      await assert.rejects(() => clientOwnerClient.get(key), moved)
-      await assert.rejects(() => redisClient.set(key, 'value'), moved)
-
-      assert.strictEqual(await serverOwnerClient.set(key, 'value'), 'OK')
+      await assert.rejects(
+        () => otherOwnerClient.get(key),
+        errorWithMessage(
+          `MOVED ${serverSlot} ${serverOwner.host}:${serverOwner.port}`,
+        ),
+      )
+      assert.strictEqual(await redisClient.set(key, 'value'), 'OK')
+      assert.strictEqual(await redisClient.get(key), 'value')
       assert.strictEqual(await serverOwnerClient.get(key), 'value')
     } finally {
       await serverOwnerClient.del(key)
-      clientOwnerClient.destroy()
+      otherOwnerClient.destroy()
       serverOwnerClient.destroy()
     }
   })
@@ -387,7 +385,7 @@ async function findEmptyTagKeyOnTwoMasters(cluster: RedisClusterType): Promise<{
   key: string
   serverSlot: number
   serverOwner: RedisEndpoint
-  clientOwner: RedisEndpoint
+  otherOwner: RedisEndpoint
 }> {
   const ranges = (await cluster.sendCommand(undefined, true, [
     'CLUSTER',
@@ -406,16 +404,16 @@ async function findEmptyTagKeyOnTwoMasters(cluster: RedisClusterType): Promise<{
     const key = `{}{empty-tag:${randomKey()}:${index}}`
     const serverSlot = keyHashSlot(Buffer.from(key))
     const serverOwner = ownerOf(serverSlot)
-    const clientOwner = ownerOf(clusterKeySlot(key))
+    const otherOwner = ownerOf(clusterKeySlot(key))
     if (
-      serverOwner.host !== clientOwner.host ||
-      serverOwner.port !== clientOwner.port
+      serverOwner.host !== otherOwner.host ||
+      serverOwner.port !== otherOwner.port
     ) {
-      return { key, serverSlot, serverOwner, clientOwner }
+      return { key, serverSlot, serverOwner, otherOwner }
     }
   }
 
-  throw new Error('Could not find an empty-tag key routed to the wrong master')
+  throw new Error('Could not find an empty-tag key with two owners')
 }
 
 async function findDifferentNodeKeys(cluster: RedisClusterType): Promise<{

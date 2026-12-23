@@ -1110,16 +1110,19 @@ describe('createNodeRedisMock (cluster)', () => {
 
   // ------------------------------------------------------------- error shape
   //
-  // These pin the client-visible CROSSSLOT wording. They are NOT guards for the
-  // routing fix above — they pass against a first-argument router too, because
-  // the node it picks rejects the span anyway.
+  // These pin the client-visible CROSSSLOT wording. The cluster client splits
+  // DEL and MSET per slot, so theirs comes from a node's own client.
 
   for (const [label, invoke] of [
-    ['del', (c: NodeRedisMockCluster) => c.del('{x}:a', '{y}:b')],
     [
-      'mSet',
-      (c: NodeRedisMockCluster) =>
-        c.mSet([
+      'del on a node',
+      async (c: NodeRedisMockCluster) =>
+        (await c.nodeClient(c.masters[0])).del('{x}:a', '{y}:b'),
+    ],
+    [
+      'mSet on a node',
+      async (c: NodeRedisMockCluster) =>
+        (await c.nodeClient(c.masters[0])).mSet([
           ['{x}:a', '1'],
           ['{y}:b', '2'],
         ]),
