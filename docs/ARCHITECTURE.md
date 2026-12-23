@@ -387,14 +387,21 @@ the executor the slot a command counts for (`CommandDispatch.slot`), and
 [`accountSlotStats`](../src/core/slot-stats-accounting.ts) adds its time and
 bytes to the node's `ClusterSlotStats`, which `CLUSTER SLOT-STATS` reads.
 
+Every command is also counted for INFO: around the policies and `execute`,
+[`accountCommandStats`](../src/core/command-stats-accounting.ts) decides whether
+it was called, failed or rejected and adds to the server's
+[`ServerStats`](../src/state/server-stats.ts), which CONFIG RESETSTAT resets.
+`noteKeyLookups` ([keyspace-read-lookups.ts](../src/core/keyspace-read-lookups.ts))
+counts the keyspace hits and misses.
+
 A client's command is always planned the way MULTI queues one
 (`CommandExecutor.planForQueue` from `executeRaw`): Redis's `processCommand`
 refuses only an unknown command or a bad argument count before `call()`, and
 the command checks its own arguments inside `call()`, after the policies. So a
 parse error waits in the plan behind the policy chain, and MONITOR shows the
-command (`EVAL s -1 a`). On a cluster node a script's `redis.call` is planned
-that way too: Redis routes a command after the arity check and before the
-command checks its own arguments, so `EVAL s 1x k` with `k` on another node is
+command (`EVAL s -1 a`). A script's `redis.call` is planned that way too:
+Redis routes a command after the arity check and before the command checks its
+own arguments, so on a cluster node `EVAL s 1x k` with `k` on another node is
 `MOVED`. MOVE's "not allowed in cluster
 mode" refusal comes after routing too, as it lives in Redis's `moveCommand`
 (`createClusterCommandPolicy`).

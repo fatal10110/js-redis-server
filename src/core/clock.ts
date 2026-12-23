@@ -46,7 +46,8 @@ function resolveMonotonicNanos(): MonotonicNanos {
   return () => BigInt(Date.now()) * 1_000_000n
 }
 
-const monotonicNanos = resolveMonotonicNanos()
+/** A monotonic clock in nanoseconds, from an arbitrary origin. */
+export const monotonicNanos = resolveMonotonicNanos()
 let wallClockOriginMicros = BigInt(Date.now()) * 1000n
 let monotonicOriginNanos = monotonicNanos()
 

@@ -405,6 +405,7 @@ export class Resp2SessionAdapter {
     }
 
     if (err instanceof Resp2ParseError) {
+      this.session.server.stats.countError(`ERR ${err.message}`)
       // Pre-encoded from `messageBytes`, not `message`: some protocol errors
       // echo a raw client byte that a string would re-encode as UTF-8.
       await this.writeRedisResult(

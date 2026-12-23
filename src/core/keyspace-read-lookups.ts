@@ -7,38 +7,41 @@ import type { RedisDatabase } from '../state/database'
 import type { RedisDataValue } from '../state/data-types'
 
 /**
- * Publish `keymiss` for each key {@link readLookupKeys} names that does not
- * exist, when `notify-keyspace-events` enables the class. Runs as the
- * command is called, after the policies: a command queued by MULTI
- * announces its misses when EXEC runs it.
+ * Count each key {@link readLookupKeys} names as a keyspace hit or miss for
+ * INFO, and publish `keymiss` for one that does not exist, when
+ * `notify-keyspace-events` enables the class. Runs as the command is called,
+ * after the policies: a command queued by MULTI announces its misses when
+ * EXEC runs it, and one that blocked looks its keys up again when a ready key
+ * makes the server run it again (`blocking.reexecute-on-wake`).
  *
  * A write command that is propagated misses the same keys on the replicas,
  * which publish them under their own flags; so its misses are recorded
  * whatever this server's flags are.
  */
-export function announceKeyMisses(
+export function noteKeyLookups(
   plan: CommandPlan,
   ctx: RedisExecutionContext,
 ): void {
-  const flags = ctx.server.notifyKeyspaceEvents
+  const { profile, stats, notifyKeyspaceEvents: flags } = ctx.server
   const { name } = plan.definition
   const replayed = name in WRITE_READ_KEYS && !PROPAGATED_AS_SET.has(name)
-  if (!replayed && (!flags.has('m') || (!flags.has('K') && !flags.has('E')))) {
-    return
-  }
+  const published = flags.has('m') && (flags.has('K') || flags.has('E'))
+  // OBJECT looks its key up with LOOKUP_NONOTIFY.
+  const announces = name !== 'object' && (replayed || published)
   const db = ctx.db
-  const profile = ctx.server.profile
   const refuses = REFUSES[name]
   for (const key of readLookupKeys(plan, profile)) {
     const type = db.getType(key)
     if (type !== null) {
+      stats.keyspaceHits++
       // The command fails here: it never looks the later keys up.
       if (refuses?.(type, key, db, plan, profile)) {
         return
       }
       continue
     }
-    db.announceKeyMiss(key, replayed)
+    stats.keyspaceMisses++
+    if (announces) db.announceKeyMiss(key, replayed)
     // XREADGROUP answers NOGROUP at the first stream that is missing.
     if (name === 'xreadgroup') {
       return
@@ -47,12 +50,12 @@ export function announceKeyMisses(
 }
 
 /**
- * The keys a command looks up for reading, in lookup order: a missing one is
- * a `keymiss` keyspace notification (real Redis publishes it from
- * `lookupKeyRead`, never from `lookupKeyWrite`). The executor announces the
- * misses just before the command runs, so they precede the command's own
- * events, as in real Redis (`SET k v GET` on a missing key: `keymiss`,
- * `new`, `set`).
+ * The keys a command looks up for reading, in lookup order: a keyspace hit
+ * or miss each, and a missing one is a `keymiss` keyspace notification (real
+ * Redis publishes it from `lookupKeyRead`, never from `lookupKeyWrite`). The
+ * executor announces the misses just before the command runs, so they precede
+ * the command's own events, as in real Redis (`SET k v GET` on a missing key:
+ * `keymiss`, `new`, `set`).
  *
  * A `readonly` command reads every key it names, with the exceptions in
  * {@link READONLY_OVERRIDES}; a write command reads none, except the ones in
@@ -105,11 +108,23 @@ function throughRefusedId(
   return refused === -1 ? keys : keys.slice(0, refused + 1)
 }
 
+/**
+ * XREAD and XREADGROUP look every stream up while parsing the IDs and, when
+ * they take them all, again while serving them.
+ */
+function streamLookups(
+  keys: readonly Buffer[],
+  _profile: CompatibilityProfile,
+  plan: CommandPlan,
+): readonly Buffer[] {
+  const parsed = throughRefusedId(keys, plan)
+  return parsed === keys ? [...keys, ...keys] : parsed
+}
+
 const READONLY_OVERRIDES: Readonly<Record<string, ReadKeys>> = {
-  // WATCH checks a key without looking it up; OBJECT and MEMORY USAGE look
-  // up with LOOKUP_NONOTIFY or not at all; a script's keys are only names.
+  // WATCH and MEMORY USAGE check a key without looking it up; a script's keys
+  // are only names.
   watch: none,
-  object: none,
   memory: none,
   eval_ro: none,
   evalsha_ro: none,
@@ -123,12 +138,7 @@ const READONLY_OVERRIDES: Readonly<Record<string, ReadKeys>> = {
   // A count of 0 is answered before the key is looked up.
   vrandmember: (keys, _profile, plan) =>
     (plan.args as { count?: bigint }).count === 0n ? [] : keys,
-  // XREAD looks every stream up while parsing the IDs and, when it takes them
-  // all, again while serving them.
-  xread: (keys, _profile, plan) => {
-    const parsed = throughRefusedId(keys, plan)
-    return parsed === keys ? [...keys, ...keys] : parsed
-  },
+  xread: streamLookups,
 }
 
 const WRITE_READ_KEYS: Readonly<Record<string, ReadKeys>> = {
@@ -169,8 +179,8 @@ const WRITE_READ_KEYS: Readonly<Record<string, ReadKeys>> = {
     keys.length > 1 && !profile.has('notify.keyspace.keymiss-store-sources')
       ? []
       : keys.slice(0, 1),
-  // Up to the first missing stream (see announceKeyMisses).
-  xreadgroup: (keys, _profile, plan) => throughRefusedId(keys, plan),
+  // Up to the first missing stream (see noteKeyLookups).
+  xreadgroup: streamLookups,
   // Each looks the stream up with `lookupKeyRead` (t_stream.c), on 6.2 too.
   xack: first,
   xclaim: first,

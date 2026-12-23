@@ -86,16 +86,21 @@ export const scanCommand = defineCommand({
   schema: createScanOptionsSchema(),
   flags: ['readonly', 'random'],
   keys: () => [],
-  execute: (args, ctx) =>
-    pagedScanResult(
+  execute: (args, ctx) => {
+    const { profile, stats } = ctx.server
+    return pagedScanResult(
       {
         items: ctx.db.readEntries(),
         id: entry => entry.key,
         reply: entry => [RedisValue.bulkString(entry.key)],
-        type: entry => entry.value.type,
+        type: entry => {
+          if (!profile.has('scan.type-without-lookup')) stats.keyspaceHits++
+          return entry.value.type
+        },
       },
       args,
-    ),
+    )
+  },
 })
 
 export const hscanCommand = defineCommand({

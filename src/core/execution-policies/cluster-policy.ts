@@ -327,8 +327,10 @@ export function createClusterCommandPolicy(): ExecutionPolicy {
         return
       }
 
-      throw new RedisCommandError(
-        `${plan.definition.name.toUpperCase()} is not allowed in cluster mode`,
+      return RedisResult.fromError(
+        new RedisCommandError(
+          `${plan.definition.name.toUpperCase()} is not allowed in cluster mode`,
+        ),
       )
     },
   }

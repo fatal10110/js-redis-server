@@ -16,6 +16,7 @@ import { ClientPauseState } from './client-pause'
 import { PersistenceState } from './persistence-state'
 import { ReplicationState } from './replication-state'
 import { ClusterSlotStats } from './cluster-slot-stats'
+import { ServerStats } from './server-stats'
 import { ClientTrackingTable } from './client-tracking'
 import type { RedisClientSession } from '../core/redis-context'
 import {
@@ -122,6 +123,8 @@ export class RedisServerState {
   readonly replication = new ReplicationState()
   /** What CLUSTER SLOT-STATS reports of each slot beyond its keys. */
   readonly slotStats = new ClusterSlotStats()
+  /** What INFO counts, until CONFIG RESETSTAT. */
+  readonly stats: ServerStats
   /**
    * On a cluster replica, set by whoever links it to its master: how to end
    * that for good, and to have its own changes move its replication offset.
@@ -194,6 +197,7 @@ export class RedisServerState {
     }
     this.enableDebugCommand = options?.enableDebugCommand ?? 'no'
     this.profile = resolveCompatibilityProfile(options?.compatibility)
+    this.stats = new ServerStats(this.profile)
     this.startAvailabilityZone = options?.availabilityZone ?? ''
     this.availabilityZone = this.startAvailabilityZone
     if (
@@ -240,6 +244,11 @@ export class RedisServerState {
     // modified-key signals.
     for (const database of this.databases) {
       database.subscribe(event => this.clientTracking.handle(event))
+    }
+    for (const database of this.databases) {
+      database.subscribe(event => {
+        if (event.type === 'evict') this.stats.expiredKeys++
+      })
     }
 
     this.activeExpiryIntervalMs = options?.activeExpiryIntervalMs
@@ -463,6 +472,7 @@ export class RedisServerState {
 
   registerClientSession(session: RedisClientSession): Unsubscribe {
     this.clientSessions.add(session)
+    this.stats.connectionsReceived++
     return () => {
       this.clientSessions.delete(session)
       this.clientTracking.forget(session)

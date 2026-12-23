@@ -1,0 +1,197 @@
+import { monotonicNanos } from './clock'
+import type { CommandPlan } from './command-definition'
+import type { ParkHandler, RedisExecutionContext } from './redis-context'
+import type { RedisResult } from './redis-result'
+import type { RedisValue } from './redis-value'
+import { latencyBucket } from '../state/server-stats'
+
+/** Follows one planned command for INFO; see {@link accountCommandStats}. */
+export interface CommandStatsAccount {
+  /** The policies let the command run: it is called now. */
+  called(): void
+  /** `park`, minus the time parked. */
+  watchPark(park: ParkHandler): ParkHandler
+  /** The command is done: run, queued or refused. */
+  finish(result: RedisResult): void
+}
+
+/** Their reply is a script's value, which can hold errors at any depth. */
+const SCRIPT_COMMANDS: ReadonlySet<string> = new Set([
+  'eval',
+  'eval_ro',
+  'evalsha',
+  'evalsha_ro',
+  'fcall',
+  'fcall_ro',
+])
+
+/**
+ * Count a command as `call()` and `rejectCommand()` do
+ * (redis@7.0.15:src/server.c:3282-3570). `name` is the command table's name
+ * for it, `container|subcommand` from 7.0.
+ *
+ * - One that runs counts as it ends, so INFO never counts itself. An error
+ *   makes it a failed call, unless a command it ran itself (EXEC's queue, a
+ *   script's calls) is charged with that error already.
+ * - One a policy refuses is a rejected call. A queued one is nothing yet.
+ * - One that blocks counts once it is served or timed out from 7.2, which runs
+ *   it again (`blocking.reexecute-on-wake`), and as it blocks before, when only
+ *   its end adds to it (`updateStatsOnUnblock`): no failure on 6.2, no latency
+ *   for a timeout.
+ * - The error CLIENT UNBLOCK sends is an error of CLIENT UNBLOCK, which counted
+ *   it. The blocked command failed, on 7.0 for an UNBLOCK with TIMEOUT too, or
+ *   was rejected (Valkey 8.1+).
+ */
+export function accountCommandStats(
+  name: string,
+  plan: CommandPlan,
+  ctx: RedisExecutionContext,
+): CommandStatsAccount {
+  const { stats, profile } = ctx.server
+  const isScript = SCRIPT_COMMANDS.has(plan.definition.name)
+  const reexecutes = profile.has('blocking.reexecute-on-wake')
+  let ran = false
+  let resumedAt = 0n
+  let busyNanos = 0n
+  let parked: 'no' | 'timed-out' | 'woken' | 'unblocked' = 'no'
+
+  const countCall = () => {
+    stats.command(name).calls++
+    stats.commandsProcessed++
+  }
+
+  const countErrors = (value: RedisValue) => {
+    for (const error of errorsIn(value, isScript ? Infinity : 0)) {
+      const text = errorText(error)
+      if (isScript && passedOn(text, stats.scriptErrors)) {
+        stats.command(name).failedCalls++
+      } else {
+        stats.countError(text, isScript)
+      }
+    }
+    if (stats.takeNewErrors()) stats.command(name).failedCalls++
+  }
+
+  const countUnblocked = (isError: boolean) => {
+    if (!profile.has('info.blocked-failures-counted')) return
+    if (reexecutes && !isError) return
+    if (profile.has('info.unblocked-rejected')) {
+      stats.command(name).rejectedCalls++
+    } else {
+      stats.command(name).failedCalls++
+    }
+  }
+
+  const countBlockedErrors = (value: RedisValue) => {
+    const { failedCalls } = stats.command(name)
+    countErrors(value)
+    if (!profile.has('info.blocked-failures-counted')) {
+      stats.command(name).failedCalls = failedCalls
+    }
+  }
+
+  return {
+    called() {
+      ran = true
+      stats.takeNewErrors()
+      if (isScript) stats.scriptErrors.clear()
+      resumedAt = monotonicNanos()
+    },
+    watchPark(park) {
+      return async request => {
+        busyNanos += monotonicNanos() - resumedAt
+        if (parked === 'no' && !reexecutes) countCall()
+        try {
+          const woken = await park(request)
+          // CLIENT UNBLOCK takes the command off the list as it wakes it.
+          if (woken === null) parked = 'timed-out'
+          else if (ctx.session.attributes.blockedCommands.size > 0) {
+            parked = 'woken'
+          } else parked = 'unblocked'
+          return woken
+        } finally {
+          // The errors of the commands that ran meanwhile are not this one's.
+          stats.takeNewErrors()
+          resumedAt = monotonicNanos()
+        }
+      }
+    },
+    finish({ value }) {
+      if (!ran) {
+        if (value.kind === 'error') countRefusal(name, value, ctx)
+        return
+      }
+
+      busyNanos += monotonicNanos() - resumedAt
+      if (parked === 'unblocked') countUnblocked(value.kind === 'error')
+      else if (parked !== 'no') countBlockedErrors(value)
+      else countErrors(value)
+      if (parked === 'no' || reexecutes) countCall()
+
+      const command = stats.command(name)
+      const usec = Number(busyNanos / 1000n)
+      command.usec += usec
+      if (parked === 'timed-out' && !reexecutes) return
+      const bucket = latencyBucket(usec)
+      command.latencies.set(bucket, (command.latencies.get(bucket) ?? 0) + 1)
+    },
+  }
+}
+
+/**
+ * Count the refusal of a command that was looked up (`name`) or was not
+ * (`null`): its error, and a rejected call of the command. In a script, 6.2
+ * counts neither, and later versions count the error the script gets, which
+ * for a cluster redirection has the code ERR
+ * (redis@7.0.15:src/script.c:575-577).
+ */
+export function countRefusal(
+  name: string | null,
+  error: ErrorValue,
+  ctx: RedisExecutionContext,
+  inScript = ctx.inScript === true,
+): void {
+  const { stats, profile } = ctx.server
+  if (inScript && !profile.has('info.script-refusals-counted')) return
+
+  const code = inScript && error.code !== 'READONLY' ? 'ERR' : error.code
+  stats.countError(errorText({ ...error, code }))
+  if (name !== null) stats.command(name).rejectedCalls++
+  // A script's calls run inside its own: do not charge it with this error.
+  if (inScript) stats.takeNewErrors()
+}
+
+type ErrorValue = Extract<RedisValue, { kind: 'error' }>
+
+/** The error as sent, after the `-`. */
+function errorText({ code, message }: ErrorValue): string {
+  return code ? `${code} ${message}` : message
+}
+
+/**
+ * Whether a script's error is one `redis.call` gave it, bare or as it aborted
+ * the script (` script: <sha>, on @user_script:1.`). Redis marks the error
+ * table instead (`ignore_error_stats_update`), so an `error_reply` a script
+ * makes with the very same text would count there and does not here.
+ */
+function passedOn(text: string, scriptErrors: ReadonlySet<string>): boolean {
+  if (scriptErrors.has(text)) return true
+  const end = text.lastIndexOf(' script: ')
+  return end !== -1 && scriptErrors.has(text.slice(0, end))
+}
+
+function errorsIn(value: RedisValue, depth: number): ErrorValue[] {
+  if (value.kind === 'error') return [value]
+  if (depth === 0) return []
+  switch (value.kind) {
+    case 'array':
+    case 'set':
+      return value.items.flatMap(item => errorsIn(item, depth - 1))
+    case 'map':
+      return value.entries.flatMap(entry =>
+        entry.flatMap(v => errorsIn(v, depth - 1)),
+      )
+    default:
+      return []
+  }
+}
