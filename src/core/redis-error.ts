@@ -405,7 +405,9 @@ export const errors = Object.freeze({
     ),
   unsupportedOption: (option: Buffer) =>
     new RedisCommandError(
-      textOrBytes(Buffer.concat([Buffer.from('Unsupported option '), option])),
+      textOrBytes(
+        Buffer.concat([Buffer.from('Unsupported option '), echoed(option)]),
+      ),
     ),
   zaddIncrPair: () =>
     new RedisCommandError(

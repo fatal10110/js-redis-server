@@ -95,6 +95,24 @@ describe(`hash field TTL arguments (${testRunner.getBackendName()}, ${profile})`
     },
   )
 
+  test('EXPIRE echoes an unknown option up to its first NUL', async () => {
+    const redis62 = profile === 'redis-6.2'
+    for (const command of ['EXPIRE', 'PEXPIRE', 'EXPIREAT', 'PEXPIREAT']) {
+      for (const [option, echo] of [
+        ['B\xff', 'B\xff'],
+        ['B\x00D', 'B'],
+      ]) {
+        await expectReply(
+          conn,
+          [command, str, '100', Buffer.from(option, 'latin1')],
+          redis62
+            ? arity(command)
+            : Buffer.from(`-ERR Unsupported option ${echo}\r\n`, 'latin1'),
+        )
+      }
+    }
+  })
+
   describe('HPERSIST', { skip: !supported }, () => {
     test('argument errors', async () => {
       const key = await newHash('a')
@@ -173,6 +191,12 @@ describe(`hash field TTL arguments (${testRunner.getBackendName()}, ${profile})`
         )
       },
     )
+
+    test('a script goes on after a wrong type from redis.pcall', async () => {
+      const script =
+        "redis.pcall('HPERSIST', KEYS[1], 'FIELDS', 1, 'a') return 'after'"
+      await expectReply(conn, ['EVAL', script, '1', str], '$5\r\nafter\r\n')
+    })
   })
 
   describe('HEXPIRE family', { skip: !supported }, () => {
@@ -214,6 +238,11 @@ describe(`hash field TTL arguments (${testRunner.getBackendName()}, ${profile})`
           [
             [key, at(100), Buffer.from('B\xff', 'latin1'), ...field],
             Buffer.from('-ERR Unsupported option B\xff\r\n', 'latin1'),
+            NO_FIELDS,
+          ],
+          [
+            [key, at(100), 'B\x00D', ...field],
+            '-ERR Unsupported option B\r\n',
             NO_FIELDS,
           ],
           // Both of a pair apply: there is no TTL to be greater than.
