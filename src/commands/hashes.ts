@@ -519,7 +519,9 @@ function setexHashFields(
 
     // Valkey's HSETEX has no up-front conversion (valkey@9.0.0 t_hash.c:1264).
     if (!rules.fieldTtlHashtable) hash.prepareForAdd(args.pairs, rules)
-    const options = { forceDirty: true, keepTtl: plan.kind === 'keepttl' }
+    // An expire time replaces the old one below, not here.
+    const keepTtl = plan.kind === 'keepttl' || plan.kind === 'expireAt'
+    const options = { forceDirty: true, keepTtl }
     for (const { field, value } of args.pairs) {
       hash.setField(field, value, options, rules)
     }
@@ -535,10 +537,12 @@ function setexHashFields(
   // or `hdel` (then `del` if the hash empties) for a time already past.
   if (plan.kind === 'expireAt') {
     db(past ? 'hdel' : 'hexpire').updateHash(args.key, hash => {
-      for (const { field } of args.pairs) {
-        if (past) hash.deleteField(field)
-        else hash.setFieldExpiration(field, plan.at, rules)
-      }
+      hash.updateFieldTtls(rules, () => {
+        for (const { field } of args.pairs) {
+          if (past) hash.deleteField(field)
+          else hash.setFieldExpiration(field, plan.at, rules)
+        }
+      })
       if (past) announceFieldDeletions(hash, replaced, profile)
     })
   }
@@ -758,28 +762,29 @@ function expireHashFields(
   const rules = hashEncodingRules(ctx.server)
   return ctx.db.withOrigin(origin).updateHash(args.key, hash => {
     let deleted = 0
-    const replies = array(
-      parsedArgs.fields.map(field => {
-        const entry = hash.getField(field)
-        if (!entry) {
-          return RedisValue.integer(-2)
-        }
+    const expireField = (field: Buffer): RedisValue => {
+      const entry = hash.getField(field)
+      if (!entry) {
+        return RedisValue.integer(-2)
+      }
 
-        if (
-          !shouldApplyHashExpire(entry.expiresAt, expiresAt, parsedArgs.option)
-        ) {
-          return RedisValue.integer(0)
-        }
+      if (
+        !shouldApplyHashExpire(entry.expiresAt, expiresAt, parsedArgs.option)
+      ) {
+        return RedisValue.integer(0)
+      }
 
-        if (expiresAt <= now) {
-          hash.deleteField(field)
-          deleted++
-          return RedisValue.integer(2)
-        }
+      if (expiresAt <= now) {
+        hash.deleteField(field)
+        deleted++
+        return RedisValue.integer(2)
+      }
 
-        hash.setFieldExpiration(field, expiresAt, rules)
-        return RedisValue.integer(1)
-      }),
+      hash.setFieldExpiration(field, expiresAt, rules)
+      return RedisValue.integer(1)
+    }
+    const replies = hash.updateFieldTtls(rules, () =>
+      array(parsedArgs.fields.map(expireField)),
     )
     if (deleted > 0) announceFieldDeletions(hash, deleted, ctx.server.profile)
     return replies
@@ -823,18 +828,14 @@ function getexHashFields(
     .withOrigin(hgetexEvent(plan, now))
     .updateHash(args.key, hash => {
       let deleted = 0
-      const replies: RedisValue[] = []
-      for (const field of args.fields) {
+      const readField = (field: Buffer): RedisValue => {
         const entry = hash.getField(field)
-        replies.push(RedisValue.bulkString(entry?.value ?? null))
-        if (!entry) continue
+        const reply = RedisValue.bulkString(entry?.value ?? null)
+        if (!entry) return reply
 
         if (plan.kind === 'persist') {
           hash.clearFieldExpiration(field)
-          continue
-        }
-
-        if (plan.kind === 'expireAt') {
+        } else if (plan.kind === 'expireAt') {
           if (plan.at <= now) {
             hash.deleteField(field)
             deleted++
@@ -842,7 +843,13 @@ function getexHashFields(
             hash.setFieldExpiration(field, plan.at, rules)
           }
         }
+        return reply
       }
+      const readFields = () => args.fields.map(readField)
+      const replies =
+        plan.kind === 'keep'
+          ? readFields()
+          : hash.updateFieldTtls(rules, readFields)
       if (deleted > 0) announceFieldDeletions(hash, deleted, ctx.server.profile)
       return replies
     })

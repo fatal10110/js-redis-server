@@ -6,6 +6,7 @@ import {
   DEFAULT_HASH_ENCODING_RULES,
   hashEncoding,
   prepareHashForAdd,
+  prepareHashForFieldTtl,
   writeHashField,
   type HashEncodingRules,
 } from '../src/state/hash-encoding'
@@ -60,6 +61,20 @@ describe('hash encoding helpers', () => {
     const legacy = createHashData()
     prepareHashForAdd(legacy, pairs, { ...rules, sizeHint: false })
     assert.strictEqual(hashEncoding(legacy), 'listpack')
+  })
+
+  test('a listpackex past the entry limit is a hashtable', () => {
+    const hash = createHashData()
+    prepareHashForFieldTtl(hash, { ...rules, fieldTtlHashtable: true })
+    assert.strictEqual(hashEncoding(hash), 'listpack')
+    prepareHashForFieldTtl(hash, rules)
+    assert.strictEqual(hashEncoding(hash), 'listpackex')
+    for (const field of ['a', 'b']) writeHashField(hash, pair(field), rules)
+    assert.strictEqual(hashEncoding(hash), 'listpackex')
+    writeHashField(hash, pair('c'), rules)
+    assert.strictEqual(hashEncoding(hash), 'hashtable')
+    prepareHashForFieldTtl(hash, rules)
+    assert.strictEqual(hashEncoding(hash), 'hashtable')
   })
 })
 
