@@ -32,8 +32,8 @@ function createMonitoredServer(
 const settle = () => new Promise(resolve => setImmediate(resolve))
 
 describe('MONITOR feed of commands that wait or are refused (#713)', () => {
-  // Pinned to redis 7.0: redis 7.2.0 - 8.0.3 never show a postponed command
-  // (see the #776 tests below).
+  // Pinned to redis 7.0: redis 7.2.0 - 7.4.5 and 8.0.0 - 8.0.3 never show a
+  // postponed command (see the #776 tests below).
   test('CLIENT PAUSE postpones a command unseen; it is fed when it blocks', async () => {
     const { events, run, session } = createMonitoredServer({
       compatibility: 'redis-7.0',
