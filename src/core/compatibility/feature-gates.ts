@@ -1128,4 +1128,8 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // LIB-VER and CAPA, and the NOT-* forms (valkey@9.0.0 networking.c:4458;
   // valkey@8.1.0 has none) (#647).
   'client.valkey90-filters': { valkey: '9.0.0' },
+  // GEOSEARCH / GEOSEARCHSTORE BYPOLYGON, and its name in the error for a
+  // missing BY clause (valkey@9.0.0 geo.c:645-693; valkey@8.0.0 and every
+  // Redis answer `syntax error`) (#646).
+  'geosearch.bypolygon': { valkey: '9.0.0' },
 }

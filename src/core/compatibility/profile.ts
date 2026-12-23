@@ -235,6 +235,7 @@ export type FeatureId =
   | 'lolwut.redis8-signature'
   | 'script.show'
   | 'client.valkey90-filters'
+  | 'geosearch.bypolygon'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor
