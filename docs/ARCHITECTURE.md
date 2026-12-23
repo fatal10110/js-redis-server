@@ -457,11 +457,34 @@ Its `ZsetEncodingRules` come from `zsetEncodingRules()` in
 values carry an `encoding` too, `listpack` or `hashtable`, kept by
 [`src/state/hash-encoding.ts`](../src/state/hash-encoding.ts) with the rules
 `hashEncodingRules()` in [`src/commands/hashes.ts`](../src/commands/hashes.ts)
-builds. The keyed scans read these encodings: a compact value is answered
+builds. List values record their quicklist nodes (length and size) and a
+`quicklist` flag, kept by
+[`src/state/list-encoding.ts`](../src/state/list-encoding.ts) the way
+`t_list.c` and `quicklist.c` change them: from 7.2 a small list is one
+listpack, and whether it still is depends on the writes it has seen, not on
+its elements alone. `listEncodingRules()` in
+[`src/commands/lists/helpers.ts`](../src/commands/lists/helpers.ts) builds its
+rules. String values carry an `encoding` only when the command that wrote them
+decides it (`APPEND` leaves `raw`);
+[`src/state/string-encoding.ts`](../src/state/string-encoding.ts) derives
+`int`, `embstr` or `raw` from the value otherwise, and holds the 64-byte rule
+of Valkey 8.1+, where a string shares its object with its key
+(`object.embedded-key`). `OBJECT ENCODING` reports all of these. The keyed
+scans read the hash, set and sorted-set encodings: a compact value is answered
 whole, any other is paged by a hash of each element
 ([`src/commands/scan.ts`](../src/commands/scan.ts)), so a cursor stays valid
 while the value changes. Stream values store ordered entries plus consumer groups, per-group
-pending-entry lists, and consumer idle metadata. Key (and hash-field) expiration is handled by
+pending-entry lists, and consumer idle metadata.
+
+Each stored entry also has its last access and LFU counter
+([`src/state/key-access.ts`](../src/state/key-access.ts)), for `OBJECT
+IDLETIME` / `FREQ`. The view `withOrigin()` gives a command counts its lookups
+in `accessedKeys`, so a command is one access to a key however often it reads
+it. The view of a command defined with `noTouch: true` (`OBJECT`, `TTL`,
+`TYPE`, `EXISTS`), or run under `CLIENT NO-TOUCH` (except `TOUCH` itself), has
+no such set, and its lookups are no access.
+
+Key (and hash-field) expiration is handled by
 both an active sweep and a lazy fallback. `RedisServerState` runs a
 background active-expiry pass that sweeps every database under one turn of
 the server's `SerialTurnQueue`; a cluster replica's databases (`replica: true`)
@@ -564,9 +587,10 @@ any `XREADGROUP` history read (the `stream.consumer-active-time` gate).
 the RDB object DUMP returns and back (RESTORE, and MIGRATE after it): CRC-64,
 LZF, listpack / ziplist / intset codecs and `createDumpPayload` /
 `verifyDumpPayload` / `deserializeValue`, parameterized by an `RdbFormat`
-derived from the profile's `rdb.version-*` gates. Encodings the data model
-does not keep (list nodes, listpack vs hashtable hashes and sets) are derived
-from the content and the CONFIG encoding limits.
+derived from the profile's `rdb.version-*` gates. DUMP derives a list's
+nodes from its content and the CONFIG encoding limits, not from the nodes the
+list records, so a list may be restored with other nodes than it had. RESTORE
+records the nodes of the payload.
 
 A stream value keeps the layout of its listpack nodes next to its entries
 ([`src/state/stream-nodes.ts`](../src/state/stream-nodes.ts)): `~` trimming

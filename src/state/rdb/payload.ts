@@ -60,6 +60,7 @@ import {
 } from '../stream-nodes'
 import {
   builtList,
+  builtQuicklist,
   isLargeListElement,
   nodeExceedsLimit,
   packedListNode,
@@ -685,11 +686,12 @@ function loadObject(
       for (let i = 0; i < n; i++) values.push(r.string())
       return buildList(values, listRules(format, limits))
     }
-    case RDB_TYPE.LIST_ZIPLIST:
-      return buildList(
-        decodeZiplist(r.string()).map(elementBytes),
-        listRules(format, limits),
-      )
+    case RDB_TYPE.LIST_ZIPLIST: {
+      const values = decodeZiplist(r.string()).map(elementBytes)
+      if (values.length === 0) throw new RdbFormatError()
+      // The one list type rdbLoadObject() never turns into a listpack.
+      return builtQuicklist(values, listRules(format, limits))
+    }
     case RDB_TYPE.LIST_QUICKLIST:
     case RDB_TYPE.LIST_QUICKLIST_2: {
       const n = r.len()

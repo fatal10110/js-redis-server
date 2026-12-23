@@ -277,6 +277,20 @@ describe(`OBJECT ENCODING (${testRunner.getBackendName()}, ${profile})`, () => {
       ],
       'quicklist',
     )
+    // LSET before it looks at its index, once that is an integer.
+    for (const [index, expected] of [
+      ['5', 'quicklist'],
+      ['-2', 'quicklist'],
+      ['x', SMALL_LIST],
+    ]) {
+      await expectEncoding(
+        [
+          ['RPUSH', 'k', 'a'],
+          ['LSET', 'k', index, x(9000)],
+        ],
+        expected,
+      )
+    }
     // LMOVE onto the same list pops, then pushes.
     await expectEncoding(
       [
@@ -300,6 +314,23 @@ describe(`OBJECT ENCODING (${testRunner.getBackendName()}, ${profile})`, () => {
       assert.strictEqual((await conn.readRawFrame()).toString(), '+OK\r\n')
       assert.strictEqual(await encoding(target), await encoding(source))
     }
+  })
+
+  test('a list restored from an old ziplist payload is a quicklist', async () => {
+    // RDB version 9, RDB_TYPE_LIST_ZIPLIST: [a, 1].
+    const payload = Buffer.from(
+      '0a10100000000d000000020000016103f2ff090079da05520b3dac85',
+      'hex',
+    )
+    const key = randomKey()
+    conn.write(commandFrame('RESTORE', key, '0', payload))
+    assert.strictEqual((await conn.readRawFrame()).toString(), '+OK\r\n')
+    assert.strictEqual(await encoding(key), 'quicklist')
+    // Until a removal finds it small.
+    await send('RPUSH', key, 'b')
+    assert.strictEqual(await encoding(key), 'quicklist')
+    await send('LPOP', key)
+    assert.strictEqual(await encoding(key), SMALL_LIST)
   })
 
   test('a small integer is a shared object', async () => {

@@ -94,6 +94,15 @@ describe('list encoding model (#117)', () => {
     )
   })
 
+  test('a replacement converts the list even without an element there', () => {
+    for (const index of [-1, 1]) {
+      const { data, list } = pushed('a')
+      assert.equal(list.setAt(index, Buffer.alloc(8193), FOUR), false)
+      assert.deepEqual(data.values, letters('a'))
+      assert.equal(listEncoding(data), 'quicklist')
+    }
+  })
+
   test('a list built at once may use the whole limit', () => {
     assert.equal(listEncoding(builtList(letters('abcd'), FOUR)), 'listpack')
     assert.equal(listEncoding(builtList(letters('abcde'), FOUR)), 'quicklist')

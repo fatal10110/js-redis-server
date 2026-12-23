@@ -72,6 +72,20 @@ export function builtList(
   rules: ListEncodingRules,
   nodes?: RedisListNode[],
 ): RedisListData {
+  const list = builtQuicklist(values, rules, nodes)
+  if (list.nodes) convertIfFits(list, list.nodes, rules, 1)
+  return list
+}
+
+/**
+ * A quicklist filled with `values` and left as it is, however small: what
+ * RESTORE makes of a list from before quicklists (RDB_TYPE_LIST_ZIPLIST).
+ */
+export function builtQuicklist(
+  values: Buffer[],
+  rules: ListEncodingRules,
+  nodes?: RedisListNode[],
+): RedisListData {
   const list: RedisListData = { type: 'list', values, quicklist: true }
   if (!rules.listpack) return list
 
@@ -79,7 +93,6 @@ export function builtList(
   if (!nodes) {
     for (const value of values) pushNode(list.nodes, value, 'right', rules)
   }
-  convertIfFits(list, list.nodes, rules, 1)
   return list
 }
 
@@ -98,7 +111,8 @@ export function plainListNode(value: Buffer): RedisListNode {
 
 /**
  * `listTypeTryConversionAppend()`: what a command about to add `added` does
- * first, before it knows whether it will (LINSERT without its pivot).
+ * first, before it knows whether it will (LINSERT without its pivot, LSET
+ * with an index out of range).
  */
 export function prepareListForAdd(
   list: RedisListData,

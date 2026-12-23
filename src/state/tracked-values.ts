@@ -378,16 +378,20 @@ export class TrackedListData {
     return this.list.values.splice(start, count)
   }
 
+  /** Replaces an element; false if there is none at `index`. */
   setAt(
     index: number,
     value: Buffer,
     rules: ListEncodingRules = DEFAULT_LIST_ENCODING_RULES,
-  ): void {
+  ): boolean {
     prepareListForAdd(this.list, [value], rules)
+    if (index < 0 || index >= this.list.values.length) return false
+
     recordListReplace(this.list, index, value, rules)
     this.list.values[index] = value
     shrinkList(this.list, rules)
     this.tracker.markChanged()
+    return true
   }
 
   insertRelativeTo(

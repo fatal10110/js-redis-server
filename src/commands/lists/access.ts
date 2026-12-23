@@ -86,11 +86,10 @@ export const lsetCommand = defineCommand({
         : clampInt64(index),
       list.values.length,
     )
-    if (idx < 0 || idx >= list.values.length) throw errors.indexOutOfRange()
-
-    ctx.db.updateList(args.key, list => {
-      list.setAt(idx, args.value, listEncodingRules(ctx.server))
-    })
+    const replaced = ctx.db.updateList(args.key, list =>
+      list.setAt(idx, args.value, listEncodingRules(ctx.server)),
+    )
+    if (!replaced) throw errors.indexOutOfRange()
     return ok()
   },
 })
