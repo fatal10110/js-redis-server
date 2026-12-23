@@ -210,6 +210,9 @@ export type FeatureId =
   | 'command.protected-debug'
   | 'debug.reload-error-check-logs'
   | 'debug.object-fast'
+  | 'shutdown.safe'
+  | 'bgsave.cancel'
+  | 'persistence.scheduled-in-exec'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

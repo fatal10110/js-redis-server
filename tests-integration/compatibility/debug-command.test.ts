@@ -430,6 +430,60 @@ describe(`DEBUG where it is allowed (${testRunner.getBackendName()}, ${profile})
     await expectReply(conn, ['GET', added], '$-1\r\n')
   })
 
+  test('SAVE and BGSAVE write the file RELOAD NOSAVE loads', async t => {
+    if (skips(t)) return
+    const key = randomKey()
+    const set = (value: string) =>
+      expectReply(conn, ['SET', key, value], '+OK\r\n')
+    const reloads = async (value: string) => {
+      await expectReply(conn, ['DEBUG', 'RELOAD', 'NOSAVE'], '+OK\r\n')
+      await expectReply(conn, ['GET', key], `$1\r\n${value}\r\n`)
+    }
+    const pause = (ms: number) =>
+      new Promise(resolve => setTimeout(resolve, ms))
+    const lastSave = async () => Number((await ask(conn, 'LASTSAVE')).slice(1))
+    /** Runs `save` and waits until LASTSAVE, in whole seconds, shows it. */
+    const saves = async (save: () => Promise<void>) => {
+      const before = await lastSave()
+      await pause(1100)
+      await save()
+      const deadline = Date.now() + 15_000
+      while ((await lastSave()) <= before) {
+        assert.ok(Date.now() < deadline, 'nothing was saved')
+        await pause(50)
+      }
+    }
+
+    await set('1')
+    await expectReply(conn, ['SAVE'], '+OK\r\n')
+    await set('2')
+    await reloads('1')
+
+    await set('2')
+    await saves(() =>
+      expectReply(conn, ['BGSAVE'], '+Background saving started\r\n'),
+    )
+    await set('3')
+    await reloads('2')
+
+    // 6.2 forks inside the EXEC, later versions save once it is over.
+    await saves(async () => {
+      await expectReply(conn, ['MULTI'], '+OK\r\n')
+      await expectReply(conn, ['SET', key, '4'], '+QUEUED\r\n')
+      await expectReply(conn, ['BGSAVE'], '+QUEUED\r\n')
+      await expectReply(conn, ['SET', key, '5'], '+QUEUED\r\n')
+      await expectReply(
+        conn,
+        ['EXEC'],
+        `*3\r\n+OK\r\n+Background saving ${legacy ? 'started' : 'scheduled'}\r\n+OK\r\n`,
+      )
+    })
+    await set('6')
+    await reloads(legacy ? '4' : '5')
+
+    await saves(() => expectReply(conn, ['DEBUG', 'RELOAD'], '+OK\r\n'))
+  })
+
   test('RELOAD refuses another option before it saves or flushes', async t => {
     if (skips(t)) return
     await expectReply(

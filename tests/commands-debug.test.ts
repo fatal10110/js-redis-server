@@ -160,9 +160,9 @@ describe('DEBUG RELOAD', () => {
       const executor = createRedisCommandExecutor()
       const session = new ClientSession({ server, executor })
       await session.execute('debug', [Buffer.from('reload')])
-      assert.ok(server.rdbFile)
+      assert.ok(server.persistence.rdbFile)
       await mock.reset()
-      assert.strictEqual(server.rdbFile, undefined)
+      assert.strictEqual(server.persistence.rdbFile, undefined)
     } finally {
       await mock.close()
     }

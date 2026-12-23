@@ -13,7 +13,7 @@ import { RedisValue } from '../core/redis-value'
 import { subcommandSyntaxError } from '../core/subcommand-errors'
 import type { RedisListData, RedisServerState, StoredView } from '../state'
 import type { KeyAccess } from '../state/key-access'
-import { loadRdbFile, saveRdbFile } from '../state/rdb/file'
+import { loadRdbFile } from '../state/rdb/file'
 import {
   quicklistNodeSizes,
   rdbFormatFor,
@@ -22,6 +22,7 @@ import {
 import { configuredEncodingLimits, configuredMaxMemory } from './config'
 import { ok } from './helpers'
 import { encodingName, referenceCount } from './object'
+import { currentRdbFile } from './persistence'
 
 const docs = (summary: string): CommandDocumentation => ({
   summary,
@@ -150,13 +151,8 @@ function reload(
   }
 
   const { server } = ctx
-  const limits = configuredEncodingLimits(server)
   if (!given.has('NOSAVE')) {
-    server.rdbFile = saveRdbFile(
-      server,
-      limits,
-      configuredMaxMemory(server).policy,
-    )
+    server.persistence.saved(currentRdbFile(server))
   }
   if (!given.has('NOFLUSH')) {
     server.clientTracking.coalesceFlush(ctx.session, false, () => {
@@ -164,9 +160,15 @@ function reload(
     })
     server.functionRegistry.clear()
   }
+  const { rdbFile } = server.persistence
   if (
-    !server.rdbFile ||
-    !loadRdbFile(server, server.rdbFile, limits, given.has('MERGE'))
+    !rdbFile ||
+    !loadRdbFile(
+      server,
+      rdbFile,
+      configuredEncodingLimits(server),
+      given.has('MERGE'),
+    )
   ) {
     throw new RedisCommandError(
       server.profile.has('debug.reload-error-check-logs')

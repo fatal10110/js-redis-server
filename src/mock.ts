@@ -318,7 +318,7 @@ async function resetServers(
         server.flushAllDatabases()
         server.scriptCache.flush()
         resetConfig(server)
-        server.rdbFile = undefined
+        server.persistence.rdbFile = undefined
       }),
     ),
   )

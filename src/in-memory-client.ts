@@ -204,12 +204,12 @@ export class InMemoryRedisClient {
     }
     result.options?.afterReply?.()
 
-    const { close, disconnect, omitReply, dropOutput, incomplete } =
+    const { close, disconnect, omitReply, dropOutput, exit, incomplete } =
       result.options ?? {}
     if (close || disconnect) {
       this.closeSession()
     }
-    if (dropOutput) {
+    if (dropOutput && !exit) {
       // Dropped without a word (`POST`, `Host:`), not answered.
       throw closedError()
     }

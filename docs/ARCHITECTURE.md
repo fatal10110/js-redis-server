@@ -596,8 +596,8 @@ list records, so a list may be restored with other nodes than it had. RESTORE
 records the nodes of the payload.
 
 [`src/state/rdb/file.ts`](../src/state/rdb/file.ts) saves and loads the whole
-server that way for `DEBUG RELOAD`. The result is an object on
-`RedisServerState` (`rdbFile`), never a file on disk.
+server that way for `SAVE`, `BGSAVE` and `DEBUG RELOAD`. The result is an object
+on `RedisServerState` (`persistence.rdbFile`), never a file on disk.
 
 A stream value keeps the layout of its listpack nodes next to its entries
 ([`src/state/stream-nodes.ts`](../src/state/stream-nodes.ts)): `~` trimming
