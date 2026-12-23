@@ -61,8 +61,8 @@ type WatchRegistration = {
   db: RedisDatabase
   key: Buffer
   /**
-   * The key was past its deadline, but not removed yet, when WATCH ran.
-   * Cleared once it is removed.
+   * The key was past its deadline, but not removed yet, when WATCH ran, or
+   * when a SWAPDB put it where there was none. Cleared once it is removed.
    */
   expiredAtWatch: boolean
   unsubscribe: Unsubscribe
@@ -708,6 +708,9 @@ export class ClientSession implements RedisClientSession {
    * From 7.0 the removal of a key that had already expired when WATCH ran is
    * no change (`wk->expired`, `watch.ignores-expired-key`): it was logically
    * missing all along. A write to it removes it first, then dirties.
+   *
+   * SWAPDB dirties, like a flush, when either database holds the key, except
+   * (7.0+) where it was logically missing before and after.
    */
   watch(keys: readonly Buffer[]): void {
     this.multiStateAllocated = true
@@ -725,23 +728,36 @@ export class ClientSession implements RedisClientSession {
         continue
       }
 
+      const unsubscribeSwap = db.subscribeKeySwap(key, swap => {
+        const wasMissing = watch.expiredAtWatch || !swap.existed
+        const isMissing = swap.expired || swap.valueType === null
+        if (ignoresExpired && wasMissing && isMissing) {
+          watch.expiredAtWatch = swap.expired
+          return
+        }
+        this.watchDirty = true
+      })
+      const unsubscribeKey = db.subscribeKey(key, event => {
+        if (
+          watch.expiredAtWatch &&
+          (event.type === 'evict' || event.type === 'flush')
+        ) {
+          watch.expiredAtWatch = false
+          return
+        }
+        this.watchDirty = true
+        if (event.type !== 'flush') {
+          this.dropWatches()
+        }
+      })
       const watch: WatchRegistration = {
         db,
         key: Buffer.from(key),
         expiredAtWatch: ignoresExpired && db.isExpired(key),
-        unsubscribe: db.subscribeKey(key, event => {
-          if (
-            watch.expiredAtWatch &&
-            (event.type === 'evict' || event.type === 'flush')
-          ) {
-            watch.expiredAtWatch = false
-            return
-          }
-          this.watchDirty = true
-          if (event.type !== 'flush') {
-            this.dropWatches()
-          }
-        }),
+        unsubscribe: () => {
+          unsubscribeKey()
+          unsubscribeSwap()
+        },
       }
       this.watches.set(id, watch)
     }

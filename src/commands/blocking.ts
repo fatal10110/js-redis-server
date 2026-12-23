@@ -111,14 +111,15 @@ function readyKeysOf(server: RedisServerState): ReadyKeys {
 export type BlockOnKeysOptions<TResult> = {
   keys: readonly Buffer[]
   /**
-   * Only a write that leaves one of `keys` holding this type wakes the waiter,
-   * as in real Redis: a key overwritten with another type (`SET k foo` on a
-   * key a `BLPOP` waits on) keeps the client blocked instead of waking it into
-   * a WRONGTYPE reply. The key must still hold it when the waiter is served.
+   * Only a write or a SWAPDB that leaves one of `keys` holding this type wakes
+   * the waiter, as in real Redis: a key overwritten with another type (`SET k
+   * foo` on a key a `BLPOP` waits on) keeps the client blocked instead of
+   * waking it into a WRONGTYPE reply. The key must still hold it when the
+   * waiter is served.
    *
    * Omit it to wake on any modified-key event (write, delete, expiry, flush,
-   * ...) that `wakesOn` takes, and on any `signalKeyReady`, on the keys.
-   * `XREADGROUP` does, because real Redis unblocks it when its stream is
+   * ...) that `wakesOn` takes, and on any `signalKeyReady` or SWAPDB, on the
+   * keys. `XREADGROUP` does, because real Redis unblocks it when its stream is
    * overwritten with another type (the re-run replies WRONGTYPE), deleted, or
    * loses its group (the re-run replies NOGROUP). A wake that changed nothing
    * relevant just re-parks.
@@ -127,7 +128,7 @@ export type BlockOnKeysOptions<TResult> = {
   /**
    * Without `type`: which modified-key events count, for a command whose real
    * counterpart is woken by some of them only (all, when omitted).
-   * `signalKeyReady` always does.
+   * `signalKeyReady` and SWAPDB always do.
    */
   wakesOn?: (event: RedisMutationEvent) => boolean
   /** `undefined` blocks forever. */
@@ -214,6 +215,9 @@ export async function blockOnKeys<TResult>(
         db.subscribeKey(key, event => {
           if (event.type === 'write' && event.valueType === type) signal()
         }),
+        db.subscribeKeySwap(key, swap => {
+          if (swap.valueType === type) signal()
+        }),
       ]
     }
     return [
@@ -221,6 +225,7 @@ export async function blockOnKeys<TResult>(
         if (!wakesOn || wakesOn(event)) signal()
       }),
       db.subscribeKeyReady(key, signal),
+      db.subscribeKeySwap(key, signal),
     ]
   })
 

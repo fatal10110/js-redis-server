@@ -330,7 +330,7 @@ Redis 6.2 always runs it.
 
 #### SWAPDB
 
-- [ ] `SWAPDB index1 index2` - Swap the contents of two databases
+- [x] `SWAPDB index1 index2` - Swap the contents of two databases: keys, TTLs and hash field TTLs. Clients stay in the database they selected; those watching or blocked on a key of either one are affected as on a real server. Refused in cluster mode
 
 ## 3. Generic Key Commands
 

@@ -6,6 +6,7 @@ import type { Unsubscribe } from './mutation-events'
 import { RedisPubSubBroker } from './pubsub-broker'
 import { RedisScriptCache } from './script-cache'
 import { RedisFunctionRegistry } from './function-registry'
+import { errors } from '../core/redis-error'
 import { SerialTurnQueue } from '../core/turn-queue'
 import { ClientPauseState } from './client-pause'
 import { PersistenceState } from './persistence-state'
@@ -384,6 +385,18 @@ export class RedisServerState {
         database.flush()
       }
     })
+  }
+
+  /**
+   * SWAPDB: trade the contents of two databases. Every client stays in the
+   * database it selected. A database swapped with itself is not touched, so
+   * no WATCH of its keys is dirtied.
+   */
+  swapDatabases(firstId: number, secondId: number): void {
+    const first = this.databases[firstId]
+    const second = this.databases[secondId]
+    if (!first || !second) throw errors.dbIndexOutOfRange()
+    if (first !== second) first.swapWith(second)
   }
 
   /**
