@@ -3,6 +3,7 @@ import {
   RedisClusterTopology,
   type RedisClusterNode,
 } from './cluster-topology'
+import { AclLog } from './acl-log'
 import { AclUsers, type AclUser } from './acl-users'
 import { RedisDatabase } from './database'
 import { KeyspaceNotifier, type KeyspaceNotifyFlags } from './keyspace-notifier'
@@ -165,6 +166,8 @@ export class RedisServerState {
   listener?: ServerListener
   /** The users, their passwords and what each may run (`ACL SETUSER`). */
   readonly acl: AclUsers
+  /** What ACL rules refused, and failed logins (`ACL LOG`). */
+  readonly aclLog: AclLog
   private requirepassValue: Buffer
   private readonly startPassword: Buffer
   private readonly luaInstructionLimit?: number
@@ -197,6 +200,7 @@ export class RedisServerState {
     this.enableDebugCommand = options?.enableDebugCommand ?? 'no'
     this.profile = resolveCompatibilityProfile(options?.compatibility)
     this.acl = new AclUsers(this.profile, this.startPassword)
+    this.aclLog = new AclLog(this.profile)
     this.stats = new ServerStats(this.profile)
     this.startAvailabilityZone = options?.availabilityZone ?? ''
     this.availabilityZone = this.startAvailabilityZone
@@ -556,8 +560,9 @@ export class RedisServerState {
   }
 
   /**
-   * Put the CONFIG parameters kept on this object, and the ACL users
-   * `requirepass` is one of, back to their values at startup. The others live with CONFIG, whose `resetConfig` resets both.
+   * Put the CONFIG parameters kept on this object, the ACL users
+   * `requirepass` is one of and the ACL log back to their state at startup.
+   * The others live with CONFIG, whose `resetConfig` resets both.
    */
   resetSettings(): void {
     this.notifyKeyspaceEvents = new Set()
@@ -566,6 +571,7 @@ export class RedisServerState {
     this.availabilityZone = this.startAvailabilityZone
     this.requirepassValue = this.startPassword
     this.resetAclUsers()
+    this.aclLog.reset()
     this.slotStats.enabled = false
   }
 

@@ -1197,4 +1197,21 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // COMMANDLOG, which ACL rules can name though this server lacks it
   // (valkey@8.1.0 commands/commandlog.json).
   'acl.commandlog': { valkey: '8.1.0' },
+  // ACL CAT, LOG, SAVE and LOAD (#343, #344), probed on the same servers. CAT
+  // cuts the unknown name it echoes at 128 bytes (redis@7.0.0 acl.c:2766;
+  // redis@6.2.14 acl.c:2097 has a plain `%s`).
+  'acl.cat-name-limit': { redis: '7.0.0', valkey: '7.2.0' },
+  // The `entry-id` and `timestamp-*` fields of a log entry (redis@7.2.0
+  // acl.c:3010; not in 7.0.15).
+  'acl.log-entry-ids': { redis: '7.2.0', valkey: '7.2.0' },
+  // A script's refusal is `lua` inside EXEC too; 6.2 flags its script client
+  // CLIENT_MULTI there and says `multi` (redis@6.2.14 acl.c:1830).
+  'acl.log-script-context': { redis: '7.0.0', valkey: '7.2.0' },
+  // `acllog-max-len 0` drops every event ahead of the search for one like it
+  // (redis@7.4.0 acl.c:2660, valkey@8.0.0 acl.c:2652; not in redis 7.2.4 or
+  // valkey 7.2.5).
+  'acl.log-off-at-zero': { redis: '7.4.0', valkey: '8.0.0' },
+  // The no-ACL-file error of SAVE and LOAD without `Redis` in it
+  // (valkey@8.0.0 acl.c:2966; valkey@7.2.5 acl.c:2890 still has it).
+  'acl.valkey-file-wording': { valkey: '8.0.0' },
 }

@@ -21,15 +21,6 @@ import { parseInt64Token } from './helpers'
 const MAX_TIMER_DELAY_MS = 2 ** 31 - 1
 
 /**
- * Whether `session` is parked in a blocking command (BLPOP, XREAD BLOCK, ...):
- * the clients real Redis flags `CLIENT_BLOCKED` (`flags=b` in CLIENT LIST,
- * counted by INFO's `blocked_clients`).
- */
-export function isClientBlocked(session: RedisClientSession): boolean {
-  return session.attributes.blockedCommands.size > 0
-}
-
-/**
  * CLIENT UNBLOCK: end the wait of a client blocked on keys, `false` when it is
  * not. A client CLIENT PAUSE holds back is not blocked on keys, so it is left
  * alone, as on Valkey 9.0 (blockedClientMayTimeout, valkey@9.0.0

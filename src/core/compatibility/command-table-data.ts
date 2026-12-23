@@ -3,6 +3,7 @@ import type { CommandTableDelta, CommandTableEntry } from './command-table'
 
 export const REDIS_80: Readonly<Record<string, CommandTableEntry>> = {
   acl: { flags: [], categories: ['@slow'] },
+  'acl|cat': { flags: ['noscript', 'loading', 'stale'], categories: ['@slow'] },
   'acl|deluser': {
     flags: ['admin', 'noscript', 'loading', 'stale'],
     categories: ['@admin', '@slow', '@dangerous'],
@@ -12,6 +13,10 @@ export const REDIS_80: Readonly<Record<string, CommandTableEntry>> = {
     flags: ['admin', 'noscript', 'loading', 'stale'],
     categories: ['@admin', '@slow', '@dangerous'],
   },
+  'acl|genpass': {
+    flags: ['noscript', 'loading', 'stale'],
+    categories: ['@slow'],
+  },
   'acl|getuser': {
     flags: ['admin', 'noscript', 'loading', 'stale'],
     categories: ['@admin', '@slow', '@dangerous'],
@@ -20,6 +25,19 @@ export const REDIS_80: Readonly<Record<string, CommandTableEntry>> = {
   'acl|list': {
     flags: ['admin', 'noscript', 'loading', 'stale'],
     categories: ['@admin', '@slow', '@dangerous'],
+  },
+  'acl|load': {
+    flags: ['admin', 'noscript', 'loading', 'stale'],
+    categories: ['@admin', '@slow', '@dangerous'],
+  },
+  'acl|log': {
+    flags: ['admin', 'noscript', 'loading', 'stale'],
+    categories: ['@admin', '@slow', '@dangerous'],
+  },
+  'acl|save': {
+    flags: ['admin', 'noscript', 'loading', 'stale'],
+    categories: ['@admin', '@slow', '@dangerous'],
+    tips: ['request_policy:all_nodes', 'response_policy:all_succeeded'],
   },
   'acl|setuser': {
     flags: ['admin', 'noscript', 'loading', 'stale'],
@@ -2676,6 +2694,7 @@ export const REDIS_72: CommandTableDelta = {
 
 export const REDIS_70: CommandTableDelta = {
   'acl|deluser': { tips: [] },
+  'acl|save': { tips: [] },
   'acl|setuser': { tips: [] },
   blmove: { flags: ['write', 'denyoom', 'noscript', 'blocking'] },
   blpop: { flags: ['write', 'noscript', 'blocking'] },
@@ -2705,11 +2724,16 @@ export const REDIS_62: CommandTableDelta = {
     flags: ['admin', 'noscript', 'loading', 'stale'],
     categories: ['@admin', '@slow', '@dangerous'],
   },
+  'acl|cat': null,
   'acl|deluser': null,
   'acl|dryrun': null,
+  'acl|genpass': null,
   'acl|getuser': null,
   'acl|help': null,
   'acl|list': null,
+  'acl|load': null,
+  'acl|log': null,
+  'acl|save': null,
   'acl|setuser': null,
   'acl|users': null,
   'acl|whoami': null,

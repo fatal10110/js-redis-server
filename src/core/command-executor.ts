@@ -466,7 +466,7 @@ export class CommandExecutor {
         plan,
         withMonitorFedAtPark(plan, ctx, monitor, {
           onRerun: () => noteKeyLookups(plan, commandCtx),
-          refuse: () => this.refuseRerun(plan, ctx),
+          refuse: peek => this.refuseRerun(plan, ctx, peek),
         }),
       )
       noteKeyLookups(plan, commandCtx)
@@ -484,9 +484,10 @@ export class CommandExecutor {
   private refuseRerun(
     plan: CommandPlan,
     ctx: RedisExecutionContext,
+    peek = false,
   ): RedisCommandError | undefined {
     for (const policy of this.policies) {
-      const refusal = policy.refuseRerun?.(plan, ctx)
+      const refusal = policy.refuseRerun?.(plan, ctx, peek)
       if (refusal) return refusal
     }
     return undefined
@@ -682,7 +683,7 @@ function withMonitorFedAtPark(
   monitor: MonitorDispatch,
   rerun: {
     onRerun: () => void
-    refuse: () => RedisCommandError | undefined
+    refuse: (peek?: boolean) => RedisCommandError | undefined
   },
 ): RedisExecutionContext {
   const ctxPark: ParkHandler = request => ctx.park(request)
@@ -695,7 +696,7 @@ function withMonitorFedAtPark(
       woken !== null &&
       ctx.session.attributes.blockedCommands.size > 0 &&
       ctx.server.profile.has('blocking.reexecute-on-wake') &&
-      !rerun.refuse()
+      !rerun.refuse(true)
     ) {
       rerun.onRerun()
     }
@@ -1011,6 +1012,7 @@ function withMutationOrigin(
   let base: RedisDatabase | undefined
   let view: RedisDatabase | undefined
   return Object.create(ctx, {
+    rawCommand: { value: plan.rawCommand, enumerable: true },
     db: {
       get(): RedisDatabase {
         const db = ctx.db

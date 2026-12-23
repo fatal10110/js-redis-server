@@ -14,6 +14,7 @@ import {
   VALKEY_REDIS_COMPAT_VERSION,
   type CompatibilityProfile,
 } from './compatibility/profile'
+import { logAclDenial } from './acl-audit'
 import { aclDenial } from './acl-check'
 import { commandTableEntry } from './compatibility/command-table'
 import { mayReplicate } from './compatibility/may-replicate'
@@ -407,6 +408,7 @@ export class RedisLuaRuntime {
     // `planForQueue` only throws for the lookups handled above.
     const denial = plan && aclDenial(ctx.session.user, plan, profile)
     if (denial) {
+      logAclDenial(denial, ctx, true)
       countRefusal(lookup.name, REFUSED, ctx, true)
       const error = errors.noPermInScript(denial, profile)
       return profile.has('script.abort-error-suffix')

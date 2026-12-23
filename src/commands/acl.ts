@@ -1,16 +1,22 @@
+import { randomBytes } from 'node:crypto'
 import { aclChannelAllowed, aclDenial, aclDryRunText } from '../core/acl-check'
 import { asciiLowerCase } from '../core/ascii-case'
 import { textOrBytes } from '../core/byte-text'
 import { defineCommand } from '../core/command-definition'
 import { t } from '../core/command-schema'
-import type { FeatureId } from '../core/compatibility'
+import type { CompatibilityProfile, FeatureId } from '../core/compatibility'
 import type {
   RedisClientSession,
   RedisExecutionContext,
 } from '../core/redis-context'
-import { RedisCommandError, UnknownSubcommandError } from '../core/redis-error'
+import {
+  RedisCommandError,
+  UnknownSubcommandError,
+  errors,
+} from '../core/redis-error'
 import { RedisResult } from '../core/redis-result'
 import { RedisValue } from '../core/redis-value'
+import type { AclLogEntry } from '../state/acl-log'
 import {
   DEFAULT_ACL_USER,
   type AclSelector,
@@ -35,13 +41,19 @@ import {
   expectSubcommandArgCount,
   helpReply,
   ok,
+  parseInt64Token,
+  subcommandSyntaxError,
   unknownSubcommandError,
 } from './helpers'
 import { commandSubcommandInfo } from './introspection'
 
 type AclSubcommand = {
-  /** The arguments after the subcommand: an exact count or a minimum. */
-  readonly args: number | { min: number }
+  /**
+   * The arguments after the subcommand: an exact count or a minimum. Real
+   * servers let any number past `max` through to the command, which answers
+   * with its own syntax error.
+   */
+  readonly args: number | { min: number; max?: number }
   readonly since?: FeatureId
   execute(args: readonly Buffer[], ctx: RedisExecutionContext): RedisResult
 }
@@ -54,6 +66,13 @@ const SUBCOMMANDS = new Map<string, AclSubcommand>([
   ['setuser', { args: { min: 1 }, execute: aclSetUser }],
   ['deluser', { args: { min: 1 }, execute: aclDelUser }],
   ['dryrun', { args: { min: 2 }, since: 'acl.dryrun', execute: aclDryRun }],
+  ['cat', { args: { min: 0, max: 1 }, execute: aclCat }],
+  ['genpass', { args: { min: 0, max: 1 }, execute: aclGenPass }],
+  ['log', { args: { min: 0, max: 1 }, execute: aclLog }],
+  // 6.2 looks for the file ahead of the argument count, which from 7.0 the
+  // command lookup has checked (redis@6.2.14:src/acl.c:2068).
+  ['save', { args: { min: 0 }, execute: aclFileCommand }],
+  ['load', { args: { min: 0 }, execute: aclFileCommand }],
   [
     'help',
     {
@@ -82,6 +101,11 @@ export const aclCommand = defineCommand({
       commandSubcommandInfo('acl|setuser', -3),
       commandSubcommandInfo('acl|deluser', -3),
       commandSubcommandInfo('acl|dryrun', -4),
+      commandSubcommandInfo('acl|cat', -2),
+      commandSubcommandInfo('acl|genpass', -2),
+      commandSubcommandInfo('acl|log', -2),
+      commandSubcommandInfo('acl|save', 2),
+      commandSubcommandInfo('acl|load', 2),
       commandSubcommandInfo('acl|help', 2),
     ],
   },
@@ -93,6 +117,12 @@ export const aclCommand = defineCommand({
       throw unknownSubcommandError('ACL', subcommand, profile)
     }
     expectSubcommandArgCount('ACL', subcommand, args, entry.args, profile)
+    if (
+      typeof entry.args === 'object' &&
+      args.length > (entry.args.max ?? Infinity)
+    ) {
+      throw subcommandSyntaxError('ACL', subcommand, profile)
+    }
     return entry.execute(args, ctx)
   },
 })
@@ -322,6 +352,92 @@ function aclDryRun(
   }
   const denial = aclDenial(user, plan, profile)
   return denial ? bulk(aclDryRunText(denial, profile)) : ok()
+}
+
+/**
+ * The categories, or the commands in one. Real servers list the commands in
+ * the order of a hash table with a random seed.
+ */
+function aclCat(
+  [category]: readonly Buffer[],
+  ctx: RedisExecutionContext,
+): RedisResult {
+  const { catalog, profile } = ruleContext(ctx)
+  if (!category) {
+    return array(catalog.categories.map(bytes))
+  }
+  const name = asciiLowerCase(category.toString('latin1'))
+  if (!catalog.hasCategory(name)) {
+    throw errors.unknownAclCategory(category, profile)
+  }
+  return array(catalog.inCategory(name).map(command => bytes(command.name)))
+}
+
+const GENPASS_DEFAULT_BITS = 256n
+const GENPASS_MAX_BITS = 4096n
+
+/** A random password: a hex digit for every 4 bits, rounded up. */
+function aclGenPass([token]: readonly Buffer[]): RedisResult {
+  const bits = token ? parseInt64Token(token) : GENPASS_DEFAULT_BITS
+  if (bits <= 0n || bits > GENPASS_MAX_BITS) {
+    throw new RedisCommandError(
+      `ACL GENPASS argument must be the number of bits for the output password, a positive number up to ${GENPASS_MAX_BITS}`,
+    )
+  }
+  const digits = Math.ceil(Number(bits) / 4)
+  const random = randomBytes(Math.ceil(digits / 2)).toString('hex')
+  return RedisResult.create(bytes(random.slice(0, digits)))
+}
+
+const LOG_DEFAULT_COUNT = 10n
+
+/** The newest events first (redis@7.2.4:src/acl.c:2943-3016). */
+function aclLog(
+  [option]: readonly Buffer[],
+  ctx: RedisExecutionContext,
+): RedisResult {
+  const { aclLog: log, profile } = ctx.server
+  if (option && asciiLowerCase(option.toString('latin1')) === 'reset') {
+    log.clear()
+    return ok()
+  }
+
+  const count = option ? parseInt64Token(option) : LOG_DEFAULT_COUNT
+  const now = Date.now()
+  const listed = log.list().filter((_entry, index) => BigInt(index) < count)
+  return array(listed.map(entry => logEntryReply(entry, now, profile)))
+}
+
+function logEntryReply(
+  entry: AclLogEntry,
+  now: number,
+  profile: CompatibilityProfile,
+): RedisValue {
+  const fields: [RedisValue, RedisValue][] = [
+    [bytes('count'), RedisValue.integer(entry.count)],
+    [bytes('reason'), bytes(entry.reason)],
+    [bytes('context'), bytes(entry.context)],
+    [bytes('object'), RedisValue.bulkString(entry.object)],
+    [bytes('username'), RedisValue.bulkString(entry.username)],
+    [bytes('age-seconds'), RedisValue.double((now - entry.updatedAtMs) / 1000)],
+    [bytes('client-info'), bytes(entry.clientInfo)],
+  ]
+  if (profile.has('acl.log-entry-ids')) {
+    fields.push(
+      [bytes('entry-id'), RedisValue.integer(entry.id)],
+      [bytes('timestamp-created'), RedisValue.integer(entry.createdAtMs)],
+      [bytes('timestamp-last-updated'), RedisValue.integer(entry.updatedAtMs)],
+    )
+  }
+  return RedisValue.map(fields)
+}
+
+/** SAVE and LOAD: there is never an ACL file here (`aclfile` is empty). */
+function aclFileCommand(
+  _args: readonly Buffer[],
+  ctx: RedisExecutionContext,
+): RedisResult {
+  throw errors.noAclFile(ctx.server.profile)
 }
 
 /** An error that quotes an argument with `%s`: it ends at a NUL. */
