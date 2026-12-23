@@ -1184,6 +1184,7 @@ function configResetStat(
 ): RedisResult {
   expectSubcommandArgCount('CONFIG', subcommand, args, 0, ctx.server.profile)
   ctx.server.rejectedConnections = 0
+  ctx.server.stats.reset()
   ctx.server.slotStats.resetAll()
   return ok()
 }

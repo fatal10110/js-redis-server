@@ -861,7 +861,7 @@ function sortElements(
   options: SortOptions,
   db: RedisDatabase,
   profile: CompatibilityProfile,
-  announceMiss: boolean,
+  noteLookup: LookupListener,
 ): Buffer[] {
   if (options.dontsort) {
     // A constant BY does not simply skip the sort: for DESC, sortCommand()'s
@@ -887,7 +887,7 @@ function sortElements(
     // order. That order is undefined, so it is left untested.
     const weighted = elements.map(element => ({
       element,
-      weight: by ? readSortPattern(db, by, element, announceMiss) : element,
+      weight: by ? readSortPattern(db, by, element, noteLookup) : element,
     }))
     type Weighted = (typeof weighted)[number]
     const compare = (a: Weighted, b: Weighted) =>
@@ -906,7 +906,7 @@ function sortElements(
   const scored = elements.map(element => ({
     element,
     score: sortNumericScore(
-      by ? readSortPattern(db, by, element, announceMiss) : element,
+      by ? readSortPattern(db, by, element, noteLookup) : element,
       profile,
     ),
   }))
@@ -984,17 +984,27 @@ function runSort(
   const db = ctx.db
   const source = readSortSource(db, args.key)
   const effective = forceDeterministicSetOrder(options, source.type, ctx)
-  // The BY / GET keys are read lookups (a missing one publishes `keymiss`),
+  // The BY / GET keys are read lookups (a hit or a miss, which publishes `keymiss`),
   // except under STORE on 6.2, which looks them up for writing (6.2.14
   // sort.c:464).
-  const announceMiss =
+  const isRead =
     !options.store ||
     ctx.server.profile.has('notify.keyspace.keymiss-store-sources')
+  const { stats } = ctx.server
+  const noteLookup: LookupListener = (key, found) => {
+    if (!isRead) return
+    if (found) {
+      stats.keyspaceHits++
+      return
+    }
+    stats.keyspaceMisses++
+    db.announceKeyMiss(key, true)
+  }
   const sorted = applySortLimit(
-    sortElements(source, effective, db, ctx.server.profile, announceMiss),
+    sortElements(source, effective, db, ctx.server.profile, noteLookup),
     options.limit,
   )
-  const output = projectSortOutput(sorted, options.get, db, announceMiss)
+  const output = projectSortOutput(sorted, options.get, db, noteLookup)
 
   if (options.store) {
     // An empty result deletes the destination (`del`); otherwise the list
@@ -1017,11 +1027,14 @@ function runSort(
   return array(output.map(element => RedisValue.bulkString(element)))
 }
 
+/** Hears of each BY / GET key SORT looks up, and whether it exists. */
+type LookupListener = (key: Buffer, found: boolean) => void
+
 function projectSortOutput(
   elements: readonly Buffer[],
   get: readonly Buffer[],
   db: RedisDatabase,
-  announceMiss: boolean,
+  noteLookup: LookupListener,
 ): Array<Buffer | null> {
   if (get.length === 0) {
     return elements.map(element => Buffer.from(element))
@@ -1033,7 +1046,7 @@ function projectSortOutput(
       output.push(
         isSelfSortPattern(pattern)
           ? Buffer.from(element)
-          : readSortPattern(db, pattern, element, announceMiss),
+          : readSortPattern(db, pattern, element, noteLookup),
       )
     }
   }
@@ -1045,14 +1058,13 @@ function projectSortOutput(
  * and a key holding anything other than a string resolves to nothing either —
  * real Redis never turns that into a WRONGTYPE for the whole SORT. A
  * `key*->field` pattern reads `field` of the hash `key<element>` instead. The
- * key is looked up for reading, so a missing one publishes `keymiss` when
- * `announceMiss` is set.
+ * key is looked up for reading, which `noteLookup` hears of.
  */
 function readSortPattern(
   db: RedisDatabase,
   pattern: Buffer,
   element: Buffer,
-  announceMiss: boolean,
+  noteLookup: LookupListener,
 ): Buffer | null {
   const wildcard = sortPatternWildcardIndex(pattern)
   if (wildcard === -1) {
@@ -1061,8 +1073,8 @@ function readSortPattern(
 
   const { key, field } = expandSortPattern(pattern, wildcard, element)
   const type = db.getType(key)
+  noteLookup(key, type !== null)
   if (type === null) {
-    if (announceMiss) db.announceKeyMiss(key, true)
     return null
   }
   if (field) {

@@ -4,7 +4,12 @@ import { CommandRegistry } from './command-registry'
 import { failsTableArity, lookupTableArity } from './command-arity'
 import { parseCommandArgs } from './command-schema'
 import { rawCommandKeys } from './key-specs'
-import { announceKeyMisses } from './keyspace-read-lookups'
+import { noteKeyLookups } from './keyspace-read-lookups'
+import {
+  accountCommandStats,
+  countRefusal,
+  type CommandStatsAccount,
+} from './command-stats-accounting'
 import type { CommandDispatch, ExecutionPolicy } from './execution-policies'
 import {
   accountSlotStats,
@@ -258,7 +263,17 @@ export class CommandExecutor {
         return RedisResult.dropConnection()
       }
       if (err instanceof RedisCommandError) {
-        return this.rawCommandErrorResult(err, rawCommand, rawArgs, ctx)
+        const refused = this.rawCommandErrorResult(
+          err,
+          rawCommand,
+          rawArgs,
+          ctx,
+        )
+        if (refused.value.kind === 'error') {
+          const name = this.lookupCommandName(rawCommand, rawArgs)
+          countRefusal(name, refused.value, ctx)
+        }
+        return refused
       }
 
       const reply = handleInternalError(err, ctx)
@@ -283,8 +298,8 @@ export class CommandExecutor {
    * without running its parser. The transaction commands themselves (EXEC,
    * DISCARD, ...) run at once, so their parse errors are answered now.
    *
-   * A cluster plans every command this way, a script's `redis.call` included
-   * (`options.inScript`, as for {@link plan}): Redis routes it by these keys
+   * Every command is planned this way, a script's `redis.call` included
+   * (`options.inScript`, as for {@link plan}): Redis routes and counts it
    * before the command checks its arguments.
    */
   planForQueue(
@@ -387,11 +402,28 @@ export class CommandExecutor {
     const monitorCtx = createMonitorDeferredContext(ctx)
     const monitor: MonitorDispatch = {}
     monitor.slotStats = accountSlotStats(plan, monitorCtx, monitor)
+    monitor.stats = this.accountStats(plan, monitorCtx)
     const result = await this.executePlanInternal(plan, monitorCtx, monitor)
     monitor.slotStats?.finish(result)
+    monitor.stats?.finish(result)
     publishMonitorEvent(plan, monitorCtx, result, monitor)
     flushDeferredMonitorEvents(monitorCtx)
     return result
+  }
+
+  private accountStats(
+    plan: CommandPlan,
+    ctx: RedisExecutionContext,
+  ): CommandStatsAccount | undefined {
+    // Without a table entry QUIT is answered before the lookup, uncounted.
+    if (
+      plan.definition.name === 'quit' &&
+      !this.profile.has('command.quit-table-entry')
+    ) {
+      return undefined
+    }
+    const name = this.lookupCommandName(plan.rawCommand, plan.rawArgs)
+    return accountCommandStats(name ?? plan.definition.name, plan, ctx)
   }
 
   private async executePlanInternal(
@@ -404,22 +436,26 @@ export class CommandExecutor {
         const policyResult = await policy.beforeExecute?.(plan, ctx, monitor)
         if (policyResult) {
           monitor.rejected = refusedUnseen(policy, plan)
+          if (isOwnRefusal(policy, policyResult)) monitor.stats?.called()
           return applyPolicyShortCircuit(plan, ctx, policyResult)
         }
       }
 
       this.stampMonitorAtDispatch(plan, ctx, monitor)
       monitor.slotStats?.called()
+      monitor.stats?.called()
 
       if (plan.deferredError) {
         throw plan.deferredError
       }
 
-      const commandCtx = withMutationOrigin(
+      const commandCtx: RedisExecutionContext = withMutationOrigin(
         plan,
-        withMonitorFedAtPark(plan, ctx, monitor),
+        withMonitorFedAtPark(plan, ctx, monitor, () =>
+          noteKeyLookups(plan, commandCtx),
+        ),
       )
-      announceKeyMisses(plan, commandCtx)
+      noteKeyLookups(plan, commandCtx)
       try {
         return await plan.definition.execute(plan.args, commandCtx)
       } finally {
@@ -447,8 +483,10 @@ export class CommandExecutor {
     const monitorCtx = createMonitorDeferredContext(ctx)
     const monitor: MonitorDispatch = {}
     monitor.slotStats = accountSlotStats(plan, monitorCtx, monitor)
+    monitor.stats = this.accountStats(plan, monitorCtx)
     const result = this.executePlanSyncInternal(plan, monitorCtx, monitor)
     monitor.slotStats?.finish(result)
+    monitor.stats?.finish(result)
     publishMonitorEvent(plan, monitorCtx, result, monitor)
     flushDeferredMonitorEvents(monitorCtx)
     return result
@@ -469,12 +507,14 @@ export class CommandExecutor {
         }
         if (policyResult) {
           monitor.rejected = refusedUnseen(policy, plan)
+          if (isOwnRefusal(policy, policyResult)) monitor.stats?.called()
           return applyPolicyShortCircuit(plan, ctx, policyResult)
         }
       }
 
       this.stampMonitorAtDispatch(plan, ctx, monitor)
       monitor.slotStats?.called()
+      monitor.stats?.called()
 
       if (plan.deferredError) {
         throw plan.deferredError
@@ -482,7 +522,7 @@ export class CommandExecutor {
 
       assertSyncCommandDefinition(plan)
       const commandCtx = withMutationOrigin(plan, ctx)
-      announceKeyMisses(plan, commandCtx)
+      noteKeyLookups(plan, commandCtx)
 
       try {
         return assertSyncCommandResult(
@@ -570,6 +610,8 @@ type MonitorDispatch = CommandDispatch & {
   fed?: boolean
   /** Counts the command for CLUSTER SLOT-STATS, where that is on. */
   slotStats?: SlotStatsAccount
+  /** Counts the command for INFO and CONFIG RESETSTAT. */
+  stats?: CommandStatsAccount
 }
 
 /** What a monitor line needs of a plan: a refused EXEC never gets a full one. */
@@ -589,24 +631,44 @@ function refusedUnseen(policy: ExecutionPolicy, plan: CommandPlan): boolean {
 }
 
 /**
+ * Whether a policy answers with an error the command itself raises in real
+ * Redis (SELECT on a cluster node): INFO counts a failed call, not a rejected
+ * one.
+ */
+function isOwnRefusal(policy: ExecutionPolicy, result: RedisResult): boolean {
+  return policy.rejectsBeforeCall !== true && result.value.kind === 'error'
+}
+
+/**
  * A command that blocks returns from its proc at once, so `call()` feeds it to
  * MONITOR as it blocks, ahead of the command that wakes it, and never again:
  * not on its wake, timeout or error (redis@7.0.15:src/server.c:3451-3457; the
  * 7.2+ re-execution is guarded by `reprocessing_command`,
  * redis@7.2.4:src/server.c:3580-3585). A monitor that starts while the command
  * is blocked never sees it. Only the command's own park counts: a policy's
- * (CLIENT PAUSE) postpones a command that has not run yet.
+ * (CLIENT PAUSE) postpones a command that has not run yet. `onRerun` is told
+ * when a ready key, not a timeout or CLIENT UNBLOCK, makes it run again.
  */
 function withMonitorFedAtPark(
   plan: CommandPlan,
   ctx: RedisExecutionContext,
   monitor: MonitorDispatch,
+  onRerun: () => void,
 ): RedisExecutionContext {
   const ctxPark: ParkHandler = request => ctx.park(request)
-  const wait = monitor.slotStats?.watchPark(ctxPark) ?? ctxPark
-  const park: ParkHandler = request => {
+  const slotWait = monitor.slotStats?.watchPark(ctxPark) ?? ctxPark
+  const wait = monitor.stats?.watchPark(slotWait) ?? slotWait
+  const park: ParkHandler = async request => {
     feedMonitor(plan, ctx, monitor)
-    return wait(request)
+    const woken = await wait(request)
+    if (
+      woken !== null &&
+      ctx.session.attributes.blockedCommands.size > 0 &&
+      ctx.server.profile.has('blocking.reexecute-on-wake')
+    ) {
+      onRerun()
+    }
+    return woken
   }
   return Object.create(ctx, {
     park: { value: park, enumerable: true, writable: true, configurable: true },

@@ -1153,4 +1153,27 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // is built with; other servers refuse the payload as `Bad data format`
   // (#347).
   'rdb.vector-sets': { redis: '8.0.0' },
+  // A `redis.call` refused before it runs (unknown command, arity, noscript,
+  // cluster) is an error and a rejected call in INFO, and a script that passes
+  // on an error of `redis.call` does not count it again (redis@7.0.0 script.c,
+  // `scriptCall`; redis@6.2.14 scripting.c:474, 592-737 count what EVAL
+  // replies, and nothing for the refused call). Probed on redis-server 6.2.14,
+  // 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey-server 8.0.0, 9.0.0 (#725).
+  'info.script-refusals-counted': { redis: '7.0.0', valkey: '7.2.0' },
+  // What becomes of the 129th error code of `# Errorstats`: Redis replaces them
+  // all by ERRORSTATS_DISABLED (redis@7.4.0 server.c:4224-4254; not in 7.2.16),
+  // Valkey counts it, from a script, as ERRORSTATS_OVERFLOW (valkey@8.0.0
+  // networking.c:569; not in 7.2.11). Same probes (#725).
+  'info.errorstats-disabled-when-full': { redis: '7.4.0' },
+  'info.errorstats-overflow': { valkey: '8.0.0' },
+  // A command that blocked and then failed is a failed call (redis@7.0.0
+  // blocked.c, `had_errors` of `updateStatsOnUnblock`; not in 6.2.14). One that
+  // CLIENT UNBLOCK ends with ERROR is a rejected call (valkey@8.1.0
+  // blocked.c:141; failed in 8.0.0 and every Redis). Same probes (#725).
+  'info.blocked-failures-counted': { redis: '7.0.0', valkey: '7.2.0' },
+  'info.unblocked-rejected': { valkey: '8.1.0' },
+  // SCAN with TYPE reads the type off the key it has (valkey@8.0.0 db.c:894);
+  // before, and in Redis, it looks each key up, a keyspace hit (valkey@7.2.11
+  // db.c:1135, redis@8.0.0 db.c:1499). Same probes (#725).
+  'scan.type-without-lookup': { valkey: '8.0.0' },
 }

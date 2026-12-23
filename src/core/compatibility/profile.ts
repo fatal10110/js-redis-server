@@ -242,6 +242,12 @@ export type FeatureId =
   | 'pfdebug.simd'
   | 'pfdebug.fixed-arity'
   | 'rdb.vector-sets'
+  | 'info.script-refusals-counted'
+  | 'info.errorstats-disabled-when-full'
+  | 'info.errorstats-overflow'
+  | 'info.blocked-failures-counted'
+  | 'info.unblocked-rejected'
+  | 'scan.type-without-lookup'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

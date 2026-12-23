@@ -206,9 +206,11 @@ export const migrateCommand = defineCommand({
     for (const key of args.keys) {
       const value = ctx.db.read(key)
       if (!value) {
+        ctx.server.stats.keyspaceMisses++
         ctx.db.announceKeyMiss(key)
         continue
       }
+      ctx.server.stats.keyspaceHits++
       const expiration = ctx.db.getExpiration(key)
       keys.push({
         key,

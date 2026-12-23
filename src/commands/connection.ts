@@ -39,6 +39,8 @@ import { resetClientReplyMode, setClientReplyMode } from '../core/client-reply'
 import { findClientById } from '../core/client-id'
 import type { ClientPauseMode } from '../state/client-pause'
 import type { ClientTrackingTable } from '../state/client-tracking'
+import type { RedisDataValue, StoredView } from '../state/data-types'
+import type { RedisServerState } from '../state/server-state'
 import {
   VALKEY_REDIS_COMPAT_VERSION,
   type CompatibilityProfile,
@@ -88,11 +90,11 @@ type InfoSection = {
 
 /**
  * Every section, in the order `genRedisInfoString` prints them whatever order
- * they are asked in. The header-only ones have nothing measured behind them.
+ * they are asked in. `# Modules` is a header only: there are none.
  */
 function infoSections(ctx: RedisExecutionContext): InfoSection[] {
   const { server } = ctx
-  const { profile } = server
+  const { profile, stats } = server
   return [
     {
       names: ['server'],
@@ -163,14 +165,15 @@ function infoSections(ctx: RedisExecutionContext): InfoSection[] {
       names: ['stats'],
       build: () => [
         '# Stats',
-        'total_connections_received:1',
-        'total_commands_processed:0',
+        `total_connections_received:${stats.connectionsReceived}`,
+        `total_commands_processed:${stats.commandsProcessed}`,
         'instantaneous_ops_per_sec:0',
         `rejected_connections:${server.rejectedConnections}`,
-        'expired_keys:0',
+        `expired_keys:${stats.expiredKeys}`,
         'evicted_keys:0',
-        'keyspace_hits:0',
-        'keyspace_misses:0',
+        `keyspace_hits:${stats.keyspaceHits}`,
+        `keyspace_misses:${stats.keyspaceMisses}`,
+        `total_error_replies:${stats.errorReplies}`,
       ],
     },
     {
@@ -197,14 +200,17 @@ function infoSections(ctx: RedisExecutionContext): InfoSection[] {
     {
       names: ['commandstats'],
       onRequest: true,
-      build: () => ['# Commandstats'],
+      build: () => ['# Commandstats', ...stats.commandLines()],
     },
-    { names: ['errorstats'], build: () => ['# Errorstats'] },
+    {
+      names: ['errorstats'],
+      build: () => ['# Errorstats', ...stats.errorLines()],
+    },
     {
       names: ['latencystats'],
       onRequest: true,
       since: 'info.latencystats',
-      build: () => ['# Latencystats'],
+      build: () => ['# Latencystats', ...stats.latencyLines()],
     },
     {
       // Only `cluster_enabled`, on a cluster node too: the cluster state is
@@ -219,7 +225,7 @@ function infoSections(ctx: RedisExecutionContext): InfoSection[] {
     {
       names: ['keysizes'],
       since: 'info.redis8-sections',
-      build: () => ['# Keysizes'],
+      build: () => ['# Keysizes', ...infoKeysizesLines(server)],
     },
   ]
 }
@@ -242,6 +248,68 @@ function infoKeyspaceLines(ctx: RedisExecutionContext): string[] {
     lines.push(line)
   }
   return lines
+}
+
+/** The types `# Keysizes` lists, in order, and how it names what it counts. */
+const KEYSIZES_TYPES = [
+  ['string', 'strings_sizes'],
+  ['list', 'lists_items'],
+  ['set', 'sets_items'],
+  ['zset', 'zsets_items'],
+  ['hash', 'hashes_items'],
+] as const
+
+/**
+ * How many keys of each type have a size (a string's bytes, a collection's
+ * elements) from each power of two up to the next, 0 on its own
+ * (redis@8.0.0:src/server.c:6365-6417).
+ */
+function infoKeysizesLines(server: RedisServerState): string[] {
+  const lines: string[] = []
+  for (const [index, database] of server.databases.entries()) {
+    const entries = database.readEntries()
+    for (const [type, label] of KEYSIZES_TYPES) {
+      const bins = new Map<number, number>()
+      for (const { value } of entries) {
+        if (value.type !== type) continue
+        const size = keySize(value)
+        const bin = size === 0 ? 0 : 2 ** Math.floor(Math.log2(size))
+        bins.set(bin, (bins.get(bin) ?? 0) + 1)
+      }
+      if (bins.size === 0) continue
+      const counts = [...bins]
+        .sort(([a], [b]) => a - b)
+        .map(([bin, count]) => `${binLabel(bin)}=${count}`)
+      lines.push(`db${index}_distrib_${label}:${counts.join(',')}`)
+    }
+  }
+  return lines
+}
+
+function keySize(value: StoredView<RedisDataValue>): number {
+  switch (value.type) {
+    case 'string':
+      return value.value.length
+    case 'list':
+      return value.values.length
+    case 'set':
+    case 'zset':
+      return value.members.size
+    case 'hash':
+      return value.fields.size
+    default:
+      return 0
+  }
+}
+
+function binLabel(bin: number): string {
+  const units = ['', 'K', 'M', 'G', 'T']
+  let unit = 0
+  while (bin >= 1024 && unit < units.length - 1) {
+    bin /= 1024
+    unit++
+  }
+  return `${bin}${units[unit]}`
 }
 
 /** `bytesToHuman` (redis@7.0.15:src/server.c). */
@@ -621,7 +689,15 @@ function clientUnblock(
 
   const id = Number(parseInt64Token(args[0]))
   const target = findClientById(ctx.server.getConnectedClients(), id)
-  return integer(target && unblockClient(target, reason) ? 1 : 0)
+  if (!target || !unblockClient(target, reason)) {
+    return integer(0)
+  }
+  // The error it sends is one of this command's in INFO.
+  if (reason === 'error') {
+    const { code, message } = errors.clientUnblocked()
+    ctx.server.stats.countError(`${code} ${message}`)
+  }
+  return integer(1)
 }
 
 /**

@@ -18,6 +18,7 @@ import { commandTableEntry } from './compatibility/command-table'
 import { mayReplicate } from './compatibility/may-replicate'
 import type { CommandDefinition, CommandPlan } from './command-definition'
 import { failsTableArity, lookupTableArity } from './command-arity'
+import { countRefusal } from './command-stats-accounting'
 import { formatRedisDouble, type DoubleFormatProfile } from './double-format'
 import {
   errorReplyBytes,
@@ -70,6 +71,9 @@ export type LuaReplyValue = ReplyValue
 
 const EMPTY_SCRIPT = Buffer.alloc(0)
 
+/** A call the scripting layer refuses, for INFO, which keeps only its code. */
+const REFUSED = { kind: 'error', code: 'ERR', message: '' } as const
+
 /** How the engine ends a run that used up its instruction budget. */
 const FUEL_LIMIT_ERROR = Buffer.from('Script killed by fuel limit')
 
@@ -89,8 +93,8 @@ export class RedisLuaRuntime {
 
   constructor(module: LuaWasmModule) {
     this.engine = module.create({
-      redisCall: (args, call) => this.runRedisCommand(args, call),
-      redisPcall: (args, call) => this.runRedisCommand(args, call),
+      redisCall: (args, call) => this.callFromScript(args, call),
+      redisPcall: (args, call) => this.callFromScript(args, call),
       log: () => {},
       onSetResp: version => {
         this.hostState.resp = version
@@ -278,6 +282,25 @@ export class RedisLuaRuntime {
     }
   }
 
+  /** {@link runRedisCommand}, noting its error as one INFO has counted. */
+  private callFromScript(
+    args: Buffer[],
+    call: RedisCallContext | undefined,
+  ): ReplyValue {
+    const reply = this.runRedisCommand(args, call)
+    const server = this.hostState.ctx?.server
+    // A call without a command fails before Redis would count it.
+    if (
+      args.length > 0 &&
+      isErrorReply(reply) &&
+      server?.profile.has('info.script-refusals-counted')
+    ) {
+      const { code, err } = reply
+      server.stats.scriptErrors.add(code ? `${code} ${err}` : err.toString())
+    }
+    return reply
+  }
+
   // Host callback for redis.call()/redis.pcall(). Both modes share the same
   // dispatch: the engine decides whether an error aborts the script (call) or is
   // returned as a value (pcall) and decorates it with the script sha accordingly.
@@ -306,27 +329,25 @@ export class RedisLuaRuntime {
 
     // Real Redis checks a script's call in this order: command lookup, the
     // command-table arity, then noscript / read-only, and only then does the
-    // command run and check its own arguments. `plan()` folds the first two
-    // and the last into one parse, so an error it throws past lookup is held
-    // back until the noscript / read-only checks have had their say.
+    // command run and check its own arguments. `planForQueue()` throws for the
+    // first two and leaves the last in the plan, behind the policies (#519);
+    // the arity error is held back until `definition` is known.
     let plan: CommandPlan | null = null
     let commandError: RedisCommandError | null = null
     try {
-      // A cluster routes the call before the command checks its arguments
-      // (scriptVerifyClusterState), so a parse error waits in the plan
-      // behind the cluster policy (#519).
-      plan = ctx.server.clusterEnabled
-        ? ctx.executor.planForQueue(args[0], args.slice(1), { inScript: true })
-        : ctx.executor.plan(args[0], args.slice(1), { inScript: true })
+      plan = ctx.executor.planForQueue(args[0], args.slice(1), {
+        inScript: true,
+      })
     } catch (err) {
       // From 7.0 an unknown container subcommand fails the same command
-      // lookup as an unknown command (#439). Only `plan()`'s lookup throws it
+      // lookup as an unknown command (#439). Only the plan's lookup throws it
       // at plan time; a container that rejects its subcommand while running
       // (6.2) returns the error as an ordinary command reply below.
       if (
         err instanceof UnknownRedisCommandError ||
         err instanceof UnknownSubcommandError
       ) {
+        countRefusal(null, REFUSED, ctx, true)
         return scriptRejection(
           'unknown-command',
           errors.scriptUnknownCommand(profile),
@@ -348,7 +369,7 @@ export class RedisLuaRuntime {
     const definition =
       plan?.definition ?? ctx.executor.getCommandDefinition(args[0].toString())
     if (!definition) {
-      // plan() got past lookup, so it threw: keep its error.
+      // The plan got past lookup, so it threw: keep its error.
       return redisErrorToLuaReply(commandError as RedisCommandError)
     }
 
@@ -359,6 +380,7 @@ export class RedisLuaRuntime {
     // it.
     const lookup = lookupTableArity(definition, args.slice(1), profile)
     if (failsTableArity(lookup.arity, args.length)) {
+      countRefusal(lookup.name, REFUSED, ctx, true)
       return scriptRejection(
         'wrong-arity',
         errors.scriptWrongArity(profile),
@@ -369,6 +391,7 @@ export class RedisLuaRuntime {
 
     const refusal = noscriptRefusal(definition, lookup.name, profile)
     if (refusal) {
+      countRefusal(lookup.name, REFUSED, ctx, true)
       return scriptRejection(
         refusal,
         refusal === 'unknown-command'
@@ -381,6 +404,7 @@ export class RedisLuaRuntime {
 
     // Read-only scripts (EVAL_RO) are 7.0+, so this has no 6.2 wording.
     if (this.hostState.readOnly && mayWrite(definition, lookup.name, profile)) {
+      countRefusal(lookup.name, REFUSED, ctx, true)
       return scriptRejection(
         'read-only-write',
         new RedisCommandError(
@@ -392,7 +416,7 @@ export class RedisLuaRuntime {
     }
 
     if (!plan) {
-      // plan() threw, so commandError is set.
+      // Planning threw, so commandError is set.
       return redisErrorToLuaReply(commandError as RedisCommandError)
     }
 
