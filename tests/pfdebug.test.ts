@@ -84,23 +84,25 @@ describe('PFDEBUG', () => {
         }).toString()
       }
       await reply('pfadd', 'hll', 'a')
+      const docs = (await reply('command', 'docs', 'pfdebug')).split('\r\n')
       return {
         extra: await reply('pfdebug', 'ENCODING', 'hll', 'x'),
         arity: (await reply('command', 'info', 'pfdebug')).split('\r\n')[4],
-        documented: (await reply('command', 'docs', 'pfdebug')).includes(
-          '\r\narguments\r\n',
-        ),
+        docFlags: docs.slice(docs.indexOf('doc_flags') + 1).slice(0, 2),
+        documented: docs.includes('arguments'),
       }
     }
 
     assert.deepStrictEqual(await replies('7.0.0'), {
       extra: "-ERR Wrong number of arguments for the 'ENCODING' subcommand\r\n",
       arity: ':-3',
+      docFlags: ['*1', '+syscmd'],
       documented: false,
     })
     assert.deepStrictEqual(await replies('7.0.1'), {
       extra: "-ERR wrong number of arguments for 'pfdebug' command\r\n",
       arity: ':3',
+      docFlags: ['*1', '+syscmd'],
       documented: true,
     })
   })

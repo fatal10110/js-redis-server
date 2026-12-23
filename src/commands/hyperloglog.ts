@@ -250,6 +250,7 @@ export const pfdebugCommand = defineCommand({
               since: '2.8.9',
               group: 'hyperloglog',
               complexity: 'N/A',
+              docFlags: ['syscmd'],
             },
           },
   },
