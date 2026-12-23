@@ -236,6 +236,7 @@ export type FeatureId =
   | 'script.show'
   | 'client.valkey90-filters'
   | 'geosearch.bypolygon'
+  | 'pfdebug.simd'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

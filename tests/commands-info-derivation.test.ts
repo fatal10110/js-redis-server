@@ -134,6 +134,7 @@ const SAMPLES: Record<string, string[]> = {
   pfadd: ['k1', 'a'],
   pfcount: ['k1', 'k2'],
   pfmerge: ['k1', 'k2', 'k3'],
+  pfdebug: ['ENCODING', 'k1'],
   del: ['k1', 'k2'],
   unlink: ['k1', 'k2'],
   exists: ['k1', 'k2'],

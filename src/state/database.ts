@@ -283,6 +283,10 @@ export class RedisDatabase {
     if (options?.unsignalled) {
       return
     }
+    if (options?.propagateOnly) {
+      this.emitPropagate(entry)
+      return
+    }
     this.emitWrite(entry, options?.replicaEvents)
     // No liveness check: a deadline already past is still announced, then
     // the key expires on its next access, exactly as in real Redis.
