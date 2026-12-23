@@ -503,17 +503,31 @@ function clientTrackingInfo(
   )
 }
 
-/**
- * The CLIENT KILL filter, and CLIENT LIST's from Valkey 8.1; an unset field
- * matches every client.
- */
-type ClientFilter = {
-  /** `undefined` matches any id; an empty set (Valkey 8.1 `ID` with no ids) none. */
+/** The filters that Valkey 9.0 also takes as NOT-*; an unset one is no filter. */
+type ClientConditions = {
+  /** An empty set (Valkey 8.1 `ID` with no ids) matches no client. */
   ids?: Set<bigint>
   addr?: string
   laddr?: string
   type?: ClientType
+  user?: string
+  name?: Buffer
+  libraryName?: Buffer
+  libraryVersion?: Buffer
+  flags?: string
+  databaseId?: number
+  capabilities?: string
+  ip?: string
+}
+
+/**
+ * The CLIENT KILL filter, and CLIENT LIST's from Valkey 8.1: a client matches
+ * when every condition set holds and none of the `not` ones does.
+ */
+type ClientFilter = ClientConditions & {
+  not: ClientConditions
   maxAgeSeconds?: bigint
+  idleSeconds?: bigint
   skipMe: boolean
 }
 
@@ -675,21 +689,27 @@ function tryParseInt64(token: Buffer): bigint | undefined {
  * without a value is a syntax error, except Valkey 8.1's `ID`, which takes
  * every integer after it (and none) and leaves the first non-integer to be
  * read as the next option. From that release CLIENT LIST takes the same
- * filters, with SKIPME off by default ({@link selectListedClients}). NOT-* and
- * Valkey 9.0's other new filters are not modelled and stay syntax errors.
+ * filters, with SKIPME off by default ({@link selectListedClients}). Valkey
+ * 9.0 added IDLE, the filters of {@link parseValkey90ClientFilter} and the
+ * NOT-* forms.
  */
 function parseClientFilter(
   args: readonly Buffer[],
-  profile: CompatibilityProfile,
+  ctx: RedisExecutionContext,
   { skipMe }: { skipMe: boolean },
 ): ClientFilter {
-  const filter: ClientFilter = { skipMe }
+  const { profile } = ctx.server
+  const valkey90 = profile.has('client.valkey90-filters')
+  const filter: ClientFilter = { skipMe, not: {} }
 
   for (let i = 0; i < args.length; i += 2) {
-    const option = asciiLowerCase(args[i].toString())
+    const token = asciiLowerCase(args[i].toString())
+    const negated = valkey90 && token.startsWith('not-')
+    const option = negated ? token.slice('not-'.length) : token
+    const conditions = negated ? filter.not : filter
 
     if (option === 'id' && profile.has('client.kill.id-list')) {
-      const ids = (filter.ids ??= new Set())
+      const ids = (conditions.ids ??= new Set())
       for (i++; i < args.length; i++) {
         const id = tryParseInt64(args[i])
         if (id === undefined) {
@@ -725,7 +745,7 @@ function parseClientFilter(
       continue
     }
 
-    if (option === 'maxage' && profile.has('client.kill.maxage')) {
+    if (option === 'maxage' && !negated && profile.has('client.kill.maxage')) {
       const maxAge = tryParseInt64(value)
       if (maxAge === undefined) {
         throw new RedisCommandError('maxage is not an integer or out of range')
@@ -738,31 +758,42 @@ function parseClientFilter(
     }
 
     if (option === 'type') {
-      filter.type = parseClientType(value, profile)
+      conditions.type = parseClientType(value, profile)
       continue
     }
 
     if (option === 'addr') {
-      filter.addr = value.toString()
+      conditions.addr = value.toString()
       continue
     }
 
     if (option === 'laddr') {
-      filter.laddr = value.toString()
+      conditions.laddr = value.toString()
       continue
     }
 
     if (option === 'user') {
-      // `default` is the only user (see DEFAULT_ACL_USER), so every client
-      // is logged in as it and the filter matches them all.
       const user = value.toString()
       if (user !== DEFAULT_ACL_USER) {
         throw new RedisCommandError(`No such user '${user}'`)
       }
+      conditions.user = user
       continue
     }
 
-    if (option === 'skipme') {
+    if (option === 'idle' && !negated && valkey90) {
+      const idle = tryParseInt64(value)
+      if (idle === undefined) {
+        throw new RedisCommandError('idle is not an integer or out of range')
+      }
+      if (idle <= 0n) {
+        throw new RedisCommandError('idle should be greater than 0')
+      }
+      filter.idleSeconds = idle
+      continue
+    }
+
+    if (option === 'skipme' && !negated) {
       const skipMe = asciiLowerCase(value.toString())
       if (skipMe === 'yes') {
         filter.skipMe = true
@@ -774,33 +805,99 @@ function parseClientFilter(
       }
     }
 
+    if (
+      valkey90 &&
+      parseValkey90ClientFilter(option, value, conditions, {
+        negated,
+        databaseCount: ctx.server.databases.length,
+      })
+    ) {
+      continue
+    }
+
     throw errors.syntax()
   }
 
   return filter
 }
 
+/** The letters `validateClientFlagFilter` accepts (valkey@9.0.0). */
+const CLIENT_FLAG_FILTER = /^[OSMPxbtRBdcuAUreTIiEN]*$/
+
+/** CLIENT CAPA's only capability, `redirect`. */
+const CLIENT_CAPA_FILTER = /^r*$/
+
+/**
+ * One of the filters Valkey 9.0 added, and has in a NOT-* form too
+ * (valkey@9.0.0:src/networking.c:4582-4699), stored in `conditions`. `false`
+ * for any other option.
+ */
+function parseValkey90ClientFilter(
+  option: string,
+  value: Buffer,
+  conditions: ClientConditions,
+  { negated, databaseCount }: { negated: boolean; databaseCount: number },
+): boolean {
+  switch (option) {
+    case 'name':
+      conditions.name = value
+      return true
+    case 'lib-name':
+      conditions.libraryName = value
+      return true
+    case 'lib-ver':
+      conditions.libraryVersion = value
+      return true
+    case 'ip':
+      conditions.ip = value.toString()
+      return true
+    case 'flags': {
+      const flags = value.toString()
+      if (!CLIENT_FLAG_FILTER.test(flags)) {
+        throw new RedisCommandError(
+          `Unknown flags found in the ${negated ? 'NOT-FLAGS' : 'provided'} filter: ${flags}`,
+        )
+      }
+      conditions.flags = flags
+      return true
+    }
+    case 'capa': {
+      const capabilities = value.toString()
+      if (!CLIENT_CAPA_FILTER.test(capabilities)) {
+        throw new RedisCommandError(
+          `Unknown capa found in the ${negated ? 'NOT-CAPA' : 'provided'} filter: ${capabilities}`,
+        )
+      }
+      conditions.capabilities = capabilities
+      return true
+    }
+    case 'db': {
+      const label = negated ? 'NOT-DB' : 'DB'
+      const id = tryParseInt64(value)
+      if (id === undefined || BigInt.asIntN(32, id) !== id) {
+        throw new RedisCommandError(
+          `${label} is not an integer or out of range`,
+        )
+      }
+      if (id < 0n || id >= BigInt(databaseCount)) {
+        throw new RedisCommandError(
+          `${label} number should be between 0 and ${databaseCount - 1}`,
+        )
+      }
+      conditions.databaseId = Number(id)
+      return true
+    }
+    default:
+      return false
+  }
+}
+
 function matchesClientFilter(
   session: RedisClientSession,
-  currentSession: RedisClientSession,
+  ctx: RedisExecutionContext,
   filter: ClientFilter,
 ): boolean {
-  if (filter.addr !== undefined && clientPeerAddress(session) !== filter.addr) {
-    return false
-  }
-  if (
-    filter.laddr !== undefined &&
-    clientLocalAddress(session) !== filter.laddr
-  ) {
-    return false
-  }
-  if (filter.type !== undefined && clientType(session) !== filter.type) {
-    return false
-  }
-  if (filter.ids !== undefined && !filter.ids.has(BigInt(session.clientId))) {
-    return false
-  }
-  if (filter.skipMe && session === currentSession) {
+  if (filter.skipMe && session === ctx.session) {
     return false
   }
   if (
@@ -809,7 +906,88 @@ function matchesClientFilter(
   ) {
     return false
   }
-  return true
+  if (
+    filter.idleSeconds !== undefined &&
+    BigInt(clientIdleSeconds(session)) < filter.idleSeconds
+  ) {
+    return false
+  }
+  const tracking = ctx.server.clientTracking
+  return (
+    clientConditionResults(session, tracking, filter).every(Boolean) &&
+    !clientConditionResults(session, tracking, filter.not).some(Boolean)
+  )
+}
+
+/** Whether each condition that is set holds for the client. */
+function clientConditionResults(
+  session: RedisClientSession,
+  tracking: ClientTrackingTable,
+  conditions: ClientConditions,
+): boolean[] {
+  const { ids, addr, laddr, type, user, flags, databaseId, capabilities, ip } =
+    conditions
+  const { name, libraryName, libraryVersion } = session.attributes
+  const results: boolean[] = []
+  if (ids !== undefined) results.push(ids.has(BigInt(session.clientId)))
+  if (addr !== undefined) results.push(clientPeerAddress(session) === addr)
+  if (laddr !== undefined) results.push(clientLocalAddress(session) === laddr)
+  if (type !== undefined) results.push(clientType(session) === type)
+  // The only user there is, so every client is logged in as it.
+  if (user !== undefined) results.push(user === DEFAULT_ACL_USER)
+  if (conditions.name !== undefined) {
+    results.push(clientAttributeEquals(name, conditions.name))
+  }
+  if (conditions.libraryName !== undefined) {
+    results.push(clientAttributeEquals(libraryName, conditions.libraryName))
+  }
+  if (conditions.libraryVersion !== undefined) {
+    results.push(
+      clientAttributeEquals(libraryVersion, conditions.libraryVersion),
+    )
+  }
+  if (flags !== undefined) {
+    results.push(clientHasFlags(session, tracking, flags))
+  }
+  if (databaseId !== undefined) {
+    results.push(session.selectedDatabase === databaseId)
+  }
+  // No client has a capability (CLIENT CAPA is not implemented).
+  if (capabilities !== undefined) results.push(capabilities === '')
+  if (ip !== undefined) results.push(clientHasIp(session, ip))
+  return results
+}
+
+/** Setting an attribute to '' unsets it, and an unset one equals nothing. */
+function clientAttributeEquals(
+  attribute: Buffer | null,
+  value: Buffer,
+): boolean {
+  return attribute !== null && attribute.length > 0 && attribute.equals(value)
+}
+
+/**
+ * `clientMatchesFlagFilter`: every letter is among the client's `flags=`. `S`
+ * (replica) also holds for a MONITOR client, which `flags=` shows as `O` only.
+ */
+function clientHasFlags(
+  session: RedisClientSession,
+  tracking: ClientTrackingTable,
+  letters: string,
+): boolean {
+  const flags = clientFlags(session, tracking)
+  return [...letters].every(letter =>
+    flags.includes(letter === 'S' ? 'O' : letter),
+  )
+}
+
+/**
+ * `clientMatchesIpFilter`: the peer address is `ip:port` or `[ip]:port`, with
+ * a port other than 0.
+ */
+function clientHasIp(session: RedisClientSession, ip: string): boolean {
+  const peer = clientPeerAddress(session).replace(/^\[/, '')
+  return peer.startsWith(ip) && /^\]?:(?!0)/.test(peer.slice(ip.length))
 }
 
 /**
@@ -833,10 +1011,8 @@ function selectListedClients(
   }
 
   if (profile.has('client.list.kill-filters')) {
-    const filter = parseClientFilter(args, profile, { skipMe: false })
-    return clients.filter(session =>
-      matchesClientFilter(session, ctx.session, filter),
-    )
+    const filter = parseClientFilter(args, ctx, { skipMe: false })
+    return clients.filter(session => matchesClientFilter(session, ctx, filter))
   }
 
   const option = asciiLowerCase(args[0].toString())
@@ -1310,11 +1486,11 @@ export const clientCommand = defineCommand({
       // kill the caller and answers +OK or `No such client`.
       const legacy = killArgs.length === 1
       const filter: ClientFilter = legacy
-        ? { addr: killArgs[0].toString(), skipMe: false }
-        : parseClientFilter(killArgs, ctx.server.profile, { skipMe: true })
+        ? { addr: killArgs[0].toString(), skipMe: false, not: {} }
+        : parseClientFilter(killArgs, ctx, { skipMe: true })
       const victims = ctx.server
         .getConnectedClients()
-        .filter(session => matchesClientFilter(session, ctx.session, filter))
+        .filter(session => matchesClientFilter(session, ctx, filter))
 
       if (legacy && victims.length === 0) {
         throw new RedisCommandError('No such client')

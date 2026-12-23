@@ -1124,4 +1124,8 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   'lolwut.redis8-signature': { redis: '8.4.0' },
   // SCRIPT SHOW (valkey@8.0.0 eval.c:741); no Redis has it (#644).
   'script.show': { valkey: '8.0.0' },
+  // The CLIENT LIST / CLIENT KILL filters NAME, IDLE, FLAGS, DB, IP, LIB-NAME,
+  // LIB-VER and CAPA, and the NOT-* forms (valkey@9.0.0 networking.c:4458;
+  // valkey@8.1.0 has none) (#647).
+  'client.valkey90-filters': { valkey: '9.0.0' },
 }
