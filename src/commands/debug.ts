@@ -17,7 +17,7 @@ import { loadRdbFile, saveRdbFile } from '../state/rdb/file'
 import {
   quicklistNodeSizes,
   rdbFormatFor,
-  serializeValue,
+  savedObjectLength,
 } from '../state/rdb/payload'
 import { configuredEncodingLimits, configuredMaxMemory } from './config'
 import { ok } from './helpers'
@@ -208,9 +208,7 @@ function describeObject(
     `encoding:${encoding}`,
   ]
   if (!fast) {
-    // rdbSavedObjectLen() leaves out the type byte.
-    const length = serializeValue(value, format, limits).length - 1
-    fields.push(`serializedlength:${length}`)
+    fields.push(`serializedlength:${savedObjectLength(value, format, limits)}`)
   }
   fields.push(`lru:${access.lru}`, `lru_seconds_idle:${access.idle}`)
   if (profile.has('debug.object-fast')) {

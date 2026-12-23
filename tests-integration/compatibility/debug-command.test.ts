@@ -304,6 +304,50 @@ describe(`DEBUG where it is allowed (${testRunner.getBackendName()}, ${profile})
     }
   })
 
+  test('OBJECT leaves field deadlines out of the length', async t => {
+    if (skips(t)) return
+    if (!['redis-7.4', 'redis-8.0', 'valkey-9.0'].includes(profile)) {
+      t.skip('no hash field TTLs')
+      return
+    }
+    const key = randomKey()
+    const describes = async (encoding: string, length: number) =>
+      assert.strictEqual(
+        await debugObject(key),
+        `refcount:1 encoding:${encoding} serializedlength:${length} ${access}`,
+      )
+    const expire = (seconds: string, field: string) =>
+      expectReply(
+        conn,
+        ['HEXPIRE', key, seconds, 'FIELDS', '1', field],
+        '*1\r\n:1\r\n',
+      )
+    const persist = (field: string) =>
+      expectReply(conn, ['HPERSIST', key, 'FIELDS', '1', field], '*1\r\n:1\r\n')
+
+    await send(conn, ['HSET', key, 'a', '1', 'b', '2'])
+    await expire('100', 'a')
+    await describes(valkey ? 'hashtable' : 'listpackex', valkey ? 9 : 30)
+    await persist('a')
+    await describes(valkey ? 'hashtable' : 'listpackex', valkey ? 9 : 22)
+
+    const limit = 'hash-max-listpack-entries'
+    const configured = (await ask(conn, 'CONFIG', 'GET', limit)).split(
+      '\r\n',
+    )[4]
+    await expectReply(conn, ['CONFIG', 'SET', limit, '0'], '+OK\r\n')
+    try {
+      await send(conn, ['DEL', key])
+      await send(conn, ['HSET', key, 'a', '1', 'b', '2'])
+      await expire('100', 'a')
+      await describes('hashtable', valkey ? 9 : 11)
+      await persist('a')
+      await describes('hashtable', 9)
+    } finally {
+      await expectReply(conn, ['CONFIG', 'SET', limit, configured], '+OK\r\n')
+    }
+  })
+
   test('OBJECT: a missing key and a second argument', async t => {
     if (skips(t)) return
     const list = randomKey()
