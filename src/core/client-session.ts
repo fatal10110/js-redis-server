@@ -1544,6 +1544,11 @@ export class ClientSession implements RedisClientSession {
   }
 
   private refreshPubSubMode(): void {
+    // A slot can take shard subscriptions along while the client is in MULTI.
+    if (this.sessionMode === 'transaction') {
+      return
+    }
+
     if (this.pubsubSubscriptionCount > 0) {
       this.sessionMode = 'subscribed'
       return

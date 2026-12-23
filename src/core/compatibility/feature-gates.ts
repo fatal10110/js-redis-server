@@ -1228,4 +1228,18 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // DECRBY refuses the lowest int64 before it reads the key (redis@7.0.0
   // t_string.c:647; not in redis@6.2.14 t_string.c:638) (#872).
   'decrby.min-refused': { redis: '7.0.0', valkey: '7.2.0' },
+  // MOVE, and COPY to another database, are TRYAGAIN on a slot open for
+  // resharding (valkey@9.0.0 cluster.c:1192-1210; not in valkey@8.1.0). Probed
+  // on clusters of redis 8.0.0 and valkey 8.0.0, 9.0.0 (#807).
+  'cluster.open-slot-refuses-cross-db': { valkey: '9.0.0' },
+  // A slot that changes hands unsubscribes its shard subscribers on every node
+  // (redis@7.2.2 cluster.c:4939 clusterDelSlot, valkey@7.2.5 cluster.c:4969),
+  // those of the importing node too, which subscribed after ASKING; before, in
+  // the shard that had the slot only (redis@7.0.15 cluster.c:4383-4387,
+  // redis@7.2.1 cluster.c:4925). Probed on clusters of redis 7.0.15, 7.2.4,
+  // 8.0.0 and valkey 9.0.0 (#850).
+  'cluster.slot-change-unsubscribes-anywhere': {
+    redis: '7.2.2',
+    valkey: '7.2.0',
+  },
 }
