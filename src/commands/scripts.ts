@@ -95,6 +95,7 @@ export const scriptCommand = defineCommand({
       commandSubcommandInfo('script|help', 2),
       commandSubcommandInfo('script|kill', 2),
       commandSubcommandInfo('script|load', 3),
+      commandSubcommandInfo('script|show', 3),
     ],
   },
   keys: () => [],
@@ -104,6 +105,8 @@ export const scriptCommand = defineCommand({
         return scriptLoad(args, ctx)
       case 'exists':
         return scriptExists(args, ctx)
+      case 'show':
+        return scriptShow(args, ctx)
       case 'flush':
         return scriptFlush(args, ctx)
       case 'kill':
@@ -334,6 +337,20 @@ function scriptExists(
       RedisValue.integer(ctx.server.scriptCache.exists(sha.toString()) ? 1 : 0),
     ),
   )
+}
+
+function scriptShow(args: ScriptArgs, ctx: RedisExecutionContext): RedisResult {
+  // From 7.0 the subcommand lookup refuses it first; 6.2 has none.
+  if (!ctx.server.profile.has('script.show')) {
+    throw unknownSubcommandError('SCRIPT', args.subcommand, ctx.server.profile)
+  }
+
+  expectRestLength(args, 'SCRIPT', 1, ctx)
+  const script = ctx.server.scriptCache.get(args.rest[0].toString())
+  if (!script) {
+    throw errors.noScript(ctx.server.profile)
+  }
+  return bulk(script)
 }
 
 function scriptFlush(

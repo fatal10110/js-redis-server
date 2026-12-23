@@ -67,6 +67,7 @@ const SUBCOMMAND_FEATURES: Record<string, FeatureId> = {
   'client|setinfo': 'client.setinfo',
   'pubsub|shardchannels': 'pubsub.sharded',
   'pubsub|shardnumsub': 'pubsub.sharded',
+  'script|show': 'script.show',
 }
 
 // Tokens GETKEYS / GETKEYSANDFLAGS need after the subcommand. Only 7.0 wants
