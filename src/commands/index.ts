@@ -28,6 +28,7 @@ import { hashesCommands } from './hashes'
 import { hyperloglogCommands } from './hyperloglog'
 import { keysCommands } from './keys'
 import { listsCommands } from './lists'
+import { memoryCommand } from './memory'
 import { monitorCommands } from './monitor'
 import { objectCommand } from './object'
 import { persistenceCommands } from './persistence'
@@ -56,6 +57,7 @@ export const redisCommandDefinitions: readonly CommandDefinition[] = [
   ...hyperloglogCommands,
   ...keysCommands,
   objectCommand,
+  memoryCommand,
   ...dumpRestoreCommands,
   ...migrateCommands,
   ...scanCommands,

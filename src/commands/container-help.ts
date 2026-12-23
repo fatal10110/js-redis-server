@@ -382,3 +382,26 @@ export function objectHelpLines(): string[] {
     '    <key>.',
   ]
 }
+
+export function memoryHelpLines(profile: CompatibilityProfile): string[] {
+  const redis7 = profile.has('help.memory-redis7-text')
+  const mallocStats =
+    '    Return internal statistics report from the memory allocator.'
+  return [
+    HEADER('MEMORY'),
+    'DOCTOR',
+    '    Return memory problems reports.',
+    ...(redis7
+      ? ['MALLOC-STATS', mallocStats]
+      : [`MALLOC-STATS${mallocStats}`]),
+    'PURGE',
+    '    Attempt to purge dirty pages for reclamation by the allocator.',
+    'STATS',
+    '    Return information about the memory usage of the server.',
+    'USAGE <key> [SAMPLES <count>]',
+    '    Return memory in bytes used by <key> and its value. Nested values are',
+    redis7
+      ? '    sampled up to <count> times (default: 5, 0 means sample all).'
+      : '    sampled up to <count> times (default: 5).',
+  ]
+}
