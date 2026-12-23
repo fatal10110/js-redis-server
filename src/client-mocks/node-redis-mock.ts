@@ -25,7 +25,10 @@ import {
   RedisServerState,
   RedisClusterTopology,
   type EnableDebugCommand,
+  type RedisClusterNode,
+  type RedisClusterNodeRole,
 } from '../state'
+import { keyHashSlot } from '../state/cluster-topology'
 import {
   FacadeConnection,
   shouldReconnect,
@@ -40,6 +43,11 @@ import {
   type NodeRedisCommandSet,
   type NodeRedisTransformReply,
 } from './node-redis-commands'
+import {
+  decodeWithTypeMapping,
+  type NodeRedisCommandOptions,
+  type NodeRedisTypeMapping,
+} from './node-redis-type-mapping'
 
 /**
  * In-memory drop-in for the `node-redis` (`redis` package) client.
@@ -85,6 +93,7 @@ type RedisErrorConstructors = {
   ClientClosedError: new () => Error
   DisconnectsClientError: new () => Error
   SocketClosedUnexpectedlyError: new () => Error
+  AbortError: new () => Error
 }
 
 // Local stand-ins, used when `redis` cannot be required at all (they then model
@@ -131,6 +140,12 @@ class SocketClosedUnexpectedlyError extends Error {
   }
 }
 
+class AbortError extends Error {
+  constructor() {
+    super('The command was aborted')
+  }
+}
+
 const STAND_IN_REDIS_ERRORS: RedisErrorConstructors = {
   WatchError,
   ErrorReply,
@@ -139,6 +154,7 @@ const STAND_IN_REDIS_ERRORS: RedisErrorConstructors = {
   ClientClosedError,
   DisconnectsClientError,
   SocketClosedUnexpectedlyError,
+  AbortError,
 }
 
 let resolvedRedisErrors: RedisErrorConstructors | undefined
@@ -204,6 +220,7 @@ function loadRedisErrors(): RedisErrorConstructors {
     SocketClosedUnexpectedlyError:
       exported('SocketClosedUnexpectedlyError') ??
       SocketClosedUnexpectedlyError,
+    AbortError: exported('AbortError') ?? AbortError,
   }
 }
 
@@ -272,6 +289,12 @@ export type NodeRedisReply = NativeRedisReply<Error>
 export type NodeRedisMockClusterOptions = {
   masters: number
   replicas?: number
+  /**
+   * node-redis' `createCluster({ useReplicas })`: list the replicas (in
+   * `replicas`, `slots` and `nodeByAddress`) and send read-only commands to the
+   * nodes of the slot's shard in turn. Off by default, as in node-redis.
+   */
+  useReplicas?: boolean
 }
 
 /** A protocol version node-redis' `RESP` client option accepts. */
@@ -293,7 +316,22 @@ export type NodeRedisMockClientOptions = {
    * `false` leaves it closed.
    */
   socket?: { reconnectStrategy?: NodeRedisReconnectStrategy }
+  /** node-redis' `commandOptions`: the defaults of every command. */
+  commandOptions?: NodeRedisCommandOptions
 }
+
+/** What {@link NodeRedisMockClient.duplicate} can override. */
+export type NodeRedisMockClientOverrides = NodeRedisMockClientOptions & {
+  /**
+   * node-redis' `readonly`: connect in `READONLY` mode, in which a cluster
+   * replica serves reads. The replicas' `cluster.nodeClient()`s have it.
+   */
+  readonly?: boolean
+}
+
+/** What {@link NodeRedisMockCluster.duplicate} can override. */
+export type NodeRedisMockClusterOverrides = NodeRedisMockClientOptions &
+  Pick<NodeRedisMockClusterOptions, 'useReplicas'>
 
 type NodeRedisMockServerOptions = NodeRedisMockClientOptions & {
   /** Allow DEBUG (Redis' `enable-debug-command`); defaults to `no`. */
@@ -325,7 +363,7 @@ export type NodeRedisZMember = { score: number; value: string }
 /**
  * A cluster node as node-redis' `cluster.masters` / `cluster.slots` list it.
  * Real node-redis also hangs its connection (`client`, `connectPromise`) on
- * it; the facade has none to expose.
+ * it; get it with {@link NodeRedisMockCluster.nodeClient}.
  */
 export type NodeRedisMockClusterNode = {
   id: string
@@ -337,7 +375,11 @@ export type NodeRedisMockClusterNode = {
 }
 
 /** One entry of node-redis' `cluster.slots`: the shard owning the slot. */
-export type NodeRedisMockClusterShard = { master: NodeRedisMockClusterNode }
+export type NodeRedisMockClusterShard = {
+  master: NodeRedisMockClusterNode
+  /** Only with `useReplicas`. */
+  replicas?: NodeRedisMockClusterNode[]
+}
 
 /**
  * Listener invoked for each delivered pub/sub message: `(message, channel)`, as
@@ -403,6 +445,15 @@ export type NodeRedisMSetArguments =
   | readonly NodeRedisCommandArgument[]
   | Record<string, NodeRedisCommandArgument>
 
+/** The scan iterators' options: the scan command's, and where to start. */
+export type NodeRedisScanIteratorOptions = {
+  cursor?: string
+  MATCH?: string
+  COUNT?: number
+  /** `scanIterator()` only. */
+  TYPE?: string
+}
+
 /** `expire()`'s optional mode. */
 export type NodeRedisExpireMode = 'NX' | 'XX' | 'GT' | 'LT'
 
@@ -453,7 +504,11 @@ export async function createNodeRedisMock(
   if (options.cluster) {
     return NodeRedisMockCluster.create(
       options.cluster,
-      { RESP: options.RESP, socket: options.socket },
+      {
+        RESP: options.RESP,
+        socket: options.socket,
+        commandOptions: options.commandOptions,
+      },
       compatibility,
       enableDebugCommand,
     )
@@ -471,12 +526,15 @@ export async function createNodeRedisMock(
     ownsState: true,
     RESP: options.RESP,
     socket: options.socket,
+    commandOptions: options.commandOptions,
   })
 }
 
 type FacadeBackend = {
   state: RedisServerState
   executor: CommandExecutor
+  /** The cluster node's role; `undefined` on a standalone server. */
+  nodeRole?: RedisClusterNodeRole
 }
 
 /**
@@ -498,8 +556,12 @@ abstract class CommandRunner extends EventEmitter {
    */
   protected closed = false
 
-  constructor() {
+  /** node-redis' `_commandOptions`; a {@link view} overrides them. */
+  protected commandOptions?: NodeRedisCommandOptions
+
+  constructor(commandOptions?: NodeRedisCommandOptions) {
     super()
+    this.commandOptions = commandOptions
     // First need of node-redis' error classes: resolve them before this client
     // can run, decode or close anything. Not at import — see redisErrors().
     redisErrors()
@@ -510,12 +572,15 @@ abstract class CommandRunner extends EventEmitter {
 
   /**
    * Give both facades and their `multi()` node-redis' own command methods —
-   * every `COMMANDS` entry of the installed node-redis (5 or 6) a curated or
-   * client method does not already define, in both spellings (`hDel`,
-   * `HDEL`). Each runs `parseCommand` on node-redis' parser and the reply
-   * through that command's `transformReply` for the client's configured
-   * `RESP`, as `RedisClient#createCommand` does, so arguments and reply
-   * shapes are node-redis' own.
+   * every `COMMANDS` entry of the installed node-redis (5 or 6), in both
+   * spellings (`hDel`, `HDEL`). Each runs `parseCommand` on node-redis' parser
+   * and the reply through that command's `transformReply` for the client's
+   * configured `RESP`, as `RedisClient#createCommand` does, so arguments,
+   * reply shapes and the errors of malformed arguments are node-redis' own.
+   *
+   * The curated methods below then only serve what node-redis' signature has
+   * no room for (see {@link nodeRedisForm}), and a `redis` whose commands
+   * cannot be loaded (node-redis 4, or none installed).
    */
   private static installNodeRedisCommands(): void {
     if (CommandRunner.nodeRedisCommandsInstalled) {
@@ -527,14 +592,15 @@ abstract class CommandRunner extends EventEmitter {
       return
     }
     for (const [name, command] of Object.entries(set.commands)) {
-      if (name in CommandRunner.prototype) {
-        continue
-      }
+      const curated = curatedMethod(CommandRunner.prototype, name)
       Object.defineProperty(CommandRunner.prototype, name, {
         configurable: true,
         writable: true,
         value: async function (this: CommandRunner, ...args: unknown[]) {
-          return this.runNodeRedisCommand(set, command, args)
+          const form = curated ? nodeRedisForm(name, args) : args
+          return form
+            ? this.runNodeRedisCommand(set, command, form)
+            : curated?.apply(this, args)
         },
       })
     }
@@ -547,8 +613,45 @@ abstract class CommandRunner extends EventEmitter {
   ): Promise<unknown> {
     const parser = parseNodeRedisCommand(set, command, args)
     const transform = transformReplyFor(command, this.nodeRedisResp)
-    const reply = this.decode(await this.run(parser.redisArgs, parser.firstKey))
-    return transform ? transform(reply, parser.preserve, undefined) : reply
+    const options = this.commandOptions
+    assertNotAborted(options)
+    const value = await this.run(
+      parser.redisArgs,
+      parser.firstKey,
+      command.IS_READ_ONLY,
+    )
+    const reply = this.decode(value)
+    return transform
+      ? transform(reply, parser.preserve, options?.typeMapping)
+      : reply
+  }
+
+  /**
+   * node-redis' `withCommandOptions()` "proxy": this client, with other
+   * command options. Everything else, its state included, is this client's.
+   */
+  protected view(options: NodeRedisCommandOptions | undefined): this {
+    return new Proxy(this, {
+      get: (target, name, receiver) =>
+        name === 'commandOptions'
+          ? options
+          : Reflect.get(target, name, receiver),
+      set: (target, name, value) => Reflect.set(target, name, value),
+    })
+  }
+
+  /** This client with `options` over its command options. */
+  withCommandOptions(options: NodeRedisCommandOptions): this {
+    return this.view({ ...this.commandOptions, ...options })
+  }
+
+  /**
+   * This client with replies decoded per `typeMapping`, node-redis'
+   * `{ [RESP_TYPES.BLOB_STRING]: Buffer }`. Needs node-redis 5 or later, the
+   * versions that have it.
+   */
+  withTypeMapping(typeMapping: NodeRedisTypeMapping): this {
+    return this.view({ ...this.commandOptions, typeMapping })
   }
 
   /**
@@ -559,6 +662,7 @@ abstract class CommandRunner extends EventEmitter {
   protected abstract run(
     args: NodeRedisCommandArgument[],
     firstKey?: NodeRedisCommandArgument,
+    isReadonly?: boolean,
   ): Promise<RedisValue>
 
   /**
@@ -580,8 +684,16 @@ abstract class CommandRunner extends EventEmitter {
   protected abstract get profile(): CompatibilityProfile
 
   /** Decode a reply the way the generic `sendCommand()` escape hatch does. */
-  protected decode(value: RedisValue): NodeRedisReply {
-    return decodeReply(value, this.respVersion, this.profile)
+  protected decode(
+    value: RedisValue,
+    options = this.commandOptions,
+  ): NodeRedisReply {
+    return decodeReply(
+      value,
+      this.respVersion,
+      this.profile,
+      options?.typeMapping,
+    )
   }
 
   /**
@@ -839,6 +951,12 @@ abstract class CommandRunner extends EventEmitter {
     return asNumber(await this.run(args))
   }
 
+  // --- pub/sub -------------------------------------------------------------
+
+  async publish(channel: string, message: string): Promise<number> {
+    return asNumber(await this.run(['PUBLISH', channel, message]))
+  }
+
   // --- scripting -----------------------------------------------------------
 
   /**
@@ -886,7 +1004,7 @@ type NodeRedisReplyPromise = Promise<any>
 // is how a class types members it installs at runtime).
 /* eslint-disable @typescript-eslint/no-unsafe-declaration-merging, @typescript-eslint/no-empty-object-type */
 export interface NodeRedisMockClient extends NodeRedisCommandMethods<
-  CuratedCommandName | 'publish',
+  CuratedCommandName,
   NodeRedisReplyPromise
 > {}
 export interface NodeRedisMockCluster extends NodeRedisCommandMethods<
@@ -904,6 +1022,8 @@ export type NodeRedisMockClientInit = FacadeBackend &
     database?: number
     /** True only for the client that created the state — it owns its teardown. */
     ownsState?: boolean
+    /** Connect in `READONLY` mode, see {@link NodeRedisMockClientOverrides}. */
+    readonly?: boolean
   }
 
 /**
@@ -925,6 +1045,7 @@ export class NodeRedisMockClient extends CommandRunner {
   private selectedDatabase?: number
   private readonly ownsState: boolean
   private readonly socketOptions: NodeRedisMockClientOptions['socket']
+  private readonly connectReadonly: boolean
   /** The `RESP` this client was configured with — what `duplicate()` copies. */
   private readonly resp: NodeRedisRespVersion
   /** Replaced by a fresh one each time {@link connect} re-opens the client. */
@@ -950,6 +1071,7 @@ export class NodeRedisMockClient extends CommandRunner {
    */
   private readonly channelListeners = new Map<string, PubSubListeners>()
   private readonly patternListeners = new Map<string, PubSubListeners>()
+  private readonly shardListeners = new Map<string, PubSubListeners>()
   /**
    * Set synchronously by `destroy()` (and so `disconnect()`), which — unlike
    * `quit()` — flush instead of draining. Every unit of work not yet answered,
@@ -991,8 +1113,13 @@ export class NodeRedisMockClient extends CommandRunner {
   private watchEpoch?: number
 
   constructor(init: NodeRedisMockClientInit) {
-    super()
-    this.backend = { state: init.state, executor: init.executor }
+    super(init.commandOptions)
+    this.backend = {
+      state: init.state,
+      executor: init.executor,
+      nodeRole: init.nodeRole,
+    }
+    this.connectReadonly = init.readonly ?? false
     this.database = init.database
     this.selectedDatabase = init.database
     this.ownsState = init.ownsState ?? false
@@ -1097,11 +1224,10 @@ export class NodeRedisMockClient extends CommandRunner {
     this.emit('connect')
     if (this.selectedDatabase) {
       this.decode(
-        await runOnSession(
-          this.session,
-          ['SELECT', String(this.selectedDatabase)],
-          false,
-        ),
+        await runOnSession(this.session, [
+          'SELECT',
+          String(this.selectedDatabase),
+        ]),
       )
     }
     await this.resubscribe()
@@ -1132,10 +1258,13 @@ export class NodeRedisMockClient extends CommandRunner {
    * and `'error'` again (never `'end'`). Checked with node-redis 4.7.1, 5.12.5
    * and 6.0.0.
    */
-  private onConnectionLost(connection: FacadeConnection, error: Error): void {
+  private onConnectionLost(
+    connection: FacadeConnection,
+    error: Error,
+  ): Error | undefined {
     if (this.closed || this.connection !== connection) {
       // Closed, or closed and re-opened, before the client saw it.
-      return
+      return this.flushPendingWith?.()
     }
     // From here on a command waits for the next connection, a listener's too.
     const next = new FacadeConnection()
@@ -1143,28 +1272,34 @@ export class NodeRedisMockClient extends CommandRunner {
     this.handshaken = false
     this.reconnect(next)
     this.emitError('error', error)
-    if (!this.closed) {
-      const reconnects = shouldReconnect(
-        this.socketOptions?.reconnectStrategy,
-        error,
-        err => this.emitError('error', err),
-      )
-      if (this.closed || this.connection !== next) {
-        return
-      }
-      if (reconnects) {
-        this.emit('reconnecting')
-        return
-      }
-      this.closed = true
-      this.closeCount += 1
-      this.flushPendingWith = () => error
-      void this.teardown().catch(err => this.emitError('error', err))
-      this.emitError('error', error)
-      return
+    if (this.closed) {
+      // Closed by a listener: what was issued has no connection left to run on.
+      this.flushPendingWith ??= () => error
+      return this.flushPendingWith()
     }
-    // Closed by a listener: what was issued has no connection left to run on.
-    this.flushPendingWith ??= () => error
+    // What was lost rejects with `error` from here on, even when the strategy
+    // closes the client: node-redis flushes it before it asks the strategy.
+    const reconnects = shouldReconnect(
+      this.socketOptions?.reconnectStrategy,
+      error,
+      err => this.emitError('error', err),
+    )
+    if (this.connection !== next) {
+      return undefined
+    }
+    if (reconnects) {
+      this.emit('reconnecting')
+      return undefined
+    }
+    if (this.closed) {
+      return undefined
+    }
+    this.closed = true
+    this.closeCount += 1
+    this.flushPendingWith = () => error
+    void this.teardown().catch(err => this.emitError('error', err))
+    this.emitError('error', error)
+    return undefined
   }
 
   /**
@@ -1217,11 +1352,16 @@ export class NodeRedisMockClient extends CommandRunner {
     return this.reopened.promise
   }
 
-  /** node-redis' `PubSub.resubscribe()`: one command per listener kind. */
+  /**
+   * node-redis' `PubSub.resubscribe()`: one command per listener kind, and one
+   * per shard channel, whose slots may differ. Shard channels whose slot moved
+   * to another node are dropped and handed to the cluster client
+   * (`'__MOVED'`), which subscribes them there.
+   */
   private async resubscribe(): Promise<void> {
     const kinds = [
-      ['SUBSCRIBE', this.channelListeners],
-      ['PSUBSCRIBE', this.patternListeners],
+      ['subscribe', this.channelListeners],
+      ['psubscribe', this.patternListeners],
     ] as const
     for (const [command, listeners] of kinds) {
       this.throwIfFlushed()
@@ -1229,7 +1369,20 @@ export class NodeRedisMockClient extends CommandRunner {
         continue
       }
       const pubsub = this.ensurePubSub()
-      await runOnSession(pubsub.session, [command, ...listeners.keys()], false)
+      await runOnSession(pubsub.session, [command, ...listeners.keys()])
+    }
+    const moved = new Map<string, PubSubListeners>()
+    for (const [channel, listeners] of this.shardListeners) {
+      this.throwIfFlushed()
+      const { session } = this.ensurePubSub()
+      const reply = await runOnSession(session, ['ssubscribe', channel])
+      if (reply.kind === 'error' && reply.code === 'MOVED') {
+        this.shardListeners.delete(channel)
+        moved.set(channel, listeners)
+      }
+    }
+    if (moved.size > 0) {
+      this.emit('__MOVED', moved)
     }
   }
 
@@ -1239,8 +1392,12 @@ export class NodeRedisMockClient extends CommandRunner {
       server: this.backend.state,
       executor: this.backend.executor,
       database,
+      nodeRole: this.backend.nodeRole,
       closeConnection: () => this.connectionLost(connection),
     })
+    if (this.connectReadonly) {
+      session.setClusterReadOnly(true)
+    }
     // node-redis opens a RESP3 client with `HELLO 3` before anything else, and
     // a RESP2 one with no HELLO at all.
     session.setProtocolVersion(this.resp)
@@ -1257,7 +1414,7 @@ export class NodeRedisMockClient extends CommandRunner {
    * the facade's is already open, and its `connect()` resolves at once, so
    * both `duplicate()` + `await connect()` and using it directly work.
    */
-  duplicate(overrides: NodeRedisMockClientOptions = {}): NodeRedisMockClient {
+  duplicate(overrides: NodeRedisMockClientOverrides = {}): NodeRedisMockClient {
     return new NodeRedisMockClient({
       ...this.backend,
       database: this.database,
@@ -1265,12 +1422,26 @@ export class NodeRedisMockClient extends CommandRunner {
       // `RESP: undefined` drops the option and falls back to DEFAULT_RESP.
       RESP: 'RESP' in overrides ? overrides.RESP : this.resp,
       socket: 'socket' in overrides ? overrides.socket : this.socketOptions,
+      commandOptions:
+        'commandOptions' in overrides
+          ? overrides.commandOptions
+          : this.commandOptions,
+      readonly:
+        'readonly' in overrides ? overrides.readonly : this.connectReadonly,
     })
   }
 
-  /** Generic escape hatch for any command, decoded to a native JS reply. */
-  async sendCommand(args: NodeRedisCommandArgument[]): Promise<NodeRedisReply> {
-    return this.decode(await this.run(args))
+  /**
+   * Generic escape hatch for any command, decoded to a native JS reply, with
+   * `options` over the client's command options.
+   */
+  async sendCommand(
+    args: NodeRedisCommandArgument[],
+    options?: NodeRedisCommandOptions,
+  ): Promise<NodeRedisReply> {
+    const merged = { ...this.commandOptions, ...options }
+    assertNotAborted(merged)
+    return this.decode(await this.run(args), merged)
   }
 
   /** node-redis' `isReady`: open, with the connect handshake done. */
@@ -1309,7 +1480,7 @@ export class NodeRedisMockClient extends CommandRunner {
     // that happens while it waits its turn — `quit()` drains those, and
     // `disconnect()`/`destroy()` flush them via `flushPendingWith`.
     this.assertOpen()
-    return this.runIssued(() => runOnSession(this.session, args, false))
+    return this.runIssued(() => runOnSession(this.session, args))
   }
 
   /**
@@ -1320,7 +1491,7 @@ export class NodeRedisMockClient extends CommandRunner {
   private runIssued<T>(work: () => Promise<T>): Promise<T> {
     const { connection } = this
     return this.runExclusive(() =>
-      this.flushable(() => connection.run(() => this.followingProtocol(work))),
+      connection.run(() => this.flushable(() => this.followingProtocol(work))),
     )
   }
 
@@ -1383,10 +1554,6 @@ export class NodeRedisMockClient extends CommandRunner {
 
   // --- pub/sub -------------------------------------------------------------
 
-  async publish(channel: string, message: string): Promise<number> {
-    return asNumber(await this.run(['PUBLISH', channel, message]))
-  }
-
   /**
    * Subscribe `listener` to one channel or an array of them. As in node-redis,
    * one `SUBSCRIBE` carries the channels not yet subscribed, and a listener
@@ -1399,7 +1566,7 @@ export class NodeRedisMockClient extends CommandRunner {
     bufferMode?: T,
   ): Promise<void> {
     return this.subscribeTo(
-      'SUBSCRIBE',
+      'subscribe',
       this.channelListeners,
       channels,
       listener,
@@ -1413,7 +1580,7 @@ export class NodeRedisMockClient extends CommandRunner {
     bufferMode?: T,
   ): Promise<void> {
     return this.subscribeTo(
-      'PSUBSCRIBE',
+      'psubscribe',
       this.patternListeners,
       patterns,
       listener,
@@ -1434,7 +1601,7 @@ export class NodeRedisMockClient extends CommandRunner {
     bufferMode?: T,
   ): Promise<void> {
     return this.unsubscribeFrom(
-      'UNSUBSCRIBE',
+      'unsubscribe',
       this.channelListeners,
       channels,
       listener,
@@ -1448,7 +1615,7 @@ export class NodeRedisMockClient extends CommandRunner {
     bufferMode?: T,
   ): Promise<void> {
     return this.unsubscribeFrom(
-      'PUNSUBSCRIBE',
+      'punsubscribe',
       this.patternListeners,
       patterns,
       listener,
@@ -1456,8 +1623,59 @@ export class NodeRedisMockClient extends CommandRunner {
     )
   }
 
+  /**
+   * Subscribe `listener` to shard channels (Redis 7.0+). On a cluster node a
+   * channel of another node's slot rejects with its `MOVED`;
+   * {@link NodeRedisMockCluster.sSubscribe} picks the node.
+   */
+  sSubscribe<T extends boolean = false>(
+    channels: NodeRedisVariadicArgument,
+    listener: NodeRedisPubSubListener<T>,
+    bufferMode?: T,
+  ): Promise<void> {
+    return this.subscribeTo(
+      'ssubscribe',
+      this.shardListeners,
+      channels,
+      listener,
+      bufferMode,
+    )
+  }
+
+  sUnsubscribe<T extends boolean = false>(
+    channels?: NodeRedisVariadicArgument,
+    listener?: NodeRedisPubSubListener<T>,
+    bufferMode?: T,
+  ): Promise<void> {
+    return this.unsubscribeFrom(
+      'sunsubscribe',
+      this.shardListeners,
+      channels,
+      listener,
+      bufferMode,
+    )
+  }
+
+  // node-redis' other spelling of each.
+  readonly SUBSCRIBE = this.subscribe
+  readonly UNSUBSCRIBE = this.unsubscribe
+  readonly PSUBSCRIBE = this.pSubscribe
+  readonly PUNSUBSCRIBE = this.pUnsubscribe
+  readonly SSUBSCRIBE = this.sSubscribe
+  readonly SUNSUBSCRIBE = this.sUnsubscribe
+
+  /** node-redis' `isPubSubActive`: whether any listener is registered. */
+  get isPubSubActive(): boolean {
+    return (
+      this.channelListeners.size +
+        this.patternListeners.size +
+        this.shardListeners.size >
+      0
+    )
+  }
+
   private async subscribeTo<T extends boolean>(
-    command: 'SUBSCRIBE' | 'PSUBSCRIBE',
+    command: 'subscribe' | 'psubscribe' | 'ssubscribe',
     listeners: Map<string, PubSubListeners>,
     channels: NodeRedisVariadicArgument,
     listener: NodeRedisPubSubListener<T>,
@@ -1487,7 +1705,7 @@ export class NodeRedisMockClient extends CommandRunner {
       await this.issuePubSub(() => {
         const pubsub = this.ensurePubSub()
         this.syncPubSubProtocol(pubsub)
-        return runOnSession(pubsub.session, [command, ...fresh], false)
+        return runPubSub(pubsub.session, [command, ...fresh])
       })
     } catch (err) {
       for (const name of added) {
@@ -1498,7 +1716,7 @@ export class NodeRedisMockClient extends CommandRunner {
   }
 
   private async unsubscribeFrom<T extends boolean>(
-    command: 'UNSUBSCRIBE' | 'PUNSUBSCRIBE',
+    command: 'unsubscribe' | 'punsubscribe' | 'sunsubscribe',
     listeners: Map<string, PubSubListeners>,
     channels: NodeRedisVariadicArgument | undefined,
     listener: NodeRedisPubSubListener<T> | undefined,
@@ -1551,7 +1769,7 @@ export class NodeRedisMockClient extends CommandRunner {
         return
       }
       this.syncPubSubProtocol(pubsub)
-      await runOnSession(pubsub.session, args, false)
+      await runPubSub(pubsub.session, args)
     })
     release()
   }
@@ -1564,7 +1782,7 @@ export class NodeRedisMockClient extends CommandRunner {
    */
   private issuePubSub<T>(work: () => Promise<T>): Promise<T> {
     const { connection } = this
-    const issue = () => this.flushable(() => connection.run(work))
+    const issue = () => connection.run(() => this.flushable(work))
     return this.reopening ? this.runExclusive(issue) : issue()
   }
 
@@ -1589,15 +1807,112 @@ export class NodeRedisMockClient extends CommandRunner {
     return new NodeRedisMockMulti(
       {
         transaction: (queued, selectedDatabase) =>
-          this.runTransaction(queued, selectedDatabase),
+          this._executeMulti(queued, selectedDatabase),
         pipeline: (queued, selectedDatabase) =>
           this.runPipeline(queued, selectedDatabase),
       },
       this.resp,
+      this.commandOptions?.typeMapping,
     )
   }
 
-  private async runTransaction(
+  // --- scan iterators ------------------------------------------------------
+  //
+  // node-redis' own, over the command methods of the same name: each step
+  // yields the whole batch of one reply, an empty one included.
+
+  /** Iterate `SCAN`, one array of keys per reply. */
+  async *scanIterator(
+    options?: NodeRedisScanIteratorOptions,
+  ): AsyncGenerator<string[], void, undefined> {
+    let cursor = options?.cursor ?? '0'
+    do {
+      const reply = await this.scan(cursor, options)
+      cursor = reply.cursor
+      yield reply.keys
+    } while (cursor !== '0')
+  }
+
+  /** Iterate `HSCAN`, one array of `{ field, value }` per reply. */
+  async *hScanIterator(
+    key: NodeRedisCommandArgument,
+    options?: NodeRedisScanIteratorOptions,
+  ): AsyncGenerator<{ field: string; value: string }[], void, undefined> {
+    let cursor = options?.cursor ?? '0'
+    do {
+      const reply = await this.hScan(key, cursor, options)
+      cursor = reply.cursor
+      yield reply.entries
+    } while (cursor !== '0')
+  }
+
+  /** Iterate `HSCAN … NOVALUES`, one array of fields per reply. */
+  async *hScanNoValuesIterator(
+    key: NodeRedisCommandArgument,
+    options?: NodeRedisScanIteratorOptions,
+  ): AsyncGenerator<string[], void, undefined> {
+    let cursor = options?.cursor ?? '0'
+    do {
+      const reply = await this.hScanNoValues(key, cursor, options)
+      cursor = reply.cursor
+      yield reply.fields
+    } while (cursor !== '0')
+  }
+
+  /** node-redis' other name of {@link hScanNoValuesIterator}. */
+  hScanValuesIterator(
+    key: NodeRedisCommandArgument,
+    options?: NodeRedisScanIteratorOptions,
+  ): AsyncGenerator<string[], void, undefined> {
+    return this.hScanNoValuesIterator(key, options)
+  }
+
+  /** Iterate `SSCAN`, one array of members per reply. */
+  async *sScanIterator(
+    key: NodeRedisCommandArgument,
+    options?: NodeRedisScanIteratorOptions,
+  ): AsyncGenerator<string[], void, undefined> {
+    let cursor = options?.cursor ?? '0'
+    do {
+      const reply = await this.sScan(key, cursor, options)
+      cursor = reply.cursor
+      yield reply.members
+    } while (cursor !== '0')
+  }
+
+  /** Iterate `ZSCAN`, one array of `{ value, score }` per reply. */
+  async *zScanIterator(
+    key: NodeRedisCommandArgument,
+    options?: NodeRedisScanIteratorOptions,
+  ): AsyncGenerator<NodeRedisZMember[], void, undefined> {
+    let cursor = options?.cursor ?? '0'
+    do {
+      const reply = await this.zScan(key, cursor, options)
+      cursor = reply.cursor
+      yield reply.members
+    } while (cursor !== '0')
+  }
+
+  /**
+   * Run `work` as one unit on this client's connection, behind everything
+   * issued before it: how the cluster facade uses a node's client.
+   *
+   * @internal
+   */
+  async _runOnConnection<T>(
+    work: (session: ClientSession) => Promise<T>,
+  ): Promise<T> {
+    this.assertOpen()
+    return this.runIssued(() => work(this.session))
+  }
+
+  /**
+   * node-redis' internal of the same name, which its cluster client calls on
+   * the node's client too.
+   *
+   * @internal
+   */
+  async _executeMulti(
     queued: readonly NodeRedisCommandArgument[][],
     selectedDatabase: number | undefined,
   ): Promise<TransactionSpan> {
@@ -1612,7 +1927,7 @@ export class NodeRedisMockClient extends CommandRunner {
       throw new (redisErrors().WatchError)('Client reconnected after WATCH')
     }
     return this.runIssued(async () => {
-      const span = await runTransactionSpan(this.session, queued, false)
+      const span = await runTransactionSpan(this.session, queued)
       // node-redis' `_executeMulti` adopts a queued `select()` once
       // EXEC has answered with the replies.
       if (
@@ -1636,8 +1951,10 @@ export class NodeRedisMockClient extends CommandRunner {
     selectedDatabase: number | undefined,
   ): Promise<NodeRedisReply[]> {
     this.assertOpen()
-    const replies = await issuePipeline(queued, run =>
-      this.runIssued(() => run(this.session, false)),
+    const replies = await issuePipeline(
+      queued,
+      run => this.runIssued(() => run(this.session)),
+      this.commandOptions?.typeMapping,
     )
     if (selectedDatabase !== undefined) {
       this.selectedDatabase = selectedDatabase
@@ -1840,6 +2157,7 @@ export class NodeRedisMockClient extends CommandRunner {
     const session = new ClientSession({
       server: this.backend.state,
       executor: this.backend.executor,
+      nodeRole: this.backend.nodeRole,
       database: this.session.selectedDatabase,
       // One connection to node-redis, so it goes with the command session.
       closeConnection: () => this.connectionLost(connection),
@@ -1902,6 +2220,12 @@ export class NodeRedisMockClient extends CommandRunner {
     if (value.name === 'pmessage') {
       const [pattern, channel, message] = items
       notify(this.patternListeners.get(String(pattern)), message, channel)
+      return
+    }
+
+    if (value.name === 'smessage') {
+      const [channel, message] = items
+      notify(this.shardListeners.get(String(channel)), message, channel)
     }
   }
 }
@@ -2079,10 +2403,12 @@ export class NodeRedisMockMulti {
    * @param runner runs the queue on the client.
    * @param resp the client's configured `RESP`, which picks each node-redis
    *   command's `transformReply`.
+   * @param typeMapping the `withTypeMapping()` of the client it came from.
    */
   constructor(
     private readonly runner: MultiRunner,
     private readonly resp: NodeRedisRespVersion = nodeRedisDefaultResp(),
+    private readonly typeMapping?: NodeRedisTypeMapping,
   ) {
     NodeRedisMockMulti.installNodeRedisCommands()
   }
@@ -2105,14 +2431,16 @@ export class NodeRedisMockMulti {
       return
     }
     for (const [name, command] of Object.entries(set.commands)) {
-      if (name in NodeRedisMockMulti.prototype) {
-        continue
-      }
+      const curated = curatedMethod(NodeRedisMockMulti.prototype, name)
       Object.defineProperty(NodeRedisMockMulti.prototype, name, {
         configurable: true,
         writable: true,
         value: function (this: NodeRedisMockMulti, ...args: unknown[]) {
-          const parser = parseNodeRedisCommand(set, command, args)
+          const form = curated ? nodeRedisForm(name, args) : args
+          if (!form) {
+            return curated?.apply(this, args)
+          }
+          const parser = parseNodeRedisCommand(set, command, form)
           const transform = transformReplyFor(command, this.resp)
           return this.queue(
             parser.redisArgs,
@@ -2253,8 +2581,12 @@ export class NodeRedisMockMulti {
         profile,
       )
       // node-redis' `transformReplies`: each successful reply through its
-      // command's `transformReply`; errors stay as they are.
-      replies.push(transformQueuedReply(reply, transforms[index]))
+      // command's `transformReply`; errors stay as they are. A type mapping
+      // reaches only that function: node-redis sends EXEC without one, so the
+      // replies themselves decode as usual (an `execAsPipeline()`'s do not).
+      replies.push(
+        transformQueuedReply(reply, transforms[index], this.typeMapping),
+      )
     })
 
     // A `redis` older than 4.6.12 has no MultiErrorReply, and its `exec()`
@@ -2295,7 +2627,11 @@ export class NodeRedisMockMulti {
     )
     return replies.map(
       (reply, index) =>
-        transformQueuedReply(reply, transforms[index]) as NodeRedisReply,
+        transformQueuedReply(
+          reply,
+          transforms[index],
+          this.typeMapping,
+        ) as NodeRedisReply,
     )
   }
 
@@ -2328,44 +2664,62 @@ export class NodeRedisMockMulti {
 function transformQueuedReply(
   reply: NodeRedisReply,
   queued: QueuedTransform | undefined,
+  typeMapping: NodeRedisTypeMapping | undefined,
 ): unknown {
-  return queued ? queued.transform(reply, queued.preserve, undefined) : reply
+  return queued ? queued.transform(reply, queued.preserve, typeMapping) : reply
 }
 
 /** First synthetic node port of a {@link NodeRedisMockCluster}. */
 const CLUSTER_BASE_PORT = 7000
 
 /**
+ * The slot node-redis routes a key to, as its `cluster-key-slot` computes it.
+ * Unlike the server it skips a `}` right after the `{`, so `{}{x}` hashes as
+ * `{x` where the server takes the whole key.
+ */
+function nodeRedisKeySlot(key: Buffer): number {
+  const open = key.indexOf('{')
+  if (open === -1) {
+    return keyHashSlot(key)
+  }
+  const start = open + 1
+  const empty = key[start] === 0x7d
+  const close = key.indexOf('}', start + 1)
+  if (close === -1) {
+    return keyHashSlot(key)
+  }
+  return keyHashSlot(key.subarray(empty ? start + 1 : start, close))
+}
+
+/**
  * In-memory node-redis cluster facade. Reuses {@link buildClusterNodes} for a
- * TCP-free cluster, then routes each command to the slot owner's session
- * (computed via {@link RedisClusterTopology.calculateSlotForKeys}). The curated
+ * TCP-free cluster and, like a real `RedisCluster`, keeps one client per node
+ * ({@link nodeClient}), to which it routes each command by slot. The curated
  * method surface is inherited unchanged from {@link CommandRunner}.
  */
 // eslint-disable-next-line @typescript-eslint/no-unsafe-declaration-merging -- see NodeRedisCommandMethods
 export class NodeRedisMockCluster extends CommandRunner {
   private readonly topology: RedisClusterTopology
-  /** The master pipelines: what this facade routes to. */
-  private readonly masterPipelines: ClusterNodePipeline[]
+  /** Every node's pipeline, replicas included. */
+  private readonly pipelines: readonly ClusterNodePipeline[]
   /**
    * Whether this client built the nodes. Only the creator closes their state
    * and replication links; a {@link duplicate} shares them and closes just its
    * own sessions, as the standalone client's `ownsState` does.
    */
   private readonly ownsNodes: boolean
+  private nodesReleased = false
+  private readonly useReplicas: boolean
   /** node-redis' node objects, one per node id, kept so they compare by identity. */
   private readonly nodeObjects = new Map<string, NodeRedisMockClusterNode>()
-  private readonly sessions = new Map<string, ClientSession>()
-  /**
-   * One FIFO lock per node session — {@link runOnNode}. Keyed by the session,
-   * so the fresh sessions a later command opens never inherit a torn-down
-   * one's queue.
-   */
-  private readonly nodeLocks = new WeakMap<ClientSession, Promise<void>>()
-  private readonly connections = new WeakMap<ClientSession, FacadeConnection>()
-  /** Closed by `destroy()` / `disconnect()`, which flush what is unanswered. */
-  private flushed = false
-  /** Nodes whose connection the `reconnectStrategy` gave up on. */
-  private readonly closedNodes = new Set<string>()
+  /** The connected client per node id, opened by the first use of the node. */
+  private readonly nodeClients = new Map<string, NodeRedisMockClient>()
+  /** node-redis' `pubSubNode`: the client of channel and pattern subscriptions. */
+  private pubSubClient?: NodeRedisMockClient
+  /** node-redis' `master.pubSub`: per node id, the client of its shard channels. */
+  private readonly shardPubSubClients = new Map<string, NodeRedisMockClient>()
+  /** Per master id, whose turn the next read is, see {@link getSlotRandomNode}. */
+  private readonly readTurns = new Map<string, number>()
   private readonly socketOptions: NodeRedisMockClientOptions['socket']
   private readonly replicationLinks: { close(): void }[]
   /**
@@ -2374,7 +2728,7 @@ export class NodeRedisMockCluster extends CommandRunner {
    * (`@redis/client`'s `cluster-slots`), so no key can come back in the other
    * protocol's shape. `HELLO` here is keyless, so it only ever reaches
    * `masters[0]`; the version it negotiates is held here and replayed onto each
-   * other node session by {@link syncProtocol} before that session serves a
+   * other node's client by {@link syncProtocol} before that one serves a
    * command. Reading *this* rather than the serving session's version is also
    * what keeps two concurrent commands on different nodes from decoding under
    * each other's protocol.
@@ -2395,14 +2749,15 @@ export class NodeRedisMockCluster extends CommandRunner {
 
   private constructor(
     topology: RedisClusterTopology,
-    masters: ClusterNodePipeline[],
+    pipelines: readonly ClusterNodePipeline[],
     replicationLinks: readonly { close(): void }[],
-    options: NodeRedisMockClientOptions,
+    options: NodeRedisMockClusterOverrides,
     ownsNodes = true,
   ) {
-    super()
+    super(options.commandOptions)
     this.topology = topology
-    this.masterPipelines = masters
+    this.pipelines = pipelines
+    this.useReplicas = options.useReplicas ?? false
     this.replicationLinks = [...replicationLinks]
     this.ownsNodes = ownsNodes
     this.resp = options.RESP ?? nodeRedisDefaultResp()
@@ -2430,13 +2785,10 @@ export class NodeRedisMockCluster extends CommandRunner {
       enableDebugCommand,
       compatibility,
     })
-    const masters = nodes.filter(node => node.role === 'master')
-    return new NodeRedisMockCluster(
-      topology,
-      masters,
-      replicationLinks,
-      clientOptions,
-    )
+    return new NodeRedisMockCluster(topology, nodes, replicationLinks, {
+      ...clientOptions,
+      useReplicas: options.useReplicas,
+    })
   }
 
   async connect(): Promise<this> {
@@ -2447,19 +2799,27 @@ export class NodeRedisMockCluster extends CommandRunner {
    * A second cluster client over the **same** nodes and keyspace, returned
    * synchronously like node-redis' `duplicate(overrides)`, with this client's
    * `RESP` unless `overrides` says otherwise. It has its own connection
-   * (session) per node, so a blocked command on one client does not hold up
+   * per node, so a blocked command on one client does not hold up
    * the other, and closing it leaves the nodes to the client that built them.
    * Like the standalone {@link NodeRedisMockClient.duplicate} it is already
    * open; `connect()` resolves at once.
    */
-  duplicate(overrides: NodeRedisMockClientOptions = {}): NodeRedisMockCluster {
+  duplicate(
+    overrides: NodeRedisMockClusterOverrides = {},
+  ): NodeRedisMockCluster {
     return new NodeRedisMockCluster(
       this.topology,
-      this.masterPipelines,
+      this.pipelines,
       this.replicationLinks,
       {
         RESP: 'RESP' in overrides ? overrides.RESP : this.resp,
         socket: 'socket' in overrides ? overrides.socket : this.socketOptions,
+        commandOptions:
+          'commandOptions' in overrides
+            ? overrides.commandOptions
+            : this.commandOptions,
+        useReplicas:
+          'useReplicas' in overrides ? overrides.useReplicas : this.useReplicas,
       },
       false,
     )
@@ -2467,10 +2827,9 @@ export class NodeRedisMockCluster extends CommandRunner {
 
   /**
    * node-redis' `cluster.slots`: one entry per hash slot (16384), each the
-   * `{ master }` shard that owns it. Real node-redis adds `replicas` only with
-   * its `useReplicas` option, which the facade does not have. Read from the
-   * live topology on each access; the node objects are shared with
-   * {@link masters}.
+   * `{ master }` shard that owns it, with its `replicas` under `useReplicas`.
+   * Read from the live topology on each access; the node objects are shared
+   * with {@link masters} and {@link replicas}.
    */
   get slots(): NodeRedisMockClusterShard[] {
     const shards = new Map<string, NodeRedisMockClusterShard>()
@@ -2482,7 +2841,7 @@ export class NodeRedisMockCluster extends CommandRunner {
       }
       let shard = shards.get(owner.id)
       if (!shard) {
-        shard = { master: this.nodeObject(owner) }
+        shard = this.shardOf(owner)
         shards.set(owner.id, shard)
       }
       slots[slot] = shard
@@ -2497,11 +2856,75 @@ export class NodeRedisMockCluster extends CommandRunner {
       .map(node => this.nodeObject(node))
   }
 
-  private nodeObject(node: {
-    id: string
-    host: string
-    port: number
-  }): NodeRedisMockClusterNode {
+  /** node-redis' `cluster.replicas`: empty without `useReplicas`. */
+  get replicas(): NodeRedisMockClusterNode[] {
+    return this.useReplicas
+      ? this.topology.nodes
+          .filter(node => node.role === 'replica')
+          .map(node => this.nodeObject(node))
+      : []
+  }
+
+  /**
+   * node-redis' `cluster.nodeByAddress`: `host:port` to the node object, of
+   * {@link masters} and {@link replicas}.
+   */
+  get nodeByAddress(): Map<string, NodeRedisMockClusterNode> {
+    return new Map(
+      [...this.masters, ...this.replicas].map(node => [node.address, node]),
+    )
+  }
+
+  /**
+   * node-redis' `cluster.pubSubNode`: the node serving {@link subscribe} and
+   * {@link pSubscribe} and its client, while there is a subscription.
+   */
+  get pubSubNode():
+    { address: string; client: NodeRedisMockClient } | undefined {
+    const client = this.pubSubClient
+    return client && { address: this.masters[0].address, client }
+  }
+
+  /**
+   * node-redis' `cluster.nodeClient(node)`: the client this cluster uses for
+   * the node, connected. Commands on it run on that node whatever their keys
+   * (another node's reject with `MOVED`), and share its one connection with
+   * the cluster client's own commands. `duplicate()` it for another one.
+   */
+  async nodeClient(
+    node: Pick<NodeRedisMockClusterNode, 'id'>,
+  ): Promise<NodeRedisMockClient> {
+    return this.clientFor(node.id)
+  }
+
+  /**
+   * node-redis' `cluster.getSlotRandomNode(slot)`: with `useReplicas` the
+   * nodes of the slot's shard in turn, from a random one on, else its master.
+   */
+  getSlotRandomNode(slot: number): NodeRedisMockClusterNode {
+    const owner = this.topology.getSlotOwner(slot)
+    if (!owner) {
+      throw new Error(`No node serves slot ${slot}`)
+    }
+    const { master, replicas = [] } = this.shardOf(owner)
+    const nodes = [master, ...replicas]
+    const turn =
+      this.readTurns.get(master.id) ?? Math.floor(Math.random() * nodes.length)
+    this.readTurns.set(master.id, turn + 1)
+    return nodes[turn % nodes.length]
+  }
+
+  private shardOf(master: RedisClusterNode): NodeRedisMockClusterShard {
+    const shard: NodeRedisMockClusterShard = { master: this.nodeObject(master) }
+    if (this.useReplicas) {
+      shard.replicas = this.topology.nodes
+        .filter(node => node.role === 'replica' && node.masterId === master.id)
+        .map(node => this.nodeObject(node))
+    }
+    return shard
+  }
+
+  private nodeObject(node: RedisClusterNode): NodeRedisMockClusterNode {
     let object = this.nodeObjects.get(node.id)
     if (!object) {
       object = {
@@ -2509,7 +2932,7 @@ export class NodeRedisMockCluster extends CommandRunner {
         host: node.host,
         port: node.port,
         address: `${node.host}:${node.port}`,
-        readonly: false,
+        readonly: node.role === 'replica',
       }
       this.nodeObjects.set(node.id, object)
     }
@@ -2522,23 +2945,23 @@ export class NodeRedisMockCluster extends CommandRunner {
    * owner (a random node without one) and follows `MOVED`, so a keyed command
    * ends up on the owner of its own keys whatever `firstKey` says: the facade
    * routes by those keys, by `firstKey` for a keyless command, and to the
-   * first master without either. `isReadonly` and `options` change nothing
-   * here (there are no replica reads without `useReplicas`).
+   * first master without either. With `useReplicas`, `isReadonly` lets a
+   * replica serve it; `options` go over the client's command options.
    */
   async sendCommand(
     firstKey: NodeRedisCommandArgument | undefined,
     isReadonly: boolean | undefined,
     args: NodeRedisCommandArgument[],
-    options?: unknown,
+    options?: NodeRedisCommandOptions,
   ): Promise<NodeRedisReply> {
-    void isReadonly
-    void options
     if (!Array.isArray(args)) {
       throw new TypeError(
         'NodeRedisMockCluster.sendCommand(firstKey, isReadonly, args): args must be the command array, as in node-redis',
       )
     }
-    return this.decode(await this.runRouted(args, firstKey))
+    const merged = { ...this.commandOptions, ...options }
+    assertNotAborted(merged)
+    return this.decode(await this.run(args, firstKey, isReadonly), merged)
   }
 
   protected get respVersion(): RespVersion {
@@ -2554,67 +2977,195 @@ export class NodeRedisMockCluster extends CommandRunner {
    * the slot owner of `routing` or else of the first queued command with a
    * key (`RedisClusterMultiCommand`'s `firstKey`); a keyless one goes to the
    * first master. Keys of other slots answer `CROSSSLOT` (or `MOVED`) there,
-   * as on a real cluster.
+   * as on a real cluster. It runs on that node's {@link nodeClient}, so a
+   * `watch()` made there guards it.
    */
   multi(routing?: NodeRedisCommandArgument): NodeRedisMockMulti {
     return new NodeRedisMockMulti(
       {
-        transaction: async (queued, _selected, firstKeys) => {
-          const session = this.sessionForMulti(queued, firstKeys, routing)
-          return this.runOnNode(session, async () => {
-            await this.syncProtocol(session)
-            return runTransactionSpan(session, queued, this.closed)
-          })
+        transaction: async (queued, selected, firstKeys) => {
+          const client = await this.nodeClient(
+            this.nodeForMulti(queued, firstKeys, routing),
+          )
+          // Issued together, so nothing comes between them.
+          const [, span] = await Promise.all([
+            client._runOnConnection(session => this.syncProtocol(session)),
+            client._executeMulti(queued, selected),
+          ])
+          return span
         },
         // node-redis sends the whole pipeline to that one node and follows no
         // redirect: a key served elsewhere rejects with its `MOVED`.
         pipeline: async (queued, _selected, firstKeys) => {
-          const session = this.sessionForMulti(queued, firstKeys, routing)
-          return issuePipeline(queued, run =>
-            this.runOnNode(session, () =>
-              this.runSynced(session, () => run(session, this.closed)),
-            ),
+          const client = await this.nodeClient(
+            this.nodeForMulti(queued, firstKeys, routing),
+          )
+          return issuePipeline(
+            queued,
+            run =>
+              client._runOnConnection(session =>
+                this.runSynced(session, () => run(session)),
+              ),
+            this.commandOptions?.typeMapping,
           )
         },
       },
       this.resp,
+      this.commandOptions?.typeMapping,
     )
   }
 
   /** The node a {@link multi} runs on. */
-  private sessionForMulti(
+  private nodeForMulti(
     queued: readonly NodeRedisCommandArgument[][],
     firstKeys: readonly (NodeRedisCommandArgument | undefined)[],
     routing: NodeRedisCommandArgument | undefined,
-  ): ClientSession {
+  ): Pick<NodeRedisMockClusterNode, 'id'> {
     if (routing !== undefined) {
-      return this.sessionForCommand([], routing)
+      return this.nodeForCommand([], routing)
     }
     const index = queued.findIndex(
       (args, i) =>
         this.routingKeys(args).length > 0 || firstKeys[i] !== undefined,
     )
     if (index === -1) {
-      return this.sessionForCommand([])
+      return this.nodeForCommand([])
     }
-    return this.sessionForCommand(queued[index], firstKeys[index])
+    return this.nodeForCommand(queued[index], firstKeys[index])
   }
 
   protected get profile(): CompatibilityProfile {
     // Every node shares one hoisted profile (see buildClusterNodes).
-    return this.masterPipelines[0].state.profile
+    return this.pipelines[0].state.profile
   }
 
-  protected run(
+  // --- pub/sub -------------------------------------------------------------
+  //
+  // As in node-redis, subscriptions have clients of their own: one for
+  // channels and patterns, on a node picked by the cluster client (a random
+  // one there, the first master here), and one per master for the shard
+  // channels of its slots. Each is opened by the first subscription and closed
+  // with the last. They reconnect and re-subscribe like any client.
+
+  async subscribe<T extends boolean = false>(
+    channels: NodeRedisVariadicArgument,
+    listener: NodeRedisPubSubListener<T>,
+    bufferMode?: T,
+  ): Promise<void> {
+    await this.pubSub().subscribe(channels, listener, bufferMode)
+  }
+
+  async pSubscribe<T extends boolean = false>(
+    patterns: NodeRedisVariadicArgument,
+    listener: NodeRedisPubSubListener<T>,
+    bufferMode?: T,
+  ): Promise<void> {
+    await this.pubSub().pSubscribe(patterns, listener, bufferMode)
+  }
+
+  async unsubscribe<T extends boolean = false>(
+    channels?: NodeRedisVariadicArgument,
+    listener?: NodeRedisPubSubListener<T>,
+    bufferMode?: T,
+  ): Promise<void> {
+    await this.pubSubClient?.unsubscribe(channels, listener, bufferMode)
+    this.releasePubSub()
+  }
+
+  async pUnsubscribe<T extends boolean = false>(
+    patterns?: NodeRedisVariadicArgument,
+    listener?: NodeRedisPubSubListener<T>,
+    bufferMode?: T,
+  ): Promise<void> {
+    await this.pubSubClient?.pUnsubscribe(patterns, listener, bufferMode)
+    this.releasePubSub()
+  }
+
+  /**
+   * Subscribe to shard channels on the owner of the first one's slot; one of
+   * another slot rejects the call with the server's `CROSSSLOT`.
+   */
+  async sSubscribe<T extends boolean = false>(
+    channels: NodeRedisVariadicArgument,
+    listener: NodeRedisPubSubListener<T>,
+    bufferMode?: T,
+  ): Promise<void> {
+    const { id } = this.shardChannelOwner(channels)
+    let client = this.shardPubSubClients.get(id)
+    if (!client) {
+      client = this.openNodeClient(id, { readonly: false })
+      client.on('__MOVED', (moved: Map<string, PubSubListeners>) =>
+        this.resubscribeMoved(moved),
+      )
+      this.shardPubSubClients.set(id, client)
+    }
+    await client.sSubscribe(channels, listener, bufferMode)
+  }
+
+  async sUnsubscribe<T extends boolean = false>(
+    channels: NodeRedisVariadicArgument,
+    listener?: NodeRedisPubSubListener<T>,
+    bufferMode?: T,
+  ): Promise<void> {
+    const { id } = this.shardChannelOwner(channels)
+    const client = this.shardPubSubClients.get(id)
+    if (!client) {
+      return
+    }
+    await client.sUnsubscribe(channels, listener, bufferMode)
+    if (!client.isPubSubActive && this.shardPubSubClients.get(id) === client) {
+      this.shardPubSubClients.delete(id)
+      client.destroy()
+    }
+  }
+
+  // node-redis' other spelling of each.
+  readonly SUBSCRIBE = this.subscribe
+  readonly UNSUBSCRIBE = this.unsubscribe
+  readonly PSUBSCRIBE = this.pSubscribe
+  readonly PUNSUBSCRIBE = this.pUnsubscribe
+  readonly SSUBSCRIBE = this.sSubscribe
+  readonly SUNSUBSCRIBE = this.sUnsubscribe
+
+  private pubSub(): NodeRedisMockClient {
+    this.pubSubClient ??= this.openNodeClient(this.masters[0].id, {
+      readonly: false,
+    })
+    return this.pubSubClient
+  }
+
+  private releasePubSub(): void {
+    const client = this.pubSubClient
+    if (client && !client.isPubSubActive) {
+      this.pubSubClient = undefined
+      client.destroy()
+    }
+  }
+
+  private shardChannelOwner(
+    channels: NodeRedisVariadicArgument,
+  ): RedisClusterNode {
+    const first = isArgumentList(channels) ? channels[0] : channels
+    return this.slotOwner(nodeRedisKeySlot(toBuffer(first)))
+  }
+
+  /** Shard channels a reconnecting client found on another node by now. */
+  private resubscribeMoved(moved: Map<string, PubSubListeners>): void {
+    const report = (err: unknown) => this.emitError('error', err)
+    for (const [channel, { strings, buffers }] of moved) {
+      for (const listener of buffers) {
+        this.sSubscribe(channel, listener, true).catch(report)
+      }
+      for (const listener of strings) {
+        this.sSubscribe(channel, listener).catch(report)
+      }
+    }
+  }
+
+  protected async run(
     args: NodeRedisCommandArgument[],
     firstKey?: NodeRedisCommandArgument,
-  ): Promise<RedisValue> {
-    return this.runRouted(args, firstKey)
-  }
-
-  private async runRouted(
-    args: NodeRedisCommandArgument[],
-    firstKey: NodeRedisCommandArgument | undefined,
+    isReadonly?: boolean,
   ): Promise<RedisValue> {
     // DELIBERATE DEVIATION: a command on a closed cluster throws
     // ClientClosedError here, where real node-redis v6 throws an internal
@@ -2623,9 +3174,11 @@ export class NodeRedisMockCluster extends CommandRunner {
     // upstream crash, not a contract, and reproducing it would only teach
     // callers to catch a TypeError. Everything else about the cluster close
     // path follows real node-redis exactly; see the note above quit().
-    const session = this.sessionForCommand(args, firstKey)
-    let value = await this.runOnNode(session, () =>
-      this.runOnSessionSynced(session, args),
+    const client = await this.nodeClient(
+      this.nodeForCommand(args, firstKey, isReadonly),
+    )
+    let value = await client._runOnConnection(session =>
+      this.runSynced(session, () => runOnSession(session, args)),
     )
     // node-redis' `_execute` follows `-ASK slot host:port` (a key of a slot
     // being resharded is already on the target): ASKING then the command on
@@ -2638,29 +3191,18 @@ export class NodeRedisMockCluster extends CommandRunner {
       redirections++
     ) {
       const address = value.message.slice(value.message.lastIndexOf(' ') + 1)
-      const target = this.masterPipelines.find(
-        node => `${node.host}:${node.port}` === address,
-      )
+      const target = this.masters.find(node => node.address === address)
       if (!target) {
         throw new Error(`Cannot find node ${address}`)
       }
-      const targetSession = this.sessionFor(target.id)
-      value = await this.runOnNode(targetSession, async () => {
-        await this.syncProtocol(targetSession)
-        await runOnSession(targetSession, ['ASKING'], this.closed)
-        return this.runOnSessionSynced(targetSession, args)
+      const targetClient = await this.nodeClient(target)
+      value = await targetClient._runOnConnection(async session => {
+        await this.syncProtocol(session)
+        await runOnSession(session, ['ASKING'])
+        return this.runSynced(session, () => runOnSession(session, args))
       })
     }
     return value
-  }
-
-  private runOnSessionSynced(
-    session: ClientSession,
-    args: NodeRedisCommandArgument[],
-  ): Promise<RedisValue> {
-    return this.runSynced(session, () =>
-      runOnSession(session, args, this.closed),
-    )
   }
 
   /** Run one command on `session` at {@link clientRespVersion}, following it if it moves the protocol. */
@@ -2689,49 +3231,16 @@ export class NodeRedisMockCluster extends CommandRunner {
   }
 
   /**
-   * Run `fn` on `session` after every unit of work issued earlier on that node
-   * settles. Real node-redis has one connection per node and writes a whole
-   * `MULTI … EXEC` as one batch on it, so nothing issued alongside a
-   * transaction lands inside it; the facade's span is several awaited steps,
-   * so the commands routed to that node (and the protocol sync before them)
-   * queue behind it here instead. Like that connection, a parked blocking
-   * command holds the node for this client until it is answered; a
-   * {@link duplicate} has its own sessions, so it is not held.
-   */
-  private runOnNode<T>(
-    session: ClientSession,
-    fn: () => Promise<T>,
-  ): Promise<T> {
-    const previous = this.nodeLocks.get(session) ?? Promise.resolve()
-    const connection = this.connections.get(session)
-    const run = () => (connection ? connection.run(fn) : fn())
-    const result = previous.then(run, run)
-    this.nodeLocks.set(
-      session,
-      result.then(
-        () => undefined,
-        () => undefined,
-      ),
-    )
-    return result
-  }
-
-  /**
-   * Bring `session` up to {@link clientRespVersion} before it serves a command
-   * — the facade's stand-in for the RESP handshake node-redis performs on every
-   * node connection it opens. Done lazily, on the node's next command, which is
-   * indistinguishable from doing it eagerly: a session that has not run a
-   * command has not produced a reply to mis-shape.
+   * Bring `session` up to {@link clientRespVersion}, which a `HELLO` may have
+   * moved, before it serves a command. Done lazily, on the node's next command,
+   * which is indistinguishable from doing it eagerly: a session that has not
+   * run a command has not produced a reply to mis-shape.
    */
   private async syncProtocol(session: ClientSession): Promise<void> {
     if (session.protocolVersion === this.clientRespVersion) {
       return
     }
-    await runOnSession(
-      session,
-      ['HELLO', String(this.clientRespVersion)],
-      this.closed,
-    )
+    await runOnSession(session, ['HELLO', String(this.clientRespVersion)])
   }
 
   // A real `RedisCluster` closes on completely different terms from a single
@@ -2748,72 +3257,85 @@ export class NodeRedisMockCluster extends CommandRunner {
   //  - quit()/disconnect()/destroy() all resolve `undefined` — the cluster's
   //    quit() returns `#destroy()`'s promise, not the standalone client's 'OK'.
   //
-  // quit()/disconnect() stay async to match node-redis' signatures, but this
-  // teardown is fully synchronous (no push-drain loop to await) — unlike the
-  // standalone client, whose teardown awaits its pub/sub drain.
+  // Each close closes every node's client (the pub/sub ones too) the same way,
+  // so a quit() lets the commands already sent finish.
 
-  async quit(): Promise<void> {
-    await this.closeAsync()
+  quit(): Promise<void> {
+    return this.closeClients(client => client.quit())
   }
 
   /** node-redis 5+'s `close()`: the same close as {@link quit}. */
-  async close(): Promise<void> {
-    await this.closeAsync()
+  close(): Promise<void> {
+    return this.closeClients(client => client.close())
   }
 
-  async disconnect(): Promise<void> {
-    await this.closeAsync(true)
+  disconnect(): Promise<void> {
+    return this.closeClients(client => client.disconnect())
   }
 
   /** Synchronous in real node-redis too, so it emits in-line. */
   destroy(): void {
-    this.teardown(true)
+    this.closed = true
+    for (const client of this.allClients()) {
+      try {
+        client.destroy()
+      } catch {
+        // That node's client was closed already.
+      }
+    }
+    this.releaseNodes()
     this.emit('disconnect')
   }
 
   /**
-   * Real quit()/disconnect() run `#destroy()`, which tears down synchronously
-   * but emits 'disconnect' only after `await Promise.allSettled(...)` — so the
-   * caller never sees the event before the call returns, and always sees it
-   * before the returned promise settles. The await reproduces that ordering.
+   * node-redis' `#destroy()`: closes every client at once but emits
+   * 'disconnect' only after `await Promise.allSettled(...)` — so the caller
+   * never sees the event before the call returns, and always sees it before
+   * the returned promise settles.
    */
-  private async closeAsync(flush = false): Promise<void> {
-    this.teardown(flush)
-    await Promise.allSettled([])
+  private async closeClients(
+    close: (client: NodeRedisMockClient) => Promise<unknown>,
+  ): Promise<void> {
+    this.closed = true
+    // `async`, since closing a closed client may throw.
+    await Promise.allSettled(this.allClients().map(async c => close(c)))
+    this.releaseNodes()
     this.emit('disconnect')
   }
 
-  private teardown(flush: boolean): void {
-    if (this.closed) {
+  private allClients(): NodeRedisMockClient[] {
+    return [
+      ...this.nodeClients.values(),
+      ...this.shardPubSubClients.values(),
+      ...(this.pubSubClient ? [this.pubSubClient] : []),
+    ]
+  }
+
+  /** Stop the nodes, if this client built them; a duplicate leaves them be. */
+  private releaseNodes(): void {
+    if (!this.ownsNodes || this.nodesReleased) {
       return
     }
-    this.closed = true
-    this.flushed = flush
-    for (const session of this.sessions.values()) {
-      session.close()
-    }
-    this.sessions.clear()
-    // Per-connection state goes back to its handshake default alongside the
-    // sessions it belongs to.
-    this.clientRespVersion = this.resp
-    if (!this.ownsNodes) {
-      // A duplicate: the nodes, their state and links are the creator's.
-      return
-    }
+    this.nodesReleased = true
     for (const link of this.replicationLinks) {
       link.close()
     }
-    // Close each master's state to clear its active-expiry timer. (Replicas are
-    // built with expiry disabled, so only masters arm one.)
-    for (const node of this.masterPipelines) {
+    // Clears each state's active-expiry timer. (Replicas are built with expiry
+    // disabled, so only masters arm one.)
+    for (const node of this.pipelines) {
       node.state.close()
     }
   }
 
   /**
-   * Resolve (and cache) a session on the master that owns the slot for the
-   * command's keys. A keyless command runs on `firstKey`'s slot owner when
-   * {@link sendCommand} names one, else on the first master.
+   * The master that owns the slot of the command's keys. A keyless command
+   * runs on `firstKey`'s slot owner when {@link sendCommand} names one, else on
+   * the first master. With `useReplicas` a read-only command takes the next
+   * node of the shard ({@link getSlotRandomNode}).
+   *
+   * The slot is node-redis' own ({@link nodeRedisKeySlot}): for the few keys it
+   * hashes unlike the server the command lands on the wrong master and rejects
+   * with its `MOVED`, as node-redis' does once it runs out of redirections.
    *
    * There is deliberately no client-side rejection here. A key set spanning
    * slots gives `-1`, which owns no node and falls through to the first master;
@@ -2825,31 +3347,29 @@ export class NodeRedisMockCluster extends CommandRunner {
    * patterns that may resolve to another slot with `BY option of SORT denied
    * in Cluster mode …` rather than `CROSSSLOT`.
    *
-   * KNOWN LIMITATION — pub/sub is not supported through this cluster facade.
-   * It exposes no subscribe API, and a raw `sendCommand(['SUBSCRIBE', …])` puts
-   * the cached session for its node into subscriber mode for good: every later
-   * command on that node is then refused with `ERR Can't execute …`. Because
-   * `SUBSCRIBE` has no keys it lands on `masters[0]`, which also serves every
-   * keyless command and the first slot range, so the blast radius is wide.
-   * Fixing it properly means what the standalone client already does — a
-   * dedicated pub/sub session plus a push-drain loop ({@link
-   * NodeRedisMockClient.ensurePubSub}) — which is a feature, not a routing
-   * change. Use {@link NodeRedisMockClient} for pub/sub.
+   * A raw `sendCommand(['SUBSCRIBE', …])` still puts that node's connection
+   * into subscriber mode for good; {@link subscribe} has its own.
    */
-  private sessionForCommand(
+  private nodeForCommand(
     args: NodeRedisCommandArgument[],
     firstKey?: NodeRedisCommandArgument,
-  ): ClientSession {
+    isReadonly?: boolean,
+  ): Pick<NodeRedisMockClusterNode, 'id'> {
     const keys = this.routingKeys(args)
-    const slot = this.topology.calculateSlotForKeys(
-      keys.length === 0 && firstKey !== undefined ? [toBuffer(firstKey)] : keys,
-    )
-    const owner =
-      slot === null
-        ? this.masterPipelines[0]
-        : (this.topology.getSlotOwner(slot) ?? this.masterPipelines[0])
+    const routing =
+      keys.length === 0 && firstKey !== undefined ? [toBuffer(firstKey)] : keys
+    if (
+      routing.length === 0 ||
+      this.topology.calculateSlotForKeys(routing) === -1
+    ) {
+      return this.masters[0]
+    }
+    const slot = nodeRedisKeySlot(routing[0])
+    return isReadonly ? this.getSlotRandomNode(slot) : this.slotOwner(slot)
+  }
 
-    return this.sessionFor(owner.id)
+  private slotOwner(slot: number): RedisClusterNode {
+    return this.topology.getSlotOwner(slot) ?? this.topology.nodes[0]
   }
 
   /**
@@ -2893,7 +3413,7 @@ export class NodeRedisMockCluster extends CommandRunner {
     }
     const [name, ...rest] = encoded
     try {
-      return this.masterPipelines[0].executor.plan(name, rest).keys
+      return this.pipelines[0].executor.plan(name, rest).keys
     } catch (err) {
       if (err instanceof RedisCommandError) {
         return []
@@ -2902,71 +3422,50 @@ export class NodeRedisMockCluster extends CommandRunner {
     }
   }
 
-  private sessionFor(nodeId: string): ClientSession {
-    const existing = this.sessions.get(nodeId)
-    if (existing) {
-      return existing
+  private clientFor(nodeId: string): NodeRedisMockClient {
+    let client = this.nodeClients.get(nodeId)
+    if (!client) {
+      client = this.openNodeClient(nodeId)
+      this.nodeClients.set(nodeId, client)
     }
-    const node = this.masterPipelines.find(master => master.id === nodeId)
-    if (!node) {
-      throw new Error(`No master pipeline for cluster node ${nodeId}`)
-    }
-    if (this.closedNodes.has(nodeId)) {
-      throw clientClosedError()
-    }
-    const connection = new FacadeConnection()
-    const session: ClientSession = new ClientSession({
-      server: node.state,
-      executor: node.executor,
-      nodeRole: node.role,
-      closeConnection: () => {
-        const error = socketClosedError()
-        connection.close(error, () => this.onNodeConnectionLost(node, error))
-        session.close()
-      },
-    })
-    this.connections.set(session, connection)
-    this.sessions.set(nodeId, session)
-    return session
+    return client
   }
 
   /**
-   * The server closed the connection to `node`. As with node-redis' node
-   * clients, the cluster client stays open and reports it as `'node-error'`:
-   * the node's next command opens a new connection (`'node-reconnecting'`),
-   * or, when the `reconnectStrategy` gives up, finds the node's client closed.
-   * Returns the error the commands lost with the connection reject with.
+   * node-redis' `#createClient(node)`: a client on that node, whose lost
+   * connection this client reports as `'node-error'` and
+   * `'node-reconnecting'` while it stays open itself. When the
+   * `reconnectStrategy` gives up, only that node's client is closed.
    */
-  private onNodeConnectionLost(node: ClusterNodePipeline, error: Error): Error {
+  private openNodeClient(
+    nodeId: string,
+    { readonly }: { readonly?: boolean } = {},
+  ): NodeRedisMockClient {
     if (this.closed) {
-      return this.flushed ? disconnectsClientError() : error
+      throw clientClosedError()
     }
-    this.sessions.delete(node.id)
-    if (node === this.masterPipelines[0]) {
-      // The connection a keyless HELLO moved; the next one negotiates anew.
-      this.clientRespVersion = this.resp
+    const node = this.pipelines.find(({ id }) => id === nodeId)
+    if (!node) {
+      throw new Error(`No pipeline for cluster node ${nodeId}`)
     }
+    const client = new NodeRedisMockClient({
+      state: node.state,
+      executor: node.executor,
+      nodeRole: node.role,
+      readonly: readonly ?? node.role === 'replica',
+      RESP: this.resp,
+      socket: this.socketOptions,
+    })
     const info = { host: node.host, port: node.port }
-    const report = (err: unknown) => this.emitError('node-error', err, info)
-    report(error)
-    if (this.closed) {
-      // Closed by a listener.
-      return this.flushed ? disconnectsClientError() : error
-    }
-    if (shouldReconnect(this.socketOptions?.reconnectStrategy, error, report)) {
-      this.emit('node-reconnecting', info)
-      return error
-    }
-    this.closedNodes.add(node.id)
-    // What a listener issued before the strategy gave up has not run yet.
-    const issued = this.sessions.get(node.id)
-    if (issued) {
-      this.sessions.delete(node.id)
-      this.connections.get(issued)?.close(clientClosedError(), noop)
-      issued.close()
-    }
-    report(error)
-    return error
+    client.on('error', (err: unknown) => {
+      if (this.nodeClients.get(this.masters[0].id) === client) {
+        // The connection a keyless HELLO moved; the next one negotiates anew.
+        this.clientRespVersion = this.resp
+      }
+      this.emitError('node-error', err, info)
+    })
+    client.on('reconnecting', () => this.emit('node-reconnecting', info))
+    return client
   }
 }
 
@@ -2984,9 +3483,8 @@ export class NodeRedisMockCluster extends CommandRunner {
 async function runTransactionSpan(
   session: ClientSession,
   queued: readonly NodeRedisCommandArgument[][],
-  closed: boolean,
 ): Promise<TransactionSpan> {
-  await runOnSession(session, ['MULTI'], closed)
+  await runOnSession(session, ['MULTI'])
   let queueError: RedisErrorValue | undefined
   let encodeError: unknown
   const written: NodeRedisCommandArgument[][] = []
@@ -2999,13 +3497,13 @@ async function runTransactionSpan(
       continue
     }
     written.push(args)
-    const reply = await runEncoded(session, encoded, closed)
+    const reply = await runEncoded(session, encoded)
     if (reply.kind === 'error') {
       queueError ??= reply
     }
   }
   const before = session.protocolVersion
-  const value = await runOnSession(session, ['EXEC'], closed)
+  const value = await runOnSession(session, ['EXEC'])
   return {
     value,
     queueError,
@@ -3030,9 +3528,8 @@ async function runTransactionSpan(
  */
 async function issuePipeline(
   queued: readonly NodeRedisCommandArgument[][],
-  issue: <T>(
-    run: (session: ClientSession, closed: boolean) => Promise<T>,
-  ) => Promise<T>,
+  issue: <T>(run: (session: ClientSession) => Promise<T>) => Promise<T>,
+  typeMapping: NodeRedisTypeMapping | undefined,
 ): Promise<NodeRedisReply[]> {
   // Stays empty when the write itself is rejected: then nothing is sent.
   const encoded: (Buffer[] | undefined)[] = []
@@ -3051,14 +3548,19 @@ async function issuePipeline(
     }
   })
   const replies = queued.map((_, index) =>
-    issue(async (session, closed) => {
+    issue(async session => {
       const command = encoded[index]
       if (!command) {
         return null // `written` rejects the call.
       }
-      const value = await runEncoded(session, command, closed)
+      const value = await runEncoded(session, command)
       // Read here: a later HELLO of the same pipeline moves the version.
-      return decodeReply(value, session.protocolVersion, session.server.profile)
+      return decodeReply(
+        value,
+        session.protocolVersion,
+        session.server.profile,
+        typeMapping,
+      )
     }),
   )
   const [, decoded] = await Promise.all([written, Promise.all(replies)])
@@ -3067,9 +3569,9 @@ async function issuePipeline(
 
 /**
  * Execute a tokenised command on a session and return its raw {@link RedisValue}
- * (callers decode it to the node-redis-correct shape). Throws when the client is
- * closed. A multi-target (UN)SUBSCRIBE's value is its first confirmation;
- * messages never flow here (pub/sub uses the dedicated push-draining session).
+ * (callers decode it to the node-redis-correct shape). A multi-target
+ * (UN)SUBSCRIBE's value is its first confirmation; messages never flow here
+ * (pub/sub uses the dedicated push-draining session).
  *
  * Runs the reply's `afterReply` step, as the wire does. Nothing reads the push
  * queue of a non-pub/sub session, so `sendCommand(['MONITOR'])` resolves `OK`
@@ -3087,19 +3589,15 @@ function isAskReply(
 async function runOnSession(
   session: ClientSession,
   args: NodeRedisCommandArgument[],
-  closed: boolean,
 ): Promise<RedisValue> {
-  assertSessionOpen(closed)
-  return runEncoded(session, encodeArguments(args), closed)
+  return runEncoded(session, encodeArguments(args))
 }
 
 /** {@link runOnSession} for a command already through {@link encodeArguments}. */
 async function runEncoded(
   session: ClientSession,
   [name, ...rest]: Buffer[],
-  closed: boolean,
 ): Promise<RedisValue> {
-  assertSessionOpen(closed)
   const result = await session.execute(name, rest)
   result.options?.afterReply?.()
   const { close, disconnect, omitReply, dropOutput, incomplete } =
@@ -3113,14 +3611,6 @@ async function runEncoded(
     throw socketClosedError()
   }
   return result.value
-}
-
-function assertSessionOpen(closed: boolean): void {
-  if (closed) {
-    // Real node-redis rejects a command on a closed client with this exact
-    // error, same as it does a redundant quit()/disconnect()/destroy().
-    throw clientClosedError()
-  }
 }
 
 /** The command's arguments as node-redis' encoder takes them (name at 0). */
@@ -3153,6 +3643,27 @@ function toBuffer(arg: NodeRedisCommandArgument, index = 0): Buffer {
     )
   }
   return Buffer.from(arg)
+}
+
+/** Run a pub/sub command; the server refusing it rejects, as node-redis. */
+async function runPubSub(
+  session: ClientSession,
+  args: NodeRedisCommandArgument[],
+): Promise<void> {
+  const reply = await runOnSession(session, args)
+  if (reply.kind === 'error') {
+    throw new (redisErrors().SimpleError)(redisErrorText(reply))
+  }
+}
+
+/**
+ * node-redis rejects a command whose `abortSignal` is aborted before it is
+ * written. The facade writes at once, so only one aborted beforehand counts.
+ */
+function assertNotAborted(options: NodeRedisCommandOptions | undefined): void {
+  if (options?.abortSignal?.aborted) {
+    throw new (redisErrors().AbortError)()
+  }
 }
 
 /** The set a listener registered with `bufferMode` belongs to. */
@@ -3223,6 +3734,43 @@ function pubSubName(name: NodeRedisCommandArgument): string {
 // argument list the real client would. Values pass through untouched except
 // numbers, which node-redis stringifies; anything else non-string reaches
 // toBuffer(), which rejects it as node-redis' encoder does.
+
+type CommandMethod = (...args: unknown[]) => unknown
+
+/** The hand-written method `prototype` has for the command, if any. */
+function curatedMethod(
+  prototype: object,
+  name: string,
+): CommandMethod | undefined {
+  const method: unknown = Object.getOwnPropertyDescriptor(
+    prototype,
+    name,
+  )?.value
+  return typeof method === 'function' ? (method as CommandMethod) : undefined
+}
+
+/**
+ * The arguments of a curated method in node-redis' own signature, so that
+ * node-redis' parser takes them, or `undefined` for a form only the curated
+ * method knows. The facade's extras are the rest arguments of the variadic
+ * methods (`sAdd(key, 'a', 'b')`) and `set()`'s raw trailing ones (`set(key,
+ * value, 'EX', '10')`).
+ */
+function nodeRedisForm(name: string, args: unknown[]): unknown[] | undefined {
+  switch (name) {
+    case 'del':
+    case 'exists':
+      return args.length > 1 ? [args.flat()] : args
+    case 'lPush':
+    case 'rPush':
+    case 'sAdd':
+      return args.length > 2 ? [args[0], args.slice(1).flat()] : args
+    case 'set':
+      return args.slice(2).some(isPlainKey) ? undefined : args
+    default:
+      return args
+  }
+}
 
 function isArgumentList(
   value: unknown,
@@ -3558,7 +4106,16 @@ function decodeReply(
   value: RedisValue,
   respVersion: RespVersion,
   profile: CompatibilityProfile,
+  typeMapping?: NodeRedisTypeMapping,
 ): NodeRedisReply {
+  if (typeMapping) {
+    return decodeWithTypeMapping(
+      nodeRedisCommandSet(requireRedis())?.Decoder,
+      value,
+      { version: respVersion, profile },
+      typeMapping,
+    ) as NodeRedisReply
+  }
   return decodeRedisValue(value, {
     ...NODE_REDIS_DECODE_OPTIONS,
     version: respVersion,

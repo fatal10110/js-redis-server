@@ -324,10 +324,9 @@ Three flavours, depending on which client you want to look like:
 
 How far each one goes is measured by this repo's integration suites, which
 also run against the socketless clients (`npm run test:integration:socketless`).
-`createIoredisMock` passes the whole ioredis suite. The node-redis facade covers
-a much smaller surface. The methods, signatures and argument forms it does not
-support yet are listed in
-[`tests-integration/socketless/known-gaps.ts`](../tests-integration/socketless/known-gaps.ts).
+`createIoredisMock` passes the whole ioredis suite, and `createNodeRedisMock`
+the node-redis one, except for the files that need a TCP port of their own
+([`tests-integration/socketless/known-gaps.ts`](../tests-integration/socketless/known-gaps.ts)).
 
 All three take the same `compatibility` option as `createRedisMock()`, for a
 standalone server or a cluster: `createIoredisMock({ compatibility: 'redis-6.2' })`.
@@ -461,15 +460,15 @@ spellings (`zScore`, `ZSCORE`), builds its arguments with that command's
 `parseCommand` and shapes the reply with its `transformReply` for the client's
 configured `RESP`, just as `RedisClient` does, so `zScore()` is a number,
 `xRange()` a list of `{ id, message }` and `hScan()` `{ cursor, entries }` at
-either protocol. A few dozen methods stay hand-written (`get`, `set`, `del`,
-`mSet`, `hSet`, `zAdd`, `zRange`, `eval`, pub/sub, `watch`, `multi`, ...), as do
-node-redis' client methods `select()` (it resolves `undefined` and is selected
-again after a reconnect) and `close()`. `sendCommand()` is the generic escape
-hatch, which decodes replies to native JS. With `redis` absent, or on node-redis
-4, only the hand-written methods exist. The generated methods are typed loosely
-(`(...args: any[]) => Promise<any>`); cast the client to `RedisClientType` for
-node-redis' own signatures. `withTypeMapping()`, the scan iterators and sharded
-pub/sub (`sSubscribe`) are not modelled.
+either protocol, and malformed arguments fail with node-redis' own errors. The
+client methods that are not commands are hand-written: pub/sub, `watch`,
+`multi`, `close()`, `select()` (it resolves `undefined` and is selected again
+after a reconnect), the scan iterators and so on. `sendCommand()` is the generic
+escape hatch, which decodes replies to native JS. With `redis` absent, or on
+node-redis 4, only a few dozen hand-written command methods exist (`get`, `set`,
+`del`, `mSet`, `hSet`, `zAdd`, `zRange`, `eval`, ...). The generated methods are
+typed loosely (`(...args: any[]) => Promise<any>`); cast the client to
+`RedisClientType` for node-redis' own signatures.
 
 ```typescript
 import { createNodeRedisMock } from 'js-redis-server'
@@ -499,7 +498,26 @@ const resp2 = await createNodeRedisMock({ RESP: 2 })
 await resp2.sendCommand(['ZSCORE', 'z', 'm']) // '2.5' (RESP3: 2.5)
 ```
 
-The hand-written methods take node-redis' argument forms
+`withTypeMapping()` and `withCommandOptions()` return a view of the client, as
+node-redis' do: the same connection and state, with other command options.
+Replies then go through node-redis' own decoder. `commandOptions` sets the
+defaults, and `sendCommand(args, options)` takes them for one call. An
+`abortSignal` that is already aborted rejects the command with `AbortError`;
+`timeout` and `asap` are accepted and change nothing, since no command waits to
+be written:
+
+```typescript
+import { RESP_TYPES } from 'redis'
+
+const binary = client.withTypeMapping({ [RESP_TYPES.BLOB_STRING]: Buffer })
+await binary.get('k') // <Buffer 76>
+
+for await (const keys of client.scanIterator({ MATCH: 'user:*' })) {
+  // one array of keys per SCAN reply; also hScanIterator, sScanIterator, ...
+}
+```
+
+The commands take node-redis' argument forms
 ([#490](https://github.com/fatal10110/js-redis-server/issues/490)) and send the
 argument list node-redis would: an array for the variadic ones (`sAdd(key,
 ['a', 'b'])`, `del`, `exists`, `lPush`, `rPush`, `watch`, `subscribe`,
@@ -511,7 +529,8 @@ GT, CH })` and weighted `zUnionStore(dest, [{ key, weight }], { AGGREGATE })`.
 `unsubscribe(channel, listener)` removes just that listener, and unsubscribes
 the channel only once it has none left. The pub/sub methods take node-redis'
 last argument, `bufferMode`: `subscribe(channel, listener, true)` delivers the
-message and the channel as `Buffer`s.
+message and the channel as `Buffer`s. `sSubscribe()` / `sUnsubscribe()` do the
+same for shard channels (Redis 7.0+).
 Like node-redis, `mSet()` does not stringify numbers: a number key or value
 rejects with the encoder's `"arguments[N]" must be of type "string | Buffer",
 got number instead.` (`set()` and `hSet()` values do accept numbers). Inside
@@ -626,7 +645,8 @@ terms: `quit()` / `disconnect()` / `destroy()` all resolve `undefined`, they
 emit `'disconnect'` (never `'end'`) once per close *call* — after `quit()` and
 `disconnect()` return but before their promise settles, and in-line from the
 synchronous `destroy()` — and a redundant close is a silent no-op rather than a
-throw. The one deliberate deviation is that a
+throw. `quit()` closes each node's client gracefully, so commands already sent
+finish first, a blocked one included. The one deliberate deviation is that a
 command issued on a closed cluster throws `ClientClosedError`, where real
 node-redis v6 crashes with an internal `TypeError` from its own reset slot map.
 
@@ -634,17 +654,16 @@ Pass `cluster` for a cluster facade; keyed commands route by slot in-process.
 Routing keys come from `CommandExecutor.plan()` — the same extraction
 `ClusterPolicy` uses — so multi-key commands (`MSET`, `RENAME`), numkeys-prefixed
 ones (`EVAL`, `ZUNIONSTORE`) and STORE targets all reach the right node, and a
-key set spanning slots is refused with `CROSSSLOT`. The facade routes by the
-server's own slot, so unlike real node-redis it reaches the owner of a key
-whose first hash tag is empty (see [Cluster mocks](#cluster-mocks)).
+key set spanning slots is refused with `CROSSSLOT`. A key whose first hash tag is
+empty can fail with `MOVED`, as in node-redis, which hashes it unlike the server
+(see [Cluster mocks](#cluster-mocks)).
 
 The cluster facade has node-redis' cluster surface too:
 `sendCommand(firstKey, isReadonly, args)` (a keyed command runs on the owner
 of its own keys, where a real client following `MOVED` ends up; a keyless one
 on `firstKey`'s owner), `masters` (`{ id, host, port, address, readonly }`
 nodes, at synthetic ports from 7000 that nothing listens on), `slots` (16384
-`{ master }` shards; node-redis adds `replicas` only with `useReplicas`),
-`isOpen`, `close()`, `multi(routing?)` (the transaction runs on the owner of
+`{ master }` shards), `nodeByAddress`, `nodeClient(node)`, `isOpen`, `close()`, `multi(routing?)` (the transaction runs on the owner of
 `routing`, else of the first queued command's key), and a synchronous
 `duplicate()`: a second client on the same nodes
 and keyspace with its own connection per node, whose close leaves the nodes to
@@ -663,8 +682,23 @@ const second = cluster.duplicate() // same keyspace, own connections
 await second.get('alpha') // '1'
 await second.quit()
 
+// One node: another node's keys are MOVED there. It is the connection the
+// cluster client itself uses; duplicate() it for one of its own.
+const node = await cluster.nodeClient(cluster.masters[0])
+await node.info('clients')
+
 await cluster.quit()
 ```
+
+`cluster: { masters: 3, replicas: 1, useReplicas: true }` is node-redis'
+`useReplicas`: `replicas`, `nodeByAddress` and the `replicas` of each `slots`
+shard then list the replicas, and read-only commands go to the nodes of a shard
+in turn. As in node-redis they are hidden without it.
+
+`subscribe()`, `pSubscribe()` and `sSubscribe()` work on the cluster facade too,
+each on connections of their own as in node-redis: one for channels and patterns
+(`pubSubNode`) and one per master for the shard channels of its slots. They
+subscribe again after a reconnect, on the new owner if the slot moved meanwhile.
 
 #### When the server closes the connection
 

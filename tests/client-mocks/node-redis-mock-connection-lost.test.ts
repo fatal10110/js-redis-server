@@ -471,6 +471,24 @@ describe('node-redis mock: the server closes the connection', () => {
       assert.deepStrictEqual(events, [...LOST, 'reconnecting [open]', 'end []'])
     })
 
+    // By then node-redis has rejected what was lost, and it goes on.
+    test('destroy() from the reconnectStrategy', async () => {
+      const { client, events } = await open({
+        socket: {
+          reconnectStrategy: () => {
+            client.destroy()
+            return 10
+          },
+        },
+      })
+      await assert.rejects(
+        client.sendCommand(['POST', 'x']),
+        SocketClosedUnexpectedlyError,
+      )
+      await settle()
+      assert.deepStrictEqual(events, [...LOST, 'end []', 'reconnecting []'])
+    })
+
     // Real node-redis' quit() never settles here: its QUIT goes to the closed
     // socket. The facade closes instead of hanging.
     test('quit() closes the client', async () => {
