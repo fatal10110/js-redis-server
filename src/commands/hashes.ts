@@ -1271,7 +1271,7 @@ export const hmgetCommand = defineCommand({
   flags: ['readonly', 'fast'],
   keys: args => [args.key],
   execute: (args, ctx) => {
-    return withExistingHash(
+    const reply = withExistingHash(
       ctx,
       args.key,
       () => array(args.fields.map(() => RedisValue.bulkString(null))),
@@ -1283,6 +1283,9 @@ export const hmgetCommand = defineCommand({
           }),
         ),
     )
+    // Valkey's HMGET deletes an empty hash (valkey@9.0.0 t_hash.c:1013).
+    ctx.db.dropEmptyHash(args.key)
+    return reply
   },
 })
 

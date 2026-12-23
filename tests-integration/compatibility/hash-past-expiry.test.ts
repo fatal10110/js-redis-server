@@ -226,6 +226,21 @@ describe(`hash fields given a past time (${testRunner.getBackendName()}, ${profi
       ])
     })
 
+    test('is deleted by HMGET, without an event', async () => {
+      const key = randomKey()
+      await expectEvents(key, [
+        [`HSETEX ${key} EX 0 FIELDS 1 f 1`, int(0), 'new'],
+        [`WATCH ${key}`, OK, ''],
+        [`HMGET ${key} f g`, `*2\r\n${NO_BULK}${NO_BULK}`, ''],
+        [`EXISTS ${key}`, int(0), ''],
+      ])
+      await expectReplies([
+        ['MULTI', OK],
+        [`EXISTS ${key}`, '+QUEUED\r\n'],
+        ['EXEC', `*1\r\n${int(0)}`],
+      ])
+    })
+
     test('can be copied, renamed and deleted', async () => {
       const key = await emptyHash()
       const [copy, renamed] = [`{${key}}copy`, `{${key}}renamed`]

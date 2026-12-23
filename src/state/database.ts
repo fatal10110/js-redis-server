@@ -299,7 +299,7 @@ export class RedisDatabase {
       this.emitPropagate(entry)
       return
     }
-    this.emitWrite(entry, options?.replicaEvents)
+    this.emitWrite(entry, options?.replicaEvents, isEmptyHash(overwritten))
     // No liveness check: a deadline already past is still announced, then
     // the key expires on its next access, exactly as in real Redis.
     if (options?.expireEvent && !options.keepTtl && expiresAt !== undefined) {
@@ -598,8 +598,7 @@ export class RedisDatabase {
       value: createValue(),
       access: newKeyAccess(this.clock.now()),
     }
-    const wasEmptyHash =
-      existing?.value.type === 'hash' && isEmptyCollection(existing.value)
+    const wasEmptyHash = isEmptyHash(existing)
 
     let dirty = false
     let committed = false
@@ -684,6 +683,14 @@ export class RedisDatabase {
       access: newKeyAccess(this.clock.now()),
     })
     this.unpropagated().announceNew(key)
+  }
+
+  /**
+   * Remove `key` if it is an empty hash ({@link addEmptyHash}), without an
+   * event: WATCH does not see it, and the replicas have no such key.
+   */
+  dropEmptyHash(key: Buffer): void {
+    if (isEmptyHash(this.getLiveEntry(key))) this.entries.delete(keyId(key))
   }
 
   updateHash<TResult>(
@@ -1400,6 +1407,11 @@ function swapMaps<TValue>(
 
 function isPastDeadline(entry: KeyspaceEntry, now: number): boolean {
   return entry.expiresAt !== undefined && entry.expiresAt <= now
+}
+
+// See `RedisDatabase.addEmptyHash`.
+function isEmptyHash(entry: KeyspaceEntry | null | undefined): boolean {
+  return entry?.value.type === 'hash' && isEmptyCollection(entry.value)
 }
 
 // A collection-typed value is "empty" when it holds no elements; a change that
