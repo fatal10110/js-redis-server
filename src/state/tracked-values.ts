@@ -1,3 +1,4 @@
+import type { ServerClock } from '../core/clock'
 import { addInt64, type Int64 } from '../core/int64'
 import type {
   RedisHashData,
@@ -93,6 +94,7 @@ export class TrackedHashData {
   constructor(
     private readonly hash: RedisHashData,
     private readonly tracker: KeyspaceMutationTracker,
+    private readonly clock: ServerClock,
     private readonly onFieldExpiry: (expiresAt: Int64) => void = () => {},
     private readonly mayHaveExpired: () => boolean = () => true,
   ) {}
@@ -114,7 +116,7 @@ export class TrackedHashData {
       return undefined
     }
 
-    if (isHashFieldExpired(entry)) {
+    if (isHashFieldExpired(entry, this.clock.now())) {
       this.hash.fields.delete(id)
       this.tracker.markChanged()
       return undefined
@@ -210,7 +212,7 @@ export class TrackedHashData {
       return update()
     } finally {
       this.ttlUpdate = undefined
-      settleHashMinExpire(this.hash, ttlUpdate.touched)
+      settleHashMinExpire(this.hash, ttlUpdate.touched, this.clock.now())
     }
   }
 
@@ -269,7 +271,7 @@ export class TrackedHashData {
   private deleteExpiredFields(): void {
     if (!this.mayHaveExpired()) return
 
-    const now = Date.now()
+    const now = this.clock.now()
     let deleted = false
 
     for (const [id, entry] of this.hash.fields) {
@@ -285,7 +287,7 @@ export class TrackedHashData {
   }
 }
 
-function isHashFieldExpired(field: RedisHashField, now = Date.now()): boolean {
+function isHashFieldExpired(field: RedisHashField, now: number): boolean {
   return field.expiresAt !== undefined && field.expiresAt <= now
 }
 

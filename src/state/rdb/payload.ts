@@ -203,9 +203,10 @@ export const DEFAULT_ENCODING_LIMITS: EncodingLimits = Object.freeze({
 export function createDumpPayload(
   value: StoredView<RedisDataValue>,
   format: RdbFormat,
+  now: number,
   limits: EncodingLimits = DEFAULT_ENCODING_LIMITS,
 ): Buffer {
-  const body = serializeValue(value, format, limits)
+  const body = serializeValue(value, format, now, limits)
   const version = Buffer.alloc(2)
   version.writeUInt16LE(format.version)
   const signed = Buffer.concat([body, version])
@@ -278,6 +279,7 @@ function typeKnown(type: number, format: RdbFormat): boolean {
 export function serializeValue(
   value: StoredView<RedisDataValue>,
   format: RdbFormat,
+  now: number,
   limits: EncodingLimits = DEFAULT_ENCODING_LIMITS,
 ): Buffer {
   const w = new RdbWriter()
@@ -295,7 +297,7 @@ export function serializeValue(
       writeZset(w, value, format)
       break
     case 'hash':
-      writeHash(w, value, format)
+      writeHash(w, value, format, now)
       break
     case 'stream':
       writeStream(w, value, format, limits)
@@ -316,9 +318,10 @@ export function serializeValue(
 export function savedObjectLength(
   value: StoredView<RedisDataValue>,
   format: RdbFormat,
+  now: number,
   limits: EncodingLimits = DEFAULT_ENCODING_LIMITS,
 ): number {
-  const payload = serializeValue(value, format, limits)
+  const payload = serializeValue(value, format, now, limits)
   const length = payload.length - 1
   if (value.type !== 'hash') return length
   switch (payload[0]) {
@@ -524,6 +527,7 @@ function writeHash(
   w: RdbWriter,
   hash: StoredView<RedisHashData>,
   format: RdbFormat,
+  now: number,
 ): void {
   const fields = Array.from(hash.fields.values())
   const encoding = hashEncoding(hash)
@@ -534,7 +538,7 @@ function writeHash(
       f.value,
       BigInt(f.expiresAt ?? 0),
     ])
-    w.byte(RDB_TYPE.HASH_LISTPACK_EX).millis(hashMinExpire(hash) ?? 0)
+    w.byte(RDB_TYPE.HASH_LISTPACK_EX).millis(hashMinExpire(hash, now) ?? 0)
     w.string(encodeListpack(elements))
     return
   }

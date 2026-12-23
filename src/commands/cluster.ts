@@ -83,7 +83,7 @@ export function createClusterCommand(localNodeId: string): CommandDefinition {
           return clusterShards(ctx.server)
         case 'nodes':
           expectClusterRestLength(args.rest, 'cluster|nodes')
-          return clusterNodes(topology, localNodeId)
+          return clusterNodes(topology, localNodeId, ctx.server.clock.now())
         case 'info':
           expectClusterRestLength(args.rest, 'cluster|info')
           return clusterInfo(topology, localNodeId, ctx.server.profile)
@@ -636,9 +636,16 @@ function clusterShards(server: RedisServerState): RedisResult {
 function clusterNodes(
   topology: RedisClusterTopology,
   localNodeId: string,
+  now: number,
 ): RedisResult {
   const lines = topology.nodes.map(node =>
-    formatNodeLine(node, localNodeId, topology.configEpoch(node), topology),
+    formatNodeLine(
+      node,
+      localNodeId,
+      topology.configEpoch(node),
+      topology,
+      now,
+    ),
   )
 
   return RedisResult.create(
@@ -651,12 +658,13 @@ function formatNodeLine(
   localNodeId: string,
   configEpoch: number,
   topology: RedisClusterTopology,
+  now: number,
 ): string {
   const connection = `${formatHostPort(node.host, node.port)}@${node.port + 10000}`
   const myself = node.id === localNodeId ? 'myself,' : ''
   const roleField =
     node.role === 'master' ? 'master -' : `slave ${node.masterId}`
-  const ping = `0 ${Date.now()}`
+  const ping = `0 ${now}`
   const slots =
     node.role === 'master'
       ? node.slots

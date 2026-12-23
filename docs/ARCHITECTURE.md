@@ -510,6 +510,13 @@ it. The view of a command defined with `noTouch: true` (`OBJECT`, `TTL`,
 `TYPE`, `EXISTS`), or run under `CLIENT NO-TOUCH` (except `TOUCH` itself), has
 no such set, and its lookups are no access.
 
+Every deadline, idle time and timestamp is read from the server's
+[`ServerClock`](../src/core/clock.ts) (`server.clock`, `db.clock`), one per server
+and shared by the nodes of a cluster: `Date.now()` plus the offset
+`mock.advanceTime()` / `setTime()` change. Waits with a timer (the park handler,
+`ClientPauseState`) subscribe with `onMove()` to set it again. ESLint refuses
+`Date.now()` elsewhere in `src/`, except where real time is meant.
+
 Key (and hash-field) expiration is handled by
 both an active sweep and a lazy fallback. `RedisServerState` runs a
 background active-expiry pass that sweeps every database under one turn of
@@ -850,8 +857,10 @@ beside it:
 
 The returned `RedisMock` exposes connection helpers (`addresses()`, `url`),
 `flush()` (→ `state.flushAllDatabases()` on every node), `reset()` (the same,
-plus the script cache and `resetConfig`), and `state`/`nodes` escape hatches.
-Both run under each server's turn (`state.runInTurn`).
+plus the script cache, `resetConfig`, `CLIENT PAUSE` and the clock),
+`advanceTime()` / `setTime()` (move the shared `ServerClock`, then sweep every
+node), and `state`/`nodes` escape hatches. All of them run under each server's
+turn (`state.runInTurn`).
 
 [`createInMemoryClient`](../src/in-memory-client.ts) returns an
 `InMemoryRedisClient` — a socketless client (the bespoke-client sibling of

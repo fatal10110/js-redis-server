@@ -36,14 +36,18 @@ function parseXaddId(spec: string, ctx: ParseContext): XaddId {
   return parseExactId(spec)
 }
 
-function resolveXaddId(id: XaddId, lastId: StreamId): StreamId {
-  if (id === '*') return nextAutoId(lastId)
+function resolveXaddId(
+  id: XaddId,
+  lastId: StreamId,
+  clockMs: number,
+): StreamId {
+  if (id === '*') return nextAutoId(lastId, clockMs)
   if (id.seq === null) return nextSeqForMs(id.ms, lastId)
   return { ms: id.ms, seq: id.seq }
 }
 
-function nextAutoId(lastId: StreamId): StreamId {
-  const now = BigInt(Date.now())
+function nextAutoId(lastId: StreamId, clockMs: number): StreamId {
+  const now = BigInt(clockMs)
   if (now > lastId.ms) return { ms: now, seq: 0n }
   if (lastId.seq < MAX_UINT64) return { ms: lastId.ms, seq: lastId.seq + 1n }
 
@@ -153,7 +157,7 @@ export const xaddCommand = defineCommand({
         throw errors.streamIdExhausted()
       }
 
-      const next = resolveXaddId(id, stream.lastId)
+      const next = resolveXaddId(id, stream.lastId, ctx.server.clock.now())
 
       // An id must be strictly greater than the stream's last id. lastId is
       // 0-0 for a brand-new stream and is retained even after XDEL empties the

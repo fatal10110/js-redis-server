@@ -99,7 +99,7 @@ describe('DUMP payloads of real servers', () => {
         const payload = Buffer.from(hex, 'hex')
         const value = load(payload, profile)
         assert.strictEqual(
-          createDumpPayload(value, format(profile)).toString('hex'),
+          createDumpPayload(value, format(profile), Date.now()).toString('hex'),
           hex,
         )
       })

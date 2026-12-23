@@ -1,8 +1,9 @@
-import type {
-  RedisClientSession,
-  RedisExecutionContext,
-  UnblockReason,
-  UnblockableCommand,
+import {
+  MAX_TIMER_DELAY_MS,
+  type RedisClientSession,
+  type RedisExecutionContext,
+  type UnblockReason,
+  type UnblockableCommand,
 } from '../core/redis-context'
 import type { CompatibilityProfile } from '../core/compatibility/profile'
 import { INT64_MAX } from '../core/int64'
@@ -16,9 +17,6 @@ import type { RedisDataValue } from '../state/data-types'
 import type { RedisMutationEvent } from '../state/mutation-events'
 import type { RedisServerState } from '../state/server-state'
 import { parseInt64Token } from './helpers'
-
-/** `setTimeout` takes at most a signed 32-bit delay. */
-const MAX_TIMER_DELAY_MS = 2 ** 31 - 1
 
 /**
  * CLIENT UNBLOCK: end the wait of a client blocked on keys, `false` when it is
@@ -157,7 +155,9 @@ export async function blockOnKeys<TResult>(
   options: BlockOnKeysOptions<TResult>,
 ): Promise<TResult | null> {
   const { keys, type, wakesOn, timeoutMs, attempt } = options
-  const deadline = timeoutMs === undefined ? undefined : Date.now() + timeoutMs
+  const { clock } = ctx.server
+  const deadline =
+    timeoutMs === undefined ? undefined : clock.waitTime() + timeoutMs
   const db = ctx.db
   const reexecutes = ctx.server.profile.has('blocking.reexecute-on-wake')
   const readyKeys = readyKeysOf(ctx.server)
@@ -246,7 +246,9 @@ export async function blockOnKeys<TResult>(
   try {
     while (true) {
       const remaining =
-        deadline === undefined ? undefined : Math.max(0, deadline - Date.now())
+        deadline === undefined
+          ? undefined
+          : Math.max(0, deadline - clock.waitTime())
       if (remaining === 0) return null
       // A longer wait is parked in timer-sized steps (Node fires a longer
       // delay at once).
@@ -264,7 +266,7 @@ export async function blockOnKeys<TResult>(
         }
       })
 
-      const parkedAt = Date.now()
+      const parkedAt = clock.waitTime()
       let woken: true | null
       try {
         woken = await ctx.park({
@@ -290,7 +292,7 @@ export async function blockOnKeys<TResult>(
         if (parkMs === remaining) return null
         // A park that gave up long before its step (the non-blocking park
         // of MULTI / EXEC) is a timeout too: parking again would spin.
-        if (parkMs !== undefined && Date.now() - parkedAt < parkMs / 2) {
+        if (parkMs !== undefined && clock.waitTime() - parkedAt < parkMs / 2) {
           return null
         }
       }
@@ -341,7 +343,8 @@ export async function parkUntil(
   arm: (wake: () => void) => () => void,
 ): Promise<void> {
   const { blockedCommands } = ctx.session.attributes
-  const deadline = timeoutMs === 0 ? Infinity : Date.now() + timeoutMs
+  const { clock } = ctx.server
+  const deadline = timeoutMs === 0 ? Infinity : clock.waitTime() + timeoutMs
   let wake!: () => void
   const waitFor = new Promise<true>(resolve => {
     wake = () => resolve(true)
@@ -359,13 +362,13 @@ export async function parkUntil(
   blockedCommands.add(command)
   try {
     let woken: true | null = null
-    while (woken === null && Date.now() < deadline) {
+    while (woken === null && clock.waitTime() < deadline) {
       woken = await ctx.park({
         waitFor,
         timeoutMs:
           deadline === Infinity
             ? undefined
-            : Math.min(deadline - Date.now(), MAX_TIMER_DELAY_MS),
+            : Math.min(deadline - clock.waitTime(), MAX_TIMER_DELAY_MS),
         signal: ctx.signal,
       })
     }
@@ -395,6 +398,7 @@ export function parseTimeoutMs(
   if (ms < 0n) {
     throw errors.timeoutNegative()
   }
+  // eslint-disable-next-line no-restricted-properties -- a parser has no server
   if (ms > INT64_MAX - BigInt(Date.now())) {
     if (profile.has('timeout.ms-overflow-check')) {
       throw errors.timeoutOutOfRange()
@@ -472,6 +476,7 @@ export function parseBlockingTimeout(
     throw errors.timeoutNegative()
   }
   if (whole === 0n) return 0
+  // eslint-disable-next-line no-restricted-properties -- a parser has no server
   if (whole > INT64_MAX - BigInt(Date.now())) {
     if (overflowCheck) throw errors.timeoutOutOfRange()
     return 0

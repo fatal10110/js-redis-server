@@ -18,7 +18,7 @@ const LFU_LOG_FACTOR = 10
 const LFU_DECAY_MINUTES = 1
 
 /** The access data of a key just added (`initObjectLRUOrLFU()`). */
-export function newKeyAccess(now = Date.now()): KeyAccess {
+export function newKeyAccess(now: number): KeyAccess {
   return { at: now, frequency: LFU_INIT_VAL }
 }
 
@@ -29,7 +29,7 @@ export function newKeyAccess(now = Date.now()): KeyAccess {
 export function accessed(
   access: KeyAccess,
   counted: boolean,
-  now = Date.now(),
+  now: number,
 ): KeyAccess {
   const frequency = accessFrequency(access, now)
   if (!counted || frequency >= LFU_MAX) return { at: now, frequency }
@@ -40,13 +40,13 @@ export function accessed(
 }
 
 /** Whole seconds since the last access, on a clock of whole seconds. */
-export function idleSeconds(access: KeyAccess, now = Date.now()): number {
+export function idleSeconds(access: KeyAccess, now: number): number {
   const idle = Math.floor(now / 1000) - Math.floor(access.at / 1000)
   return Math.max(0, idle)
 }
 
 /** The counter, one lower for every minute since (`LFUDecrAndReturn()`). */
-export function accessFrequency(access: KeyAccess, now = Date.now()): number {
+export function accessFrequency(access: KeyAccess, now: number): number {
   const minutes = Math.floor(now / 60_000) - Math.floor(access.at / 60_000)
   const periods = Math.max(0, Math.floor(minutes / LFU_DECAY_MINUTES))
   return Math.max(0, access.frequency - periods)

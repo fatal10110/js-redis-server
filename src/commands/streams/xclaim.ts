@@ -146,7 +146,7 @@ export const xclaimCommand = defineCommand({
   keys: args => [args.args.key],
   execute: (args, ctx) => {
     const command = args.args
-    const now = Date.now()
+    const now = ctx.server.clock.now()
     requireStreamGroup(
       ctx.db.readStream(command.key),
       command.key,

@@ -403,7 +403,7 @@ function aclLog(
   }
 
   const count = option ? parseInt64Token(option) : LOG_DEFAULT_COUNT
-  const now = Date.now()
+  const now = ctx.server.clock.now()
   const listed = log.list().filter((_entry, index) => BigInt(index) < count)
   return array(listed.map(entry => logEntryReply(entry, now, profile)))
 }

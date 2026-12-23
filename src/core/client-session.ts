@@ -286,12 +286,13 @@ export class ClientSession implements RedisClientSession {
     this.clientAddress = options.clientAddress
     this.localAddress = options.localAddress
     this.fd = options.fd
-    this.connectedAtMs = Date.now()
+    this.connectedAtMs = this.server.clock.now()
     this.lastInteraction = this.connectedAtMs
     this.executor = options.executor
     this.selectedDatabaseId = options.database ?? 0
     this.nodeRole = options.nodeRole
-    this.parkHandler = options.park ?? createDefaultParkHandler()
+    this.parkHandler =
+      options.park ?? createDefaultParkHandler(this.server.clock)
     this.closeConnection = options.closeConnection
     this.logger = options.logger
 
@@ -1185,7 +1186,7 @@ export class ClientSession implements RedisClientSession {
       // interaction when the command is read and again when it is answered.
       const commandName = this.executor.lookupCommandName(rawCommand, rawArgs)
       this.lastCommandName = commandName
-      this.lastInteraction = Date.now()
+      this.lastInteraction = this.server.clock.now()
       const ctx = this.createExecutionContext(turnAccess)
       const droppedFromStart = dropsReply(this)
       const wasInTransaction = this.sessionMode === 'transaction'
@@ -1211,7 +1212,7 @@ export class ClientSession implements RedisClientSession {
         this.rememberReplicationOffset(startOffset)
       }
     } finally {
-      this.lastInteraction = Date.now()
+      this.lastInteraction = this.server.clock.now()
       this.ownMonitorLines = null
       releaseHeld = this.holdPushesUntilReply(ownPushes, ownLines)
       deliverTracking = this.server.clientTracking.afterCommand(

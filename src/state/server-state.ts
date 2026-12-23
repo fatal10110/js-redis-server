@@ -12,6 +12,7 @@ import type { Unsubscribe } from './mutation-events'
 import { RedisPubSubBroker } from './pubsub-broker'
 import { RedisScriptCache } from './script-cache'
 import { RedisFunctionRegistry } from './function-registry'
+import { ServerClock } from '../core/clock'
 import { errors } from '../core/redis-error'
 import { SerialTurnQueue } from '../core/turn-queue'
 import { ClientPauseState } from './client-pause'
@@ -67,6 +68,8 @@ export type RedisServerStateOptions = {
    */
   availabilityZone?: string
   compatibility?: CompatibilitySpec
+  /** The time the server goes by; the nodes of a cluster share one. */
+  clock?: ServerClock
 }
 
 /**
@@ -105,6 +108,8 @@ export class RedisServerState {
   readonly clusterTopology: RedisClusterTopology
   readonly enableDebugCommand: EnableDebugCommand
   readonly profile: CompatibilityProfile
+  /** The time of every deadline, idle time and timestamp of this server. */
+  readonly clock: ServerClock
   /**
    * The server's single serialization turn. Every command on every database —
    * plus active expiry and seeding — runs under a turn from this queue, so the
@@ -118,9 +123,9 @@ export class RedisServerState {
    * CLIENT PAUSE: server-wide, like real Redis. The client-pause execution
    * policy postpones commands while it is active.
    */
-  readonly clientPause = new ClientPauseState()
+  readonly clientPause: ClientPauseState
   /** SAVE, BGSAVE, BGREWRITEAOF, LASTSAVE and the file of DEBUG RELOAD. */
-  readonly persistence = new PersistenceState()
+  readonly persistence: PersistenceState
   /** The replication id and offset ROLE, INFO and WAIT go by. */
   readonly replication = new ReplicationState()
   /** What CLUSTER SLOT-STATS reports of each slot beyond its keys. */
@@ -191,6 +196,9 @@ export class RedisServerState {
   private luaRuntime: RedisLuaRuntime | null = null
 
   constructor(options?: RedisServerStateOptions) {
+    this.clock = options?.clock ?? new ServerClock()
+    this.clientPause = new ClientPauseState(this.clock)
+    this.persistence = new PersistenceState(this.clock)
     this.startPassword = Buffer.from(options?.requirepass ?? '')
     this.requirepassValue = this.startPassword
     this.luaInstructionLimit = options?.luaInstructionLimit
@@ -221,6 +229,7 @@ export class RedisServerState {
       { length: databaseCount },
       (_, index) =>
         new RedisDatabase(index, {
+          clock: this.clock,
           replica: options?.replica,
           expiresFieldsAtOnce: this.profile.has('hash.expired-fields-one-hdel'),
           embedsKeys: this.profile.has('object.embedded-key'),
@@ -575,7 +584,7 @@ export class RedisServerState {
     this.slotStats.enabled = false
   }
 
-  sweepExpired(now = Date.now()): number {
+  sweepExpired(now = this.clock.now()): number {
     let count = 0
     for (const database of this.databases) {
       count += database.sweepExpired(now)
@@ -688,7 +697,7 @@ export class RedisServerState {
         return
       }
 
-      this.sweepExpired(Date.now())
+      this.sweepExpired()
     } finally {
       turn.release()
     }

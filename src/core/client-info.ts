@@ -13,6 +13,7 @@ export function clientInfoLine(
   session: RedisClientSession,
   profile: CompatibilityProfile,
   tracking: ClientTrackingTable,
+  now: number,
 ): string {
   const { name, libraryName, libraryVersion } = session.attributes
   const redis7 = profile.has('client.list.redis7-fields')
@@ -22,8 +23,8 @@ export function clientInfoLine(
     `laddr=${clientLocalAddress(session)}`,
     `fd=${session.fd ?? -1}`,
     `name=${name?.toString() ?? ''}`,
-    `age=${clientAgeSeconds(session)}`,
-    `idle=${clientIdleSeconds(session)}`,
+    `age=${clientAgeSeconds(session, now)}`,
+    `idle=${clientIdleSeconds(session, now)}`,
     `flags=${clientFlags(session, tracking)}`,
   ]
   if (profile.has('client.list.capa')) {
@@ -127,13 +128,16 @@ export function clientLocalAddress(session: RedisClientSession): string {
   return session.localAddress ?? clientPeerAddress(session)
 }
 
-export function clientAgeSeconds(session: RedisClientSession): number {
-  return Math.max(0, Math.floor((Date.now() - session.connectedAtMs) / 1000))
+export function clientAgeSeconds(
+  session: RedisClientSession,
+  now: number,
+): number {
+  return Math.max(0, Math.floor((now - session.connectedAtMs) / 1000))
 }
 
-export function clientIdleSeconds(session: RedisClientSession): number {
-  return Math.max(
-    0,
-    Math.floor((Date.now() - session.lastInteractionMs) / 1000),
-  )
+export function clientIdleSeconds(
+  session: RedisClientSession,
+  now: number,
+): number {
+  return Math.max(0, Math.floor((now - session.lastInteractionMs) / 1000))
 }

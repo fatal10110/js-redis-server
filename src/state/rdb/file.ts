@@ -37,15 +37,18 @@ export function saveRdbFile(
   maxMemoryPolicy: string,
 ): RdbFile {
   const format = rdbFormatFor(server.profile)
+  const now = server.clock.now()
   return {
     databases: server.databases.map(database =>
       database.storedEntries().map(({ key, value, expiresAt, access }) => ({
         key: Buffer.from(key),
-        value: serializeValue(value, format, limits),
+        value: serializeValue(value, format, now, limits),
         expiresAt,
-        ...(maxMemoryPolicy.endsWith('-lru') && { idle: idleSeconds(access) }),
+        ...(maxMemoryPolicy.endsWith('-lru') && {
+          idle: idleSeconds(access, now),
+        }),
         ...(maxMemoryPolicy.endsWith('-lfu') && {
-          frequency: accessFrequency(access),
+          frequency: accessFrequency(access, now),
         }),
       })),
     ),
@@ -77,7 +80,7 @@ export function loadRdbFile(
   }
 
   const format = rdbFormatFor(server.profile)
-  const now = Date.now()
+  const now = server.clock.now()
   for (const [id, keys] of file.databases.entries()) {
     const database = server.getDatabase(id)
     for (const { key, value, expiresAt, idle, frequency } of keys) {

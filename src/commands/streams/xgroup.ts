@@ -301,7 +301,7 @@ export const xgroupCommand = defineCommand({
         const consumerId = bufferId(command.consumer)
         return writable.addConsumer(group, consumerId, {
           name: Buffer.from(command.consumer),
-          seenAt: Date.now(),
+          seenAt: ctx.server.clock.now(),
           activeAt: null,
         })
       })

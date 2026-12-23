@@ -183,9 +183,11 @@ function describeObject(
   const encoding = encodingName(value, profile)
   const format = rdbFormatFor(profile)
   const limits = configuredEncodingLimits(server)
+  const now = server.clock.now()
   const access = accessFields(
     entry.access,
     configuredMaxMemory(server).policy.endsWith('-lfu'),
+    now,
   )
 
   const fields = [
@@ -194,7 +196,9 @@ function describeObject(
     `encoding:${encoding}`,
   ]
   if (!fast) {
-    fields.push(`serializedlength:${savedObjectLength(value, format, limits)}`)
+    fields.push(
+      `serializedlength:${savedObjectLength(value, format, now, limits)}`,
+    )
   }
   fields.push(`lru:${access.lru}`, `lru_seconds_idle:${access.idle}`)
   if (profile.has('debug.object-fast')) {
@@ -241,7 +245,7 @@ function quicklistFields(
 function accessFields(
   access: KeyAccess,
   countsFrequency: boolean,
-  now = Date.now(),
+  now: number,
 ): { lru: number; idle: number; frequency: number } {
   const lru = countsFrequency
     ? ((Math.floor(access.at / 60_000) & 0xffff) << 8) | access.frequency

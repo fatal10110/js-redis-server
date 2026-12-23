@@ -5,9 +5,13 @@ import type { RedisMonitorCommandEvent } from '../state/monitor-feed'
 import type { RedisServerState } from '../state/server-state'
 import type { CommandExecutor } from './command-executor'
 import type { CommandPlan } from './command-definition'
+import { ServerClock } from './clock'
 import type { RedisCommandError } from './redis-error'
 import type { RedisResult } from './redis-result'
 import type { RespVersion } from './resp-encoder'
+
+/** `setTimeout` takes at most a signed 32-bit delay. */
+export const MAX_TIMER_DELAY_MS = 2 ** 31 - 1
 
 export type ParkRequest<TValue> = {
   waitFor: Promise<TValue | null>
@@ -261,7 +265,9 @@ export interface RedisExecutionContext {
   readonly refuseRerun?: () => RedisCommandError | undefined
 }
 
-export function createDefaultParkHandler(): ParkHandler {
+export function createDefaultParkHandler(
+  clock = new ServerClock(),
+): ParkHandler {
   return request =>
     new Promise((resolve, reject) => {
       if (request.signal.aborted) {
@@ -271,11 +277,13 @@ export function createDefaultParkHandler(): ParkHandler {
 
       let settled = false
       let timer: NodeJS.Timeout | undefined
+      let stopFollowingClock: (() => void) | undefined
 
       const cleanup = () => {
         if (timer) {
           clearTimeout(timer)
         }
+        stopFollowingClock?.()
         request.signal.removeEventListener('abort', onAbort)
       }
 
@@ -293,9 +301,18 @@ export function createDefaultParkHandler(): ParkHandler {
       request.signal.addEventListener('abort', onAbort, { once: true })
 
       if (request.timeoutMs !== undefined) {
-        timer = setTimeout(() => {
-          settle(() => resolve(null))
-        }, request.timeoutMs)
+        const expire = () => settle(() => resolve(null))
+        const deadline = clock.waitTime() + request.timeoutMs
+        timer = setTimeout(expire, request.timeoutMs)
+        stopFollowingClock = clock.onMove(() => {
+          clearTimeout(timer)
+          const left = deadline - clock.waitTime()
+          if (left <= 0) {
+            expire()
+            return
+          }
+          timer = setTimeout(expire, Math.min(left, MAX_TIMER_DELAY_MS))
+        })
       }
 
       request.waitFor.then(

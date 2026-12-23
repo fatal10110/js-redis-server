@@ -1,3 +1,81 @@
+/* eslint-disable no-restricted-properties -- the one reader of the real clock */
+
+/** The latest time a JavaScript `Date` holds. */
+const MAX_TIME_MS = 8.64e15
+
+/**
+ * The time a server goes by: `Date.now()`, read anew each time, plus an offset
+ * that only {@link advance} and {@link setTime} change. Moving it is a step of
+ * the system clock to the server: time goes on from there, deadlines keep
+ * their absolute time, and waits listen to {@link onMove} to end or to set
+ * their timers again.
+ *
+ * What takes real time does not follow it: DEBUG SLEEP, MIGRATE's sockets and
+ * the delay of a cluster's replicas.
+ */
+export class ServerClock {
+  private offsetMs = 0
+  private waitOffsetMs = 0
+  private readonly listeners = new Set<() => void>()
+
+  /** Unix time in milliseconds. */
+  now(): number {
+    return Date.now() + this.offsetMs
+  }
+
+  /**
+   * The time blocked commands count their timeout on, from an arbitrary origin.
+   * It moves with {@link advance} and {@link setTime} but not with
+   * {@link reset}, which leaves a wait the time it had left.
+   */
+  waitTime(): number {
+    return Date.now() + this.waitOffsetMs
+  }
+
+  /** Unix time in microseconds; see {@link monitorTimestampMicros}. */
+  nowMicros(): number {
+    return monitorTimestampMicros() + this.offsetMs * 1000
+  }
+
+  /** Move `ms` milliseconds ahead. */
+  advance(ms: number): void {
+    if (!Number.isInteger(ms) || ms < 0) {
+      throw new Error(`Invalid time to advance ${ms}`)
+    }
+    this.setTime(this.now() + ms)
+  }
+
+  /** Move to a Unix time in milliseconds, or a `Date`; back works too. */
+  setTime(time: number | Date): void {
+    const ms = Number(time)
+    if (!Number.isInteger(ms) || ms < 0 || ms > MAX_TIME_MS) {
+      throw new Error(`Invalid time ${ms}`)
+    }
+    const offsetMs = ms - Date.now()
+    this.waitOffsetMs += offsetMs - this.offsetMs
+    this.move(offsetMs)
+  }
+
+  /** Back to the real time; {@link waitTime} goes on as it was. */
+  reset(): void {
+    this.move(0)
+  }
+
+  /** Call `listener` after each move, until the returned function is called. */
+  onMove(listener: () => void): () => void {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  private move(offsetMs: number): void {
+    if (offsetMs === this.offsetMs) return
+    this.offsetMs = offsetMs
+    for (const listener of this.listeners) listener()
+  }
+}
+
 /**
  * Wall-clock source for `MONITOR` line timestamps.
  *

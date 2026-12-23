@@ -433,7 +433,7 @@ function validateClusterSlot(
     let missing = 0
     let existing = 0
     let multipleKeys = false
-    const now = Date.now()
+    const now = options.db.clock.now()
     const lookedUpKeys = options.lookedUpKeys ?? keys.length
     for (const [index, key] of keys.entries()) {
       if (importing && !multipleKeys && !key.equals(keys[0])) {

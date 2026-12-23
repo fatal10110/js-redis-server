@@ -160,7 +160,7 @@ export const ttlCommand = defineCommand({
       return integer(-1)
     }
 
-    return integer(keyTtlSeconds(expiration.expiresAt))
+    return integer(keyTtlSeconds(expiration.expiresAt, ctx.server.clock.now()))
   },
 })
 
@@ -182,7 +182,9 @@ export const pttlCommand = defineCommand({
       return integer(-1)
     }
 
-    return integer(ttlMilliseconds(expiration.expiresAt))
+    return integer(
+      ttlMilliseconds(expiration.expiresAt, ctx.server.clock.now()),
+    )
   },
 })
 
@@ -1216,7 +1218,7 @@ function expireKey(
   commandName: string,
   options: ExpireOptions,
 ) {
-  const now = Date.now()
+  const now = ctx.server.clock.now()
   const expiresAt = keyExpireDeadlineMs(
     duration,
     seconds,
@@ -1232,7 +1234,7 @@ function expireAtKey(
   key: Buffer,
   expiresAt: Int64,
   options: ExpireOptions,
-  now = Date.now(),
+  now = ctx.server.clock.now(),
 ) {
   const db = ctx.db
   const expiration = db.getExpiration(key)

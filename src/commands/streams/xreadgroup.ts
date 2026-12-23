@@ -143,7 +143,7 @@ function readGroupEntries(
   noack: boolean,
   ctx: RedisExecutionContext,
 ): RedisResult | null {
-  const now = Date.now()
+  const now = ctx.server.clock.now()
   const results: [RedisValue, RedisValue][] = []
 
   for (const { key } of streams) {
@@ -228,7 +228,7 @@ function serveReadyStream(
     { key, id: '>' },
     count,
     noack,
-    Date.now(),
+    ctx.server.clock.now(),
     ctx,
   )
   return RedisResult.create(

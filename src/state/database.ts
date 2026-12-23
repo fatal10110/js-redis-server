@@ -28,6 +28,7 @@ import {
   RedisMutationListener,
   Unsubscribe,
 } from './mutation-events'
+import { ServerClock } from '../core/clock'
 import { addInt64, type Int64 } from '../core/int64'
 import { WrongTypeRedisError } from '../core/redis-error'
 import { accessed, newKeyAccess, type KeyAccess } from './key-access'
@@ -124,14 +125,19 @@ export class RedisDatabase {
   /** Whether a string shares its object with its key (`embedsWithKey()`). */
   private readonly embedsKeys: boolean
 
+  /** The server's clock, which every deadline here is read against. */
+  readonly clock: ServerClock
+
   constructor(
     public readonly id: number,
     options: {
+      clock?: ServerClock
       replica?: boolean
       expiresFieldsAtOnce?: boolean
       embedsKeys?: boolean
     } = {},
   ) {
+    this.clock = options.clock ?? new ServerClock()
     this.isReplica = options.replica ?? false
     this.expiresFieldsAtOnce = options.expiresFieldsAtOnce ?? false
     this.embedsKeys = options.embedsKeys ?? false
@@ -273,7 +279,7 @@ export class RedisDatabase {
       value: cloneRedisDataValue(value),
       expiresAt,
       access: {
-        ...(overwritten?.access ?? newKeyAccess()),
+        ...(overwritten?.access ?? newKeyAccess(this.clock.now())),
         ...options?.access,
       },
     }
@@ -369,7 +375,9 @@ export class RedisDatabase {
           key,
           value,
           expiresAt,
-          access: existing ? accessed(existing.access, true) : newKeyAccess(),
+          access: existing
+            ? accessed(existing.access, true, this.clock.now())
+            : newKeyAccess(this.clock.now()),
         })
         const change = { ...base, value, valueType, expiresAt }
         if (type === 'write') {
@@ -585,7 +593,7 @@ export class RedisDatabase {
     const entry: StoredEntry = existing ?? {
       key: Buffer.from(key),
       value: createValue(),
-      access: newKeyAccess(),
+      access: newKeyAccess(this.clock.now()),
     }
 
     let dirty = false
@@ -673,6 +681,7 @@ export class RedisDatabase {
         new TrackedHashData(
           value,
           tracker,
+          this.clock,
           expiresAt => this.noteHashFieldExpiry(id, expiresAt),
           () => this.isHashFieldDue(id),
         ),
@@ -689,12 +698,16 @@ export class RedisDatabase {
   ): TResult {
     const ignore = () => {}
     return reader(
-      new TrackedHashData(this.getHash(key) ?? createHashData(), {
-        markChanged: ignore,
-        markCommitted: ignore,
-        markPropagated: ignore,
-        announceOnReplica: ignore,
-      }),
+      new TrackedHashData(
+        this.getHash(key) ?? createHashData(),
+        {
+          markChanged: ignore,
+          markCommitted: ignore,
+          markPropagated: ignore,
+          announceOnReplica: ignore,
+        },
+        this.clock,
+      ),
     )
   }
 
@@ -798,7 +811,7 @@ export class RedisDatabase {
    * place, publish nothing and keep a WATCH intact; here any hash access
    * purges, publishes `hexpired` and dirties a WATCH on the key.
    */
-  private purgeExpiredHashFields(key: Buffer, now = Date.now()): void {
+  private purgeExpiredHashFields(key: Buffer, now = this.clock.now()): void {
     const id = keyId(key)
     if (!this.isHashFieldDue(id, now)) {
       return
@@ -844,7 +857,7 @@ export class RedisDatabase {
   }
 
   // Whether a field of the hash may be expired; false means none is.
-  private isHashFieldDue(id: string, now = Date.now()): boolean {
+  private isHashFieldDue(id: string, now = this.clock.now()): boolean {
     const due = this.hashFieldExpiry.get(id)
     return due !== undefined && due <= now
   }
@@ -931,7 +944,7 @@ export class RedisDatabase {
 
   /** Tell the listeners of this database, which now holds `other`'s keys. */
   private signalSwap(other: RedisDatabase): void {
-    const now = Date.now()
+    const now = this.clock.now()
     this.swapSignals.signalEach(id => {
       const entry = this.entries.get(id)
       const existed = other.entries.has(id)
@@ -964,7 +977,7 @@ export class RedisDatabase {
    * active expiry reclaims it, so right after a TTL runs out its counts can
    * be higher than these.
    */
-  keyspaceStats(now = Date.now()): {
+  keyspaceStats(now = this.clock.now()): {
     keys: number
     expires: number
     avgTtlMs: number
@@ -1007,7 +1020,7 @@ export class RedisDatabase {
    * LOOKUP_NONOTIFY | LOOKUP_NOEXPIRE`): an expired key counts as missing
    * but is left in place, and nothing is announced or counted.
    */
-  peekExists(key: Buffer, now = Date.now()): boolean {
+  peekExists(key: Buffer, now = this.clock.now()): boolean {
     const entry = this.entries.get(keyId(key))
     return entry !== undefined && !isPastDeadline(entry, now)
   }
@@ -1016,7 +1029,7 @@ export class RedisDatabase {
    * Whether `key` is past its deadline but not removed yet (real Redis'
    * `keyIsExpired`). Leaves the key in place; false for a missing key.
    */
-  isExpired(key: Buffer, now = Date.now()): boolean {
+  isExpired(key: Buffer, now = this.clock.now()): boolean {
     const entry = this.entries.get(keyId(key))
     return entry !== undefined && isPastDeadline(entry, now)
   }
@@ -1037,7 +1050,7 @@ export class RedisDatabase {
   readEntries(): StoredView<KeyspaceEntry>[] {
     this.sweepExpired()
     const entries = Array.from(this.entries.values())
-    const now = Date.now()
+    const now = this.clock.now()
     return this.isReplica
       ? entries.filter(entry => !isPastDeadline(entry, now))
       : entries
@@ -1062,7 +1075,8 @@ export class RedisDatabase {
    * nothing is signalled, and a master leaves out one past its deadline.
    */
   load(entry: StoredEntry): void {
-    if (this.isReplica || !isPastDeadline(entry, Date.now())) this.store(entry)
+    if (this.isReplica || !isPastDeadline(entry, this.clock.now()))
+      this.store(entry)
   }
 
   /** Every entry as a private copy, after an active-expiry sweep. */
@@ -1079,7 +1093,7 @@ export class RedisDatabase {
    * hashes whose earliest field deadline is due. Returns the number of keys
    * removed: none on a replica, whose master does this.
    */
-  sweepExpired(now = Date.now()): number {
+  sweepExpired(now = this.clock.now()): number {
     if (this.isReplica) return 0
 
     let count = 0
@@ -1176,14 +1190,21 @@ export class RedisDatabase {
     }
 
     if (this.accessedKeys) {
-      entry.access = accessed(entry.access, !this.accessedKeys.has(id))
+      entry.access = accessed(
+        entry.access,
+        !this.accessedKeys.has(id),
+        this.clock.now(),
+      )
       this.accessedKeys.add(id)
     }
     return entry
   }
 
   // Whether the entry is expired; a replica leaves its removal to the master.
-  private evictIfExpired(entry: KeyspaceEntry, now = Date.now()): boolean {
+  private evictIfExpired(
+    entry: KeyspaceEntry,
+    now = this.clock.now(),
+  ): boolean {
     if (!isPastDeadline(entry, now)) {
       return false
     }

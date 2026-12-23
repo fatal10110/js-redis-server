@@ -50,7 +50,7 @@ const INSPECT = new Map<string, Inspect>([
     (_value, key, ctx) => {
       if (tracksFrequency(ctx)) throw errors.lfuPolicySelected()
       const access = ctx.db.getAccess(key)
-      return integer(access ? idleSeconds(access) : 0)
+      return integer(access ? idleSeconds(access, ctx.server.clock.now()) : 0)
     },
   ],
   [
@@ -58,7 +58,9 @@ const INSPECT = new Map<string, Inspect>([
     (_value, key, ctx) => {
       if (!tracksFrequency(ctx)) throw errors.lfuPolicyNotSelected()
       const access = ctx.db.getAccess(key)
-      return integer(access ? accessFrequency(access) : 0)
+      return integer(
+        access ? accessFrequency(access, ctx.server.clock.now()) : 0,
+      )
     },
   ],
 ])

@@ -27,7 +27,6 @@ import type { ParkHandler, RedisExecutionContext } from './redis-context'
 import { RedisResult } from './redis-result'
 import type { RedisDatabase } from '../state/database'
 import type { RedisMonitorCommandEvent } from '../state/monitor-feed'
-import { monitorTimestampMicros } from './clock'
 import {
   resolveCompatibilityProfile,
   type CompatibilityProfile,
@@ -718,7 +717,7 @@ function createMonitorEvent(
   ctx: RedisExecutionContext,
 ): RedisMonitorCommandEvent {
   return {
-    timestampMicros: monitorTimestampMicros(),
+    timestampMicros: ctx.server.clock.nowMicros(),
     // A script's own commands carry the database the script selected
     // (#566).
     database: ctx.scriptDatabase?.selected ?? ctx.session.selectedDatabase,

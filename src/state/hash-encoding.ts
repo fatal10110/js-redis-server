@@ -151,7 +151,7 @@ export function firstHashFieldExpiry(
  */
 export function hashMinExpire(
   hash: StoredView<RedisHashData>,
-  now = Date.now(),
+  now: number,
 ): Int64 | undefined {
   const { minExpire } = hash
   return minExpire !== undefined && minExpire <= now
@@ -172,10 +172,11 @@ const MIN_EXPIRE_THRESHOLD = 4000n
 export function settleHashMinExpire(
   hash: RedisHashData,
   touched: Int64 | undefined,
+  now: number,
 ): void {
   if (hashEncoding(hash) !== 'listpackex') return
 
-  const previous = hashMinExpire(hash)
+  const previous = hashMinExpire(hash, now)
   if (previous !== undefined && (touched === undefined || previous < touched)) {
     return
   }

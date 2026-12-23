@@ -201,7 +201,7 @@ function planEntry(entry: SeedEntry, server: RedisServerState): PlannedEntry {
   // Whole milliseconds, like PX, small enough for an exact deadline.
   if (
     ttlMs !== undefined &&
-    !(ttlMs > 0 && Number.isSafeInteger(ttlMs + Date.now()))
+    !(ttlMs > 0 && Number.isSafeInteger(ttlMs + server.clock.now()))
   ) {
     throw new Error(`Invalid ttlMs ${ttlMs} for key "${entry.key}"`)
   }
@@ -223,7 +223,7 @@ function writeEntries(
   return state.runInTurn(() => {
     for (const { key, db, ttlMs, store } of entries) {
       // Built aside, then stored whole: one write that replaces the key.
-      const scratch = new RedisDatabase(db.id)
+      const scratch = new RedisDatabase(db.id, { clock: db.clock })
       store(scratch)
       const value = scratch.get(key)
       if (value === null) {
@@ -231,7 +231,7 @@ function writeEntries(
         continue
       }
       db.set(key, value, {
-        expiresAt: ttlMs === undefined ? undefined : Date.now() + ttlMs,
+        expiresAt: ttlMs === undefined ? undefined : state.clock.now() + ttlMs,
         expireEvent: true,
       })
     }

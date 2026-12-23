@@ -136,7 +136,7 @@ export function typeName(type: RedisDataTypeName | null): string {
 
 // Key-level TTL (TTL): Redis rounds remaining time to the nearest second
 // ((ms+500)/1000), not ceil/floor — matches EXPIRETIME and real TTL behavior.
-export function keyTtlSeconds(expiresAt: Int64, now = Date.now()): Int64 {
+export function keyTtlSeconds(expiresAt: Int64, now: number): Int64 {
   return roundToSeconds(ttlMilliseconds(expiresAt, now))
 }
 
@@ -160,7 +160,7 @@ export function hashFieldTtlSeconds(
   return exactInt64((BigInt(ms) + 999n) / 1000n)
 }
 
-export function ttlMilliseconds(expiresAt: Int64, now = Date.now()): Int64 {
+export function ttlMilliseconds(expiresAt: Int64, now: number): Int64 {
   const remaining = addInt64(expiresAt, -now)
   return remaining > 0 ? remaining : 0
 }
@@ -292,7 +292,7 @@ export function stringExpireDeadlineMs(
   unit: ExpireUnit,
   commandName: string,
   profile: CompatibilityProfile,
-  now = Date.now(),
+  now: number,
 ): Int64 {
   const value = parseInt64Token(token)
   const seconds = unit === 'EX' || unit === 'EXAT'

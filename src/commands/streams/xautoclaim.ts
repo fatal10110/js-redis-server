@@ -120,7 +120,7 @@ export const xautoclaimCommand = defineCommand({
   keys: args => [args.args.key],
   execute: (args, ctx) => {
     const command = args.args
-    const now = Date.now()
+    const now = ctx.server.clock.now()
     const includeDeletedIds = ctx.server.profile.has(
       'stream.xautoclaim-deleted-ids',
     )
