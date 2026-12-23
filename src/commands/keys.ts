@@ -40,6 +40,8 @@ import {
   ttlMilliseconds,
   typeName,
 } from './helpers'
+import { hasSavePoints } from './config'
+import { currentRdbFile } from './persistence'
 import { pqsort } from './pqsort'
 import { getSortedMembers } from './zsets/helpers'
 import { dbIndexSchema, parseDbIndexToken, parseSwapDbIndex } from './db-index'
@@ -356,6 +358,11 @@ export const flushdbCommand = defineCommand({
   },
 })
 
+/**
+ * FLUSHALL also kills a running background save and, with `save` points, saves
+ * the emptied dataset (`flushAllDataAndResetRDB()`, redis@7.2.4 db.c:658-666,
+ * the same from 6.2 to Valkey 9.0). FLUSHDB does neither.
+ */
 export const flushallCommand = defineCommand({
   name: 'flushall',
   schema: t.object({ mode: flushModeSchema }),
@@ -367,6 +374,11 @@ export const flushallCommand = defineCommand({
       flushPushesFirst(args.mode, ctx),
       () => ctx.server.flushAllDatabases(),
     )
+    const { persistence } = ctx.server
+    persistence.killSave()
+    if (hasSavePoints(ctx.server)) {
+      persistence.saved(currentRdbFile(ctx.server))
+    }
     return ok()
   },
 })

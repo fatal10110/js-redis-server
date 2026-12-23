@@ -290,6 +290,8 @@ function parseSaveParams(
   return pairs.join(' ')
 }
 
+const DEFAULT_SAVE_POINTS = '3600 1 300 100 60 10000'
+
 const INT_MIN = -2147483648n
 const INT_MAX = 2147483647n
 const UINT_MAX = 4294967295n
@@ -590,7 +592,7 @@ const CONFIG_PARAMS: readonly ConfigParam[] = [
   },
   {
     name: 'save',
-    defaultValue: '3600 1 300 100 60 10000',
+    defaultValue: DEFAULT_SAVE_POINTS,
     kind: { type: 'save' },
   },
   {
@@ -760,6 +762,11 @@ export function configuredHllSparseMaxBytes(server: RedisServerState): number {
 /** The live `appendonly`, which WAITAOF goes by. */
 export function appendOnlyEnabled(server: RedisServerState): boolean {
   return server.configValues.get('appendonly') === 'yes'
+}
+
+/** Whether the live `save` has any save points. */
+export function hasSavePoints(server: RedisServerState): boolean {
+  return (server.configValues.get('save') ?? DEFAULT_SAVE_POINTS) !== ''
 }
 
 /** The live `maxmemory` (bytes) and `maxmemory-policy`, which INFO reports. */

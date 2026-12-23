@@ -1246,4 +1246,25 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
     redis: '7.2.2',
     valkey: '7.2.0',
   },
+  // DEBUG HELP (#832), after the `help[]` of debugCommand() (debug.c), as probed
+  // on redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey-server 8.0.0,
+  // 9.0.0. A 7.0 patch release before 7.0.15 may lack some of its lines (7.0.0
+  // has no CLUSTERLINK).
+  'help.debug-redis7-text': { redis: '7.0.0', valkey: '7.2.0' },
+  // `HTSTATS <dbid> [full]` (redis@7.2.0 debug.c:416, valkey@7.2.5 alike).
+  'help.debug-htstats-full': { redis: '7.2.0', valkey: '7.2.0' },
+  // DICT-RESIZING (redis@7.4.0 debug.c:485, valkey@8.0.0 debug.c:504).
+  'help.debug-dict-resizing': { redis: '7.4.0', valkey: '8.0.0' },
+  // SCRIPT, and hash fields under SET-ACTIVE-EXPIRE (redis@7.4.0 debug.c:456).
+  'help.debug-redis74-text': { redis: '7.4.0' },
+  // INTERNAL_SECRET, REPL-PAUSE, MARK-INTERNAL-CLIENT (redis@8.0.0 debug.c:401).
+  'help.debug-redis8-text': { redis: '8.0.0' },
+  // No `Redis` in the text, `OBJECT <key> [fast]` and three more subcommands
+  // (valkey@8.0.0 debug.c:409-502; none of it in valkey@7.2.5).
+  'help.debug-valkey-text': { valkey: '8.0.0' },
+  // DISABLE-CLUSTER-RANDOM-PING, packet filter -2 (valkey@8.1.0 debug.c:437).
+  'help.debug-valkey81-text': { valkey: '8.1.0' },
+  // DISABLE-CLUSTER-RECONNECTION, CLIENT-ENFORCE-REPLY-LIST, SLOTMIGRATION
+  // (valkey@9.0.0 debug.c:443-516).
+  'help.debug-valkey9-text': { valkey: '9.0.0' },
 }
