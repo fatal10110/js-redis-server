@@ -410,6 +410,44 @@ describe(`Raw TCP client marked for closing (${testRunner.getBackendName()}, ${a
         await expectReply(conn, ['CLIENT', 'REPLY', 'ON'], '+OK\r\n')
       })
 
+      // A RESP2 subscriber cannot turn its replies on again.
+      async function expectNothingMore(
+        conn: RawRedisConnection,
+        id: string,
+      ): Promise<void> {
+        await expectReply(other, ['CLIENT', 'KILL', 'ID', id], ':1\r\n')
+        assert.strictEqual((await conn.readUntilClose()).toString(), '')
+      }
+
+      test('keep the protocol they were made in when a HELLO is queued after them', async () => {
+        const [conn, id, push] = await execUnderOff(channel => [
+          ['PUBLISH', channel, 'a'],
+          ['HELLO', '2'],
+          ['PUBLISH', channel, 'b'],
+        ])
+        for (const frame of [push('a'), push('b').replace('>', '*')]) {
+          assert.strictEqual((await conn.readRawFrame()).toString(), frame)
+        }
+        await expectNothingMore(conn, id)
+      })
+
+      test('include confirmations in the protocol of their SUBSCRIBE', async () => {
+        const name = randomKey()
+        const [conn, id] = await execUnderOff(() => [
+          ['SUBSCRIBE', `${name}1`],
+          ['SUBSCRIBE', `${name}2`, `${name}3`],
+          ['HELLO', '2'],
+          ['SUBSCRIBE', `${name}4`],
+        ])
+        for (const [i, type] of ['>', '>', '>', '*'].entries()) {
+          assert.strictEqual(
+            (await conn.readRawFrame()).toString(),
+            `${type}3\r\n$9\r\nsubscribe\r\n$${name.length + 1}\r\n${name}${i + 1}\r\n:${i + 2}\r\n`,
+          )
+        }
+        await expectNothingMore(conn, id)
+      })
+
       test('are delivered before a CLIENT KILL of itself closes, later ones are not', async () => {
         const [conn, , push] = await execUnderOff((channel, id) => [
           ['PUBLISH', channel, 'a'],

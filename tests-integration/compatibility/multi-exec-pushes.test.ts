@@ -158,6 +158,35 @@ describe(`MULTI / EXEC profile rows (${testRunner.getBackendName()}, ${profile})
     )
   })
 
+  test('a HELLO queued after a PUBLISH does not change the message', async () => {
+    const conn = await connect()
+    const channel = `multi-hello:${randomKey()}`
+    const message = (resp: 2 | 3, text: string) =>
+      pushFrame(resp, 'message', channel, text)
+
+    conn.write(commandFrame('HELLO', '3'))
+    assert.ok((await conn.readFrame()) instanceof Map)
+    await expectReply(conn, ['SUBSCRIBE', channel], confirmation(3, channel, 1))
+
+    await expectReply(conn, ['MULTI'], '+OK\r\n')
+    await expectReply(conn, ['PUBLISH', channel, 'x'], '+QUEUED\r\n')
+    await expectReply(conn, ['HELLO', '2'], '+QUEUED\r\n')
+    await expectReply(conn, ['PUBLISH', channel, 'y'], '+QUEUED\r\n')
+    conn.write(commandFrame('EXEC'))
+    conn.write(commandFrame('PING'))
+
+    // The HELLO reply holds the version and the client id, so look for the
+    // messages in everything up to the answer of PING.
+    const pong = `*2\r\n${bulk('pong')}${bulk('')}`
+    let output = ''
+    while (!output.endsWith(pong)) {
+      output += (await conn.readRawFrame()).toString('latin1')
+    }
+    const x = output.indexOf(message(3, 'x'))
+    const y = output.indexOf(message(2, 'y'))
+    assert.ok(x !== -1 && x < y, output)
+  })
+
   for (const resp of [2, 3] as const) {
     test(`RESP${resp} MULTI; SUBSCRIBE a b; PUBLISH a; EXEC delivers every frame`, async () => {
       const conn = await connect()

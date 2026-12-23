@@ -635,20 +635,25 @@ export class ClientSession implements RedisClientSession {
       preEncode ||=
         this.protocolVersion !== versionBefore || result.encoded !== undefined
 
-      if (pushes.length > 0 && pushesAfterReply) {
-        heldPushes.push(...pushes)
-      } else if (pushes.length > 0) {
+      const made = pushes.map(push => this.withPushEncoded(push))
+      if (made.length > 0 && pushesAfterReply) {
+        heldPushes.push(...made)
+      } else if (made.length > 0) {
         const last = encodedValues.length - 1
         const encodeItem = encodedValues[last]
-        const inline = pushes.map(push => this.encodePush(push))
+        const inline = made.map(push => this.encodePush(push))
         encodedValues[last] = () => Buffer.concat([...inline, encodeItem()])
-        trailingFrames.push(...pushes.map(push => push.value))
-        inlinePushes.push(...pushes)
+        trailingFrames.push(...made.map(push => push.value))
+        inlinePushes.push(...made)
         preEncode = true
       }
       if (result.options?.push) {
         const frames = [result.value, ...(result.options.trailingFrames ?? [])]
-        inlinePushes.push(...frames.map(frame => RedisResult.create(frame)))
+        inlinePushes.push(
+          ...frames.map(frame =>
+            this.withPushEncoded(RedisResult.create(frame)),
+          ),
+        )
       }
 
       trailingFrames.push(...(result.options?.trailingFrames ?? []))
@@ -748,6 +753,18 @@ export class ClientSession implements RedisClientSession {
       }),
       ...(closes ? { omitReply: true } : {}),
     })
+  }
+
+  /**
+   * `push` in the protocol in force now: one that waits for the end of EXEC
+   * must not be changed by a later queued HELLO.
+   */
+  private withPushEncoded(push: RedisResult): RedisResult {
+    return RedisResult.preEncoded(
+      push.value,
+      this.encodePush(push),
+      push.options,
+    )
   }
 
   private encodePush(push: RedisResult): Buffer {
