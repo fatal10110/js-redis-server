@@ -19,6 +19,7 @@ import { ClusterSlotStats } from './cluster-slot-stats'
 import { ClientTrackingTable } from './client-tracking'
 import type { RedisClientSession } from '../core/redis-context'
 import {
+  assertLuaInstructionLimit,
   createRedisLuaRuntime,
   type RedisLuaRuntime,
 } from '../core/lua-runtime'
@@ -45,9 +46,16 @@ export type RedisServerStateOptions = {
   /**
    * Optional server password (Redis `requirepass`). When set, connections start
    * unauthenticated and must `AUTH` before running most commands. When unset,
-   * the default user is `nopass` and no authentication is enforced.
+   * the default user is `nopass` and no authentication is enforced. CONFIG SET
+   * changes it later.
    */
   requirepass?: string
+  /**
+   * How many Lua instructions a script or function may run before it is ended
+   * with an error, 1 to 4294967295. Defaults to 50,000,000. Real servers have
+   * no such limit: `lua-time-limit` is a time, and ends nothing.
+   */
+  luaInstructionLimit?: number
   /** See {@link EnableDebugCommand}. Defaults to `no`, like the real server. */
   enableDebugCommand?: EnableDebugCommand
   /**
@@ -92,7 +100,6 @@ export class RedisServerState {
   readonly pubsubBroker: RedisPubSubBroker
   readonly functionRegistry: RedisFunctionRegistry
   readonly clusterTopology: RedisClusterTopology
-  readonly requirepass?: string
   readonly enableDebugCommand: EnableDebugCommand
   readonly profile: CompatibilityProfile
   /**
@@ -152,6 +159,13 @@ export class RedisServerState {
   listenAddress?: { readonly host: string; readonly port: number }
   /** Set while that listener runs. */
   listener?: ServerListener
+  /**
+   * The password of the default user, Redis' `requirepass`, as the bytes
+   * CONFIG GET/SET and AUTH carry; empty when there is none.
+   */
+  defaultUserPassword: Buffer
+  private readonly startPassword: Buffer
+  private readonly luaInstructionLimit?: number
   /** Valkey's `availability-zone`, managed via CONFIG GET/SET. */
   availabilityZone: string
   private readonly startAvailabilityZone: string
@@ -172,7 +186,12 @@ export class RedisServerState {
   private luaRuntime: RedisLuaRuntime | null = null
 
   constructor(options?: RedisServerStateOptions) {
-    this.requirepass = options?.requirepass
+    this.startPassword = Buffer.from(options?.requirepass ?? '')
+    this.defaultUserPassword = this.startPassword
+    this.luaInstructionLimit = options?.luaInstructionLimit
+    if (this.luaInstructionLimit !== undefined) {
+      assertLuaInstructionLimit(this.luaInstructionLimit)
+    }
     this.enableDebugCommand = options?.enableDebugCommand ?? 'no'
     this.profile = resolveCompatibilityProfile(options?.compatibility)
     this.startAvailabilityZone = options?.availabilityZone ?? ''
@@ -398,6 +417,7 @@ export class RedisServerState {
 
     const created: Promise<RedisLuaRuntime> = createRedisLuaRuntime(
       this.profile,
+      this.luaInstructionLimit,
     ).then(
       runtime => {
         if (this.luaRuntimePromise === created) {
@@ -414,6 +434,11 @@ export class RedisServerState {
     )
     this.luaRuntimePromise = created
     return created
+  }
+
+  /** The text of {@link defaultUserPassword}; undefined when there is none. */
+  get requirepass(): string | undefined {
+    return this.defaultUserPassword.toString() || undefined
   }
 
   getDatabase(id: number): RedisDatabase {
@@ -482,6 +507,7 @@ export class RedisServerState {
     this.protoMaxBulkLen = DEFAULT_PROTO_MAX_BULK_LEN
     this.maxClients = DEFAULT_MAX_CLIENTS
     this.availabilityZone = this.startAvailabilityZone
+    this.defaultUserPassword = this.startPassword
     this.slotStats.enabled = false
   }
 
