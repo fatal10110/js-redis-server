@@ -663,6 +663,38 @@ await second.quit()
 await cluster.quit()
 ```
 
+#### When the server closes the connection
+
+`QUIT` or `SHUTDOWN` through `sendCommand()`, a `CLIENT KILL` of the client (its
+own or another client's) and `POST` / `Host:` make the server close the
+connection, and the facade then does what node-redis does
+([#774](https://github.com/fatal10110/js-redis-server/issues/774)). `QUIT` and
+`CLIENT KILL` are answered first; a command that gets no reply, and whatever was
+issued behind it, rejects with `SocketClosedUnexpectedlyError`. The client emits
+`'error'` (as in node-redis, an uncaught exception without a listener), then
+`'reconnecting'`, `'connect'` and `'ready'`: the selected database and the
+subscriptions are restored, and a `WATCH` from before fails the next transaction.
+With node-redis' `reconnectStrategy: false`, or a function returning `false` or
+an `Error`, it emits a second `'error'` instead and is closed:
+
+```typescript
+const client = await createNodeRedisMock({
+  socket: { reconnectStrategy: false },
+})
+client.on('error', () => {})
+await client.sendCommand(['QUIT']) // 'OK', then isOpen is false
+```
+
+A cluster client stays open and emits `'node-error'` and `'node-reconnecting'`;
+with `reconnectStrategy: false` commands to that node reject with
+`ClientClosedError`.
+
+Three things differ from node-redis. The in-memory server goes on after a
+`SHUTDOWN`, so the reconnect succeeds at once. A command issued just before a
+`POST` in the same tick keeps its reply, which a real server drops with the
+connection. And `quit()` called before the client saw the connection close
+resolves, where node-redis' never settles.
+
 ### `createInMemoryClient` — our own socketless client
 
 If you don't need to look like any particular client library,

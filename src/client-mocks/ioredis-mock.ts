@@ -86,8 +86,15 @@ type IoredisModule = {
 
 async function loadIoredis(): Promise<IoredisModule> {
   try {
-    const mod = (await import('ioredis')) as unknown as IoredisModule
-    return mod
+    const mod = (await import('ioredis')) as unknown as IoredisModule & {
+      default: IoredisModule['Redis']
+    }
+    return {
+      // Before 5.2.5 ioredis exports its client class as the default only.
+      Redis: mod.Redis ?? mod.default,
+      Cluster: mod.Cluster,
+      AbstractConnector: mod.AbstractConnector,
+    }
   } catch {
     throw new Error(
       "createIoredisMock requires the optional peer dependency 'ioredis'; install it to use the ioredis mock",
