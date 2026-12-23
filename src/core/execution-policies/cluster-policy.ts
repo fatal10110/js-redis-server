@@ -1,4 +1,6 @@
 import type { ExecutionPolicy } from './index'
+import { equalsAscii } from '../ascii-case'
+import { parseInt64 } from '../int64'
 import {
   RedisAskError,
   RedisClusterDownError,
@@ -52,6 +54,8 @@ function countsAsShardPubSub(
 /** What EXEC routes the whole queue by, as `getNodeByQuery` does for EXEC. */
 type QueuedRouting = {
   keys: Buffer[]
+  /** The database each of `keys` is looked up in: the queue may SELECT. */
+  keyDatabases: RedisDatabase[]
   /**
    * A queued command is a write (`mstate.cmd_flags & CMD_WRITE`): a READONLY
    * replica then redirects EXEC to its master.
@@ -61,6 +65,36 @@ type QueuedRouting = {
   pubSub: boolean
   /** How many of `keys` were queued ahead of the first pub/sub command. */
   keysBeforePubSub: number
+  /** The database the queue has selected so far. */
+  database: RedisDatabase
+  /** A queued command {@link reachesOtherDatabase}. */
+  crossDb: boolean
+}
+
+/**
+ * MOVE, or a COPY whose first option is a `DB` other than `database`: Valkey
+ * 9.0 serves neither on an open slot, as it would have to look the key up in
+ * the other database too (getNodeByQuery, valkey@9.0.0 cluster.c:1192-1210).
+ * `DB` without a value crashes the real server there; here it counts as another
+ * database.
+ */
+function reachesOtherDatabase(
+  plan: CommandPlan,
+  database: number,
+  profile: CompatibilityProfile,
+): boolean {
+  if (!profile.has('cluster.open-slot-refuses-cross-db')) {
+    return false
+  }
+  if (plan.definition.name !== 'copy') {
+    return plan.definition.name === 'move'
+  }
+  const [, , option, value] = plan.rawArgs
+  return (
+    option !== undefined &&
+    equalsAscii(option, 'db') &&
+    (value === undefined || parseInt64(value.toString()) !== BigInt(database))
+  )
 }
 
 /**
@@ -172,9 +206,11 @@ export function createClusterPolicy(
           try {
             validateClusterSlot(topology, options.localNodeId, queued.keys, {
               db: ctx.db,
+              keyDatabases: queued.keyDatabases,
               asking: ctx.session.clusterAsking,
               migration: 'keys',
               lookedUpKeys: queuedPubSub ? lookedUpKeys : undefined,
+              crossDb: queued.crossDb,
               mixedKeysTryAgain: ctx.server.profile.has(
                 'cluster.migrating-mixed-keys-tryagain',
               ),
@@ -221,6 +257,7 @@ export function createClusterPolicy(
               : 'keys',
           isMigrate: plan.definition.name === 'migrate',
           lookedUpKeys: shardPubSub ? 0 : undefined,
+          crossDb: reachesOtherDatabase(plan, ctx.db.id, ctx.server.profile),
           mixedKeysTryAgain: ctx.server.profile.has(
             'cluster.migrating-mixed-keys-tryagain',
           ),
@@ -252,9 +289,10 @@ export function createClusterPolicy(
       // is not queued by Redis (`queueMultiCommand` stops once the
       // transaction is dirty), so it takes no part. From 7.0 a touched WATCH
       // stops queueing too (CLIENT_DIRTY_CAS), so EXEC answers nil.
+      const selects = plan.definition.name === 'select' && !plan.deferredError
       if (
         !queueing ||
-        (slot === null && !shardPubSub) ||
+        (slot === null && !shardPubSub && !selects) ||
         plan.definition.flags.includes('transaction') ||
         ctx.session.isTransactionDirty() ||
         (ctx.session.isWatchDirty() &&
@@ -274,10 +312,32 @@ export function createClusterPolicy(
 
       let queued = transactionKeys.get(ctx.session)
       if (!queued) {
-        queued = { keys: [], write: false, pubSub: false, keysBeforePubSub: 0 }
+        queued = {
+          keys: [],
+          keyDatabases: [],
+          write: false,
+          pubSub: false,
+          keysBeforePubSub: 0,
+          database: ctx.db,
+          crossDb: false,
+        }
         transactionKeys.set(ctx.session, queued)
       }
-      queued.keys.push(...plan.keys)
+      if (selects) {
+        // One that is going to fail selects nothing.
+        const { database } = plan.args as { database: number }
+        queued.database = ctx.server.databases[database] ?? queued.database
+        return
+      }
+      queued.crossDb ||= reachesOtherDatabase(
+        plan,
+        queued.database.id,
+        ctx.server.profile,
+      )
+      for (const key of plan.keys) {
+        queued.keys.push(key)
+        queued.keyDatabases.push(queued.database)
+      }
       queued.write ||= write
       queued.pubSub ||= shardPubSub
       if (!queued.pubSub) {
@@ -356,6 +416,8 @@ function pinScriptSlot(pin: ScriptSlotPin, slot: number): void {
 type SlotRouting = {
   /** The database the keys of a resharded slot are looked up in. */
   db: RedisDatabase
+  /** The database of each key instead, where a queue has selected others. */
+  keyDatabases?: readonly RedisDatabase[]
   /** The client sent ASKING, or the command is flagged `asking`. */
   asking: boolean
   /**
@@ -371,6 +433,8 @@ type SlotRouting = {
    * keys too ({@link countsAsShardPubSub}).
    */
   lookedUpKeys?: number
+  /** A command {@link reachesOtherDatabase}: TRYAGAIN on an open slot. */
+  crossDb: boolean
   /** Present and missing keys of a MIGRATING slot are TRYAGAIN (7.0.3+). */
   mixedKeysTryAgain: boolean
   /** A replica serves the slots of its master. */
@@ -421,6 +485,9 @@ function validateClusterSlot(
       : undefined
   const importing =
     !migratingTo && topology.importingSource(localNodeId, slot) !== undefined
+  if ((migratingTo || importing) && options.crossDb) {
+    throw new RedisTryAgainError()
+  }
   if ((migratingTo || importing) && options.migration !== 'keys') {
     if (migratingTo || options.asking || options.isMigrate) {
       return slot
@@ -442,7 +509,8 @@ function validateClusterSlot(
       if (index >= lookedUpKeys) {
         continue
       }
-      if (options.db.peekExists(key, now)) {
+      const db = options.keyDatabases?.[index] ?? options.db
+      if (db.peekExists(key, now)) {
         existing++
       } else {
         missing++

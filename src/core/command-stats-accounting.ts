@@ -43,7 +43,9 @@ const SCRIPT_COMMANDS: ReadonlySet<string> = new Set([
  *   for a timeout.
  * - The error CLIENT UNBLOCK sends is an error of CLIENT UNBLOCK, which counted
  *   it. The blocked command failed, on 7.0 for an UNBLOCK with TIMEOUT too, or
- *   was rejected (Valkey 8.1+).
+ *   was rejected (Valkey 8.1+). The MOVED of a slot that left the node ends it
+ *   the same way, but is counted here, and is no failure before 7.2
+ *   (`clientsCronHandleTimeout`, redis@7.0.15 timeout.c:75).
  */
 export function accountCommandStats(
   name: string,
@@ -78,7 +80,13 @@ export function accountCommandStats(
     if (stats.takeNewErrors()) stats.command(name).failedCalls++
   }
 
-  const countUnblocked = (isError: boolean) => {
+  const countUnblocked = (value: RedisValue) => {
+    const isError = value.kind === 'error'
+    if (isError && value.code === 'MOVED') {
+      stats.countError(errorText(value))
+      stats.takeNewErrors()
+      if (!reexecutes) return
+    }
     if (!profile.has('info.blocked-failures-counted')) return
     if (reexecutes && !isError) return
     if (profile.has('info.unblocked-rejected')) {
@@ -132,7 +140,7 @@ export function accountCommandStats(
       }
 
       busyNanos += monotonicNanos() - resumedAt
-      if (parked === 'unblocked') countUnblocked(value.kind === 'error')
+      if (parked === 'unblocked') countUnblocked(value)
       else if (parked !== 'no') countBlockedErrors(value)
       else countErrors(value)
       if (parked === 'no' || reexecutes) countCall()
