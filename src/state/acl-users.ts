@@ -125,12 +125,18 @@ export function hashAclPassword(password: Buffer): string {
 /** The users of one server: `default`, and those `ACL SETUSER` made. */
 export class AclUsers {
   readonly defaultUser: AclUser
+  /**
+   * `acl-pubsub-default`, managed via CONFIG GET/SET: whether a new user or
+   * selector starts with every channel, or with none.
+   */
+  allChannelsByDefault: boolean
   private readonly users = new Map<string, AclUser>()
 
   constructor(
     private readonly profile: CompatibilityProfile,
     password: Buffer,
   ) {
+    this.allChannelsByDefault = this.startsWithAllChannels
     this.defaultUser = new AclUser(
       DEFAULT_ACL_USER,
       this.defaultUserState(password),
@@ -170,9 +176,9 @@ export class AclUsers {
     }
   }
 
-  /** A selector without permissions; 6.2 still opens every channel. */
+  /** A selector without permissions, but for `acl-pubsub-default`. */
   newSelector(): AclSelector {
-    return new AclSelector(!this.profile.has('acl.default-resetchannels'))
+    return new AclSelector(this.allChannelsByDefault)
   }
 
   /** Change the user, or create it. */
@@ -205,9 +211,14 @@ export class AclUsers {
     }
   }
 
-  /** Put the default user back to its state at startup. */
-  resetDefaultUser(password: Buffer): void {
+  /** Put the default user and the settings back to their state at startup. */
+  resetDefaults(password: Buffer): void {
+    this.allChannelsByDefault = this.startsWithAllChannels
     this.defaultUser.state = this.defaultUserState(password)
+  }
+
+  private get startsWithAllChannels(): boolean {
+    return !this.profile.has('acl.default-resetchannels')
   }
 
   private defaultUserState(password: Buffer): AclUserState {

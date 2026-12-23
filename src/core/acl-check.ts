@@ -32,6 +32,9 @@ export function isNoAuthCommand(
   )
 }
 
+/** The part of a planned command the rules look at. */
+export type AclCall = Pick<CommandPlan, 'definition' | 'rawArgs' | 'keys'>
+
 /** Why a user may not run a command. */
 export type AclDenial = {
   readonly user: string
@@ -53,7 +56,7 @@ const REFUSAL_ORDER = { command: 1, key: 2, channel: 3 }
  */
 export function aclDenial(
   user: AclUser,
-  plan: CommandPlan,
+  call: AclCall,
   profile: CompatibilityProfile,
 ): AclDenial | undefined {
   const { root, selectors } = user.state
@@ -61,14 +64,14 @@ export function aclDenial(
     return undefined
   }
 
-  const command = lookupTableArity(plan.definition, plan.rawArgs, profile).name
-  const keys = commandKeys(plan, profile)
-  const channels = commandChannels(plan)
+  const command = lookupTableArity(call.definition, call.rawArgs, profile).name
+  const keys = commandKeys(call, profile)
+  const channels = commandChannels(call)
   let worst: Refusal | undefined
   for (const selector of [root, ...selectors]) {
     const refusal = selectorRefusal(
       selector,
-      plan,
+      call,
       command,
       keys,
       channels,
@@ -90,7 +93,7 @@ export function aclDenial(
 
 function selectorRefusal(
   selector: AclSelector,
-  plan: CommandPlan,
+  call: AclCall,
   command: string,
   keys: readonly KeyWithFlags[],
   channels: CommandChannels,
@@ -98,8 +101,8 @@ function selectorRefusal(
 ): Refusal | undefined {
   if (
     !selector.allows(command) &&
-    !isNoAuthCommand(plan.definition.name, profile) &&
-    !allowsFirstArg(selector, command, plan.rawArgs)
+    !isNoAuthCommand(call.definition.name, profile) &&
+    !allowsFirstArg(selector, command, call.rawArgs)
   ) {
     return { kind: 'command', position: 0 }
   }
@@ -202,16 +205,16 @@ type CommandChannels = {
 }
 
 /** The channels a command publishes or subscribes to (redis@7.2.4:src/db.c:2043). */
-function commandChannels(plan: CommandPlan): CommandChannels {
-  switch (plan.definition.name) {
+function commandChannels(call: AclCall): CommandChannels {
+  switch (call.definition.name) {
     case 'subscribe':
     case 'ssubscribe':
-      return { names: plan.rawArgs, pattern: false }
+      return { names: call.rawArgs, pattern: false }
     case 'psubscribe':
-      return { names: plan.rawArgs, pattern: true }
+      return { names: call.rawArgs, pattern: true }
     case 'publish':
     case 'spublish':
-      return { names: plan.rawArgs.slice(0, 1), pattern: false }
+      return { names: call.rawArgs.slice(0, 1), pattern: false }
     default:
       return { names: [], pattern: false }
   }
@@ -225,13 +228,13 @@ function commandChannels(plan: CommandPlan): CommandChannels {
  * `extraCommands`) answers with its own keys.
  */
 function commandKeys(
-  plan: CommandPlan,
+  call: AclCall,
   profile: CompatibilityProfile,
 ): readonly KeyWithFlags[] {
-  const { definition, rawArgs } = plan
+  const { definition, rawArgs } = call
   if (!commandTableEntry(definition.name, profile)) {
     const flags = fallbackKeyAccessFlags(definition.flags)
-    return plan.keys.map(key => ({ key, flags }))
+    return call.keys.map(key => ({ key, flags }))
   }
 
   const argv = [Buffer.from(definition.name), ...rawArgs]

@@ -217,6 +217,7 @@ function infoSections(ctx: RedisExecutionContext): InfoSection[] {
         `keyspace_hits:${stats.keyspaceHits}`,
         `keyspace_misses:${stats.keyspaceMisses}`,
         `total_error_replies:${stats.errorReplies}`,
+        ...aclDeniedLines(server),
       ],
     },
     {
@@ -270,6 +271,21 @@ function infoSections(ctx: RedisExecutionContext): InfoSection[] {
       since: 'info.redis8-sections',
       build: () => ['# Keysizes', ...infoKeysizesLines(server)],
     },
+  ]
+}
+
+/** The refusals the ACL rules made since startup; no TLS login is ever tried. */
+function aclDeniedLines({ profile, aclLog }: RedisServerState): string[] {
+  if (!profile.has('info.acl-access-denied')) return []
+  const { auth, command, key, channel } = aclLog.denied
+  return [
+    `acl_access_denied_auth:${auth}`,
+    `acl_access_denied_cmd:${command}`,
+    `acl_access_denied_key:${key}`,
+    `acl_access_denied_channel:${channel}`,
+    ...(profile.has('info.acl-access-denied-tls-cert')
+      ? ['acl_access_denied_tls_cert:0']
+      : []),
   ]
 }
 

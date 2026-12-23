@@ -92,7 +92,7 @@
     "prepare": "husky"
   },
   "dependencies": {
-    "lua-redis-wasm": "^2.1.0"
+    "lua-redis-wasm": "^2.2.0"
   },
   "peerDependencies": {
     "ioredis": "^5.0.0 || ^6.0.0",
