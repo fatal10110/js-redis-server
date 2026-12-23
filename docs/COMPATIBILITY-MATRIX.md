@@ -147,6 +147,7 @@ One row per `FeatureId`. A gate that is `-` everywhere is met only by a custom
 | `bitmap.noop-write-unsignalled` | - | yes | yes | yes | yes | yes | yes | [#703](https://github.com/fatal10110/js-redis-server/issues/703) |
 | `bitmap.range-before-lookup` | - | - | - | yes | yes | yes | yes | [#658](https://github.com/fatal10110/js-redis-server/issues/658) |
 | `blocking.reexecute-on-wake` | - | - | yes | yes | yes | yes | yes | [#701](https://github.com/fatal10110/js-redis-server/issues/701) |
+| `client.capa` | - | - | - | - | - | yes | yes | [#842](https://github.com/fatal10110/js-redis-server/issues/842) |
 | `client.info-multi-lazy-state` | - | - | - | - | - | - | yes | [#522](https://github.com/fatal10110/js-redis-server/issues/522) |
 | `client.kill.id-list` | - | - | - | - | - | - | yes | [#249](https://github.com/fatal10110/js-redis-server/issues/249) |
 | `client.kill.id-positive` | - | yes | yes | yes | yes | yes | yes | [#249](https://github.com/fatal10110/js-redis-server/issues/249) |
@@ -162,6 +163,7 @@ One row per `FeatureId`. A gate that is `-` everywhere is met only by a custom
 | `client.no-touch` | - | - | yes | yes | yes | yes | yes | [#251](https://github.com/fatal10110/js-redis-server/issues/251) |
 | `client.pause.extra-args` | - | - | - | - | - | - | yes | [#250](https://github.com/fatal10110/js-redis-server/issues/250) |
 | `client.pending-close-ignores-pushes` | - | - | - | - | - | yes | yes | [#731](https://github.com/fatal10110/js-redis-server/issues/731), [#760](https://github.com/fatal10110/js-redis-server/issues/760) |
+| `client.reset-clears-no-evict` | - | - | yes | yes | yes | yes | yes | [#810](https://github.com/fatal10110/js-redis-server/issues/810) |
 | `client.setinfo` | - | - | yes | yes | yes | yes | yes | [#297](https://github.com/fatal10110/js-redis-server/issues/297) |
 | `client.tracking-script-command-keys` | - | - | yes | yes | yes | yes | yes | [#252](https://github.com/fatal10110/js-redis-server/issues/252) |
 | `client.tracking-sync-flush-push-first` | - | - | - | yes | yes | - | - | [#252](https://github.com/fatal10110/js-redis-server/issues/252) |

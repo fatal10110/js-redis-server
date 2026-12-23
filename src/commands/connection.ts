@@ -9,6 +9,7 @@ import type {
   RedisExecutionContext,
 } from '../core/redis-context'
 import { NoAuthError, RedisCommandError, errors } from '../core/redis-error'
+import { asCString } from '../core/subcommand-errors'
 import { RedisResult } from '../core/redis-result'
 import { RedisValue } from '../core/redis-value'
 import {
@@ -56,6 +57,14 @@ import { infoReplicationLines } from './replication'
 const INVALID_CLIENT_NAME_MESSAGE =
   'Client names cannot contain spaces, newlines or special characters.'
 
+/**
+ * `validateClientAttr`: only `!` to `~`, so that a value cannot break the
+ * space-separated client line. It reads a C string, up to the first NUL.
+ */
+function isValidClientAttribute(value: Buffer): boolean {
+  return asCString(value).every(byte => byte >= 0x21 && byte <= 0x7e)
+}
+
 function assertValidClientName(name: Buffer): void {
   for (const byte of name) {
     if (byte >= 0x21 && byte <= 0x7e) {
@@ -70,6 +79,37 @@ function setClientName(session: RedisClientSession, name: Buffer): void {
   assertValidClientName(name)
 
   session.attributes.name = name.length === 0 ? null : name
+}
+
+/** CLIENT SETINFO: an empty value unsets the attribute. */
+function setClientInfo(
+  session: RedisClientSession,
+  option: Buffer,
+  value: Buffer,
+): void {
+  const echoed = asCString(option)
+  const name = asciiLowerCase(echoed.toString())
+  if (name !== 'lib-name' && name !== 'lib-ver') {
+    throw new RedisCommandError(
+      Buffer.concat([
+        Buffer.from("Unrecognized option '"),
+        echoed,
+        Buffer.from("'"),
+      ]),
+    )
+  }
+  if (!isValidClientAttribute(value)) {
+    throw new RedisCommandError(
+      `${echoed.toString()} cannot contain spaces, newlines or special characters.`,
+    )
+  }
+
+  const attribute = value.length === 0 ? null : value
+  if (name === 'lib-name') {
+    session.attributes.libraryName = attribute
+  } else {
+    session.attributes.libraryVersion = attribute
+  }
 }
 
 function redisMode(ctx: RedisExecutionContext): string {
@@ -895,7 +935,8 @@ function clientConditionResults(
 ): boolean[] {
   const { ids, addr, laddr, type, user, flags, databaseId, capabilities, ip } =
     conditions
-  const { name, libraryName, libraryVersion } = session.attributes
+  const { name, libraryName, libraryVersion, redirectCapable } =
+    session.attributes
   const results: boolean[] = []
   if (ids !== undefined) results.push(ids.has(BigInt(session.clientId)))
   if (addr !== undefined) results.push(clientPeerAddress(session) === addr)
@@ -919,8 +960,10 @@ function clientConditionResults(
   if (databaseId !== undefined) {
     results.push(session.selectedDatabase === databaseId)
   }
-  // No client has a capability (CLIENT CAPA is not implemented).
-  if (capabilities !== undefined) results.push(capabilities === '')
+  // `r` is the only letter the filter takes; '' asks for no capability.
+  if (capabilities !== undefined) {
+    results.push(capabilities === '' || redirectCapable)
+  }
   if (ip !== undefined) results.push(clientHasIp(session, ip))
   return results
 }
@@ -1249,6 +1292,7 @@ export const clientCommand = defineCommand({
   flags: ['readonly', 'admin', 'noscript'],
   introspection: {
     subcommands: [
+      commandSubcommandInfo('client|capa', -3),
       commandSubcommandInfo('client|id', 2),
       commandSubcommandInfo('client|info', 2),
       commandSubcommandInfo('client|kill', -3),
@@ -1312,11 +1356,29 @@ export const clientCommand = defineCommand({
         2,
         ctx.server.profile,
       )
-      const attribute = asciiLowerCase(args.args[0].toString())
-      if (attribute === 'lib-name') {
-        ctx.session.attributes.libraryName = args.args[1]
-      } else if (attribute === 'lib-ver') {
-        ctx.session.attributes.libraryVersion = args.args[1]
+      setClientInfo(ctx.session, args.args[0], args.args[1])
+      return ok()
+    }
+
+    if (subcommand === 'capa') {
+      if (!ctx.server.profile.has('client.capa')) {
+        throw unknownSubcommandError(
+          'CLIENT',
+          args.subcommand,
+          ctx.server.profile,
+        )
+      }
+
+      expectSubcommandArgCount(
+        'CLIENT',
+        args.subcommand,
+        args.args,
+        { min: 1 },
+        ctx.server.profile,
+      )
+      // A capability the server does not know is ignored.
+      if (args.args.some(name => equalsAscii(asCString(name), 'redirect'))) {
+        ctx.session.attributes.redirectCapable = true
       }
       return ok()
     }
@@ -1688,10 +1750,12 @@ export const resetCommand = defineCommand({
   keys: () => [],
   execute: (_args, ctx) => {
     const { attributes } = ctx.session
+    // `clearClientConnectionState` keeps the library name and version, which
+    // still describe the client behind the connection, and CLIENT CAPA's.
     attributes.name = null
-    attributes.libraryName = null
-    attributes.libraryVersion = null
-    attributes.noEvict = false
+    if (ctx.server.profile.has('client.reset-clears-no-evict')) {
+      attributes.noEvict = false
+    }
     attributes.noTouch = false
     resetClientReplyMode(ctx.session)
     ctx.session.resetPushProducers()

@@ -221,6 +221,8 @@ Current profile gates:
 | `GEOSEARCH`, `GEOSEARCHSTORE` | `redis-6.2+` | `valkey-8.0+` |
 | `SET NX GET` | `redis-7.0+` | `valkey-8.0+` |
 | `CLIENT SETINFO` | `redis-7.2+` | `valkey-8.0+` |
+| `CLIENT CAPA` | never | `valkey-8.0+` |
+| `RESET` turns `CLIENT NO-EVICT` off (before: keeps it) | `redis-7.2+` | `valkey-8.0+` |
 | `ssub`, `multi-mem`, `rbs`, `rbp` and `resp` in `CLIENT LIST` / `CLIENT INFO`, and `cmd` naming `container\|subcommand` (6.2: the container); `lib-name` / `lib-ver` follow `CLIENT SETINFO` | `redis-7.0+` | `valkey-8.0+` |
 | `watch` in `CLIENT LIST` / `CLIENT INFO` | `redis-7.4+` | `valkey-8.0+` |
 | `io-thread` in `CLIENT LIST` / `CLIENT INFO` | `redis-8.0+` | never |
