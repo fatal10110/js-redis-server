@@ -201,6 +201,8 @@ export type FeatureId =
   | 'glob.nesting-limit'
   | 'client.pending-close-ignores-pushes'
   | 'reset.no-auth'
+  | 'monitor.skips-postponed'
+  | 'monitor.skips-postponed-fixed'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

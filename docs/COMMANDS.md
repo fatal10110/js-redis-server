@@ -152,7 +152,11 @@ their `_RO` forms are stamped when dispatched, before their script runs (Redis
 feeds them from inside the command), so their line reads no later than its
 `lua` lines; every other command is stamped after it ran. A command that blocks
 (`BLPOP`, `XREAD BLOCK`, ...) is emitted once, when it blocks, so its line comes
-before that of the command that wakes it. Commands refused before they run
+before that of the command that wakes it. A command `CLIENT PAUSE` postponed
+is not emitted once it runs on Redis 7.2.0 - 7.4.5 and 8.0.0 - 8.0.3 (every
+7.2 patch) and Valkey 7.2.0 - 7.2.9, 8.0.0 - 8.0.4 and 8.1.0 - 8.1.1, except
+`EVAL`, `EVALSHA`, `FCALL` and their `_RO` forms; the other versions emit it.
+Commands refused before they run
 (`NOAUTH`, the subscribed-context refusal) are not emitted, except `EXEC`.
 `MONITOR` is flagged `noscript` and is rejected from Lua.
 

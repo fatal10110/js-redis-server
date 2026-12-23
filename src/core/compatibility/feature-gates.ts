@@ -1002,4 +1002,17 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // it is NOAUTH). Probed on redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0
   // and valkey-server 8.0.0, 9.0.0 (#778).
   'reset.no-auth': { redis: '7.0.0', valkey: '7.2.0' },
+  // MONITOR never shows a command CLIENT PAUSE postponed, once it runs
+  // (`CMD_CALL_REPROCESSING`, redis@7.2.0 server.c:3837, 4159, 3580; absent in
+  // 7.0.15), until `call()` checks `CLIENT_REEXECUTING_COMMAND` instead, set
+  // only for a command unblocked on its keys (redis@7.4.6 server.c:3540,
+  // 8.0.4: 3650, never in 7.2; valkey@7.2.10 server.c:3489, 8.0.5: 3501,
+  // 8.1.2: 3703). Probed on redis-server 6.2.14, 7.0.15, 7.2.4, 7.2.17, 7.4.4,
+  // 7.4.5, 7.4.6, 8.0.0, 8.0.3, 8.0.4, 8.0.6 and valkey-server 7.2.9, 7.2.10,
+  // 8.0.0, 8.0.4, 8.0.5, 8.1.1, 8.1.2, 9.0.0 (#776).
+  'monitor.skips-postponed': { redis: '7.2.0', valkey: '7.2.0' },
+  'monitor.skips-postponed-fixed': {
+    redis: ['7.4.6', '8.0.4'],
+    valkey: ['7.2.10', '8.0.5', '8.1.2'],
+  },
 }

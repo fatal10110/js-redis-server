@@ -4,6 +4,12 @@ import type { RedisResult } from '../redis-result'
 
 export type PolicyResult = RedisResult | void
 
+/** What a policy tells the executor about a command it lets run. */
+export type CommandDispatch = {
+  /** CLIENT PAUSE held the command back before it ran. */
+  postponed?: boolean
+}
+
 export interface ExecutionPolicy {
   readonly name: string
 
@@ -39,6 +45,7 @@ export interface ExecutionPolicy {
   beforeExecute?(
     plan: CommandPlan,
     ctx: RedisExecutionContext,
+    dispatch: CommandDispatch,
   ): PolicyResult | Promise<PolicyResult>
 }
 
