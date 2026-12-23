@@ -8,10 +8,13 @@ import {
   type CompatibilitySpec,
 } from '../src/internal'
 
-function connect(compatibility: CompatibilitySpec): ClientSession {
+function connect(
+  compatibility: CompatibilitySpec,
+  clientAddress?: string,
+): ClientSession {
   const server = new RedisServerState({ compatibility })
   const executor = createRedisCommandExecutor({ compatibility: server.profile })
-  return new ClientSession({ server, executor })
+  return new ClientSession({ server, executor, clientAddress })
 }
 
 async function run(session: ClientSession, ...args: string[]) {
@@ -37,6 +40,39 @@ test('Valkey 8.1 parses the CLIENT KILL filters in CLIENT LIST', async () => {
     ':0\r\n',
   )
   assert.strictEqual(await run(session, 'CLIENT', 'KILL', 'ID', 'abc'), syntax)
+})
+
+// #647. New in 9.0: valkey 8.1 has none of these filters.
+test('Valkey 8.1 refuses the CLIENT LIST filters of 9.0', async () => {
+  const session = connect({ flavor: 'valkey', version: '8.1.0' })
+  for (const option of ['NAME', 'IDLE', 'DB', 'NOT-ID', 'NOT-TYPE']) {
+    for (const subcommand of ['LIST', 'KILL']) {
+      assert.strictEqual(
+        await run(session, 'CLIENT', subcommand, option, '5'),
+        '-ERR syntax error\r\n',
+      )
+    }
+  }
+})
+
+// #647, valkey@9.0.0:src/networking.c:4801 (clientMatchesIpFilter).
+test('CLIENT LIST IP takes an IPv6 address without its brackets', async () => {
+  const session = connect('valkey-9.0', '[::1]:5000')
+  const empty = '$0\r\n\r\n'
+  assert.match(await run(session, 'CLIENT', 'LIST', 'IP', '::1'), /id=/)
+  assert.strictEqual(await run(session, 'CLIENT', 'LIST', 'IP', '::'), empty)
+  assert.strictEqual(
+    await run(session, 'CLIENT', 'LIST', 'NOT-IP', '::1'),
+    empty,
+  )
+})
+
+test('CLIENT LIST DB is bounded by the number of databases', async () => {
+  const session = connect('valkey-9.0')
+  assert.strictEqual(
+    await run(session, 'CLIENT', 'LIST', 'DB', '1'),
+    '-ERR DB number should be between 0 and 0\r\n',
+  )
 })
 
 describe('INFO and CONFIG without a listener', () => {
