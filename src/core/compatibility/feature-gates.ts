@@ -1087,4 +1087,16 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   'memory.stats-redis74-fields': { redis: '7.4.0', valkey: '8.0.0' },
   'memory.stats-redis8-fields': { redis: '8.0.0' },
   'memory.stats-slot-migration-fields': { valkey: '9.0.0' },
+  // LATENCY HISTOGRAM and its HELP entry (redis@7.0.0 latency.c:743).
+  'latency.histogram': { redis: '7.0.0', valkey: '7.2.0' },
+  // Where LATENCY DOCTOR, which finds monitoring disabled, sends the reader:
+  // Redis 8.0 has a new URL (redis@8.0.0 latency.c:207), Valkey 8.0 names
+  // Valkey and gives none (valkey@8.0.0 latency.c:219; valkey@7.2.4:227 is
+  // still Redis'). Probed, like LOLWUT below, on redis-server 6.2.14, 7.0.15,
+  // 7.2.4, 7.4.4, 8.0.0 and valkey-server 8.0.0, 8.1.0, 9.0.0 (#337).
+  'latency.doctor-redis8-url': { redis: '8.0.0' },
+  'latency.doctor-valkey-text': { valkey: '8.0.0' },
+  // LOLWUT 9, and every LOLWUT says Valkey instead of Redis (valkey@9.0.0
+  // lolwut.c:46-79; valkey@8.1.0 has neither) (#338).
+  'lolwut.valkey9': { valkey: '9.0.0' },
 }

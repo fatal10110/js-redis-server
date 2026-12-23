@@ -572,3 +572,17 @@ function fpconvDtoa(value: number): string {
   const { digits, K } = grisu2(value)
   return (neg ? '-' : '') + emitDigits(digits.join(''), K, neg)
 }
+
+/** C's `%.2f`: a value halfway between two goes to the even one. */
+export function formatTwoDecimals(value: number): string {
+  if (value < 0 || Object.is(value, -0)) {
+    return `-${formatTwoDecimals(-value)}`
+  }
+  if (value === Infinity) return 'inf'
+  // From here on `toFixed()` is exponential.
+  if (value >= 1e21) return `${BigInt(value)}.00`
+  const halfway = (value * 8) % 2 === 1
+  if (!halfway) return value.toFixed(2)
+  const below = Math.floor(value * 100)
+  return ((below % 2 === 0 ? below : below + 1) / 100).toFixed(2)
+}

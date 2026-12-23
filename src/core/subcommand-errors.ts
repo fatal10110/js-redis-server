@@ -181,7 +181,7 @@ function subcommandErrorBody(
  * keeps a raw NUL out of a `-ERR ...\r\n` simple-error frame, a body real Redis
  * has no way to produce.
  */
-function asCString(value: Buffer): Buffer {
+export function asCString(value: Buffer): Buffer {
   const nul = value.indexOf(0)
   return nul === -1 ? value : value.subarray(0, nul)
 }

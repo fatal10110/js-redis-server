@@ -29,7 +29,9 @@ import { geoCommands } from './geo'
 import { hashesCommands } from './hashes'
 import { hyperloglogCommands } from './hyperloglog'
 import { keysCommands } from './keys'
+import { latencyCommand } from './latency'
 import { listsCommands } from './lists'
+import { lolwutCommand } from './lolwut'
 import { memoryCommand } from './memory'
 import { monitorCommands } from './monitor'
 import { objectCommand } from './object'
@@ -60,6 +62,8 @@ export const redisCommandDefinitions: readonly CommandDefinition[] = [
   ...keysCommands,
   objectCommand,
   memoryCommand,
+  latencyCommand,
+  lolwutCommand,
   debugCommand,
   ...dumpRestoreCommands,
   ...migrateCommands,

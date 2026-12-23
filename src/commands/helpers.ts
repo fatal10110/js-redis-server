@@ -66,6 +66,11 @@ export function simpleString(value: string): RedisResult {
   return RedisResult.create(RedisValue.simpleString(value))
 }
 
+/** `addReplyVerbatim(..., "txt")`: a verbatim string, on RESP2 a bulk one. */
+export function verbatimText(text: string): RedisResult {
+  return RedisResult.create(RedisValue.verbatim('txt', Buffer.from(text)))
+}
+
 export function array(items: RedisValue[]): RedisResult {
   return RedisResult.create(RedisValue.array(items))
 }

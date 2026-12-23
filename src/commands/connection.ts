@@ -26,6 +26,7 @@ import {
   expectSubcommandArgCount,
   helpReply,
   subcommandSyntaxError,
+  verbatimText,
 } from './helpers'
 import { commandDocs, commandSubcommandInfo } from './introspection'
 import {
@@ -73,15 +74,6 @@ function redisMode(ctx: RedisExecutionContext): string {
 
 function value(value: string): RedisValue {
   return RedisValue.bulkString(Buffer.from(value))
-}
-
-/**
- * INFO, CLIENT INFO and CLIENT LIST answer with `addReplyVerbatim(..., "txt")`
- * on every version: a RESP3 verbatim string (`=<len>\r\ntxt:...`), which
- * RESP2 sends as a plain bulk string.
- */
-function verbatimText(text: string): RedisResult {
-  return RedisResult.create(RedisValue.verbatim('txt', Buffer.from(text)))
 }
 
 /** One INFO section, in {@link infoSections}' order. */
