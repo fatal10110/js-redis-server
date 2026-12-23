@@ -4,7 +4,6 @@ import { introspectionFor, type CommandPlan } from './command-definition'
 import type { CompatibilityProfile } from './compatibility'
 import { commandTableEntry } from './compatibility/command-table'
 import { asciiLowerCase } from './ascii-case'
-import { textOrBytes } from './byte-text'
 import { redisGlobMatch } from './glob'
 import {
   fallbackKeyAccessFlags,
@@ -263,14 +262,6 @@ function commandKeys(
   return subcommand ? [] : (definition.rawKeys?.(argv, profile) ?? [])
 }
 
-/** The `-NOPERM` a refused command answers. */
-export function noPermError(
-  denial: AclDenial,
-  profile: CompatibilityProfile,
-): RedisCommandError {
-  return denialError(denialText(denial, profile), 'NOPERM')
-}
-
 /** The `-NOPERM` a queued command answers when EXEC finds it refused. */
 export function noPermAtExecError(denial: AclDenial): RedisCommandError {
   const reason = {
@@ -282,22 +273,6 @@ export function noPermAtExecError(denial: AclDenial): RedisCommandError {
     `ACLs rules changed between the moment the transaction was accumulated and the EXEC call. This command is no longer allowed for the following reason: ${reason}`,
     'NOPERM',
   )
-}
-
-/** What `redis.call` / `redis.pcall` fail with. */
-export function noPermInScriptError(
-  denial: AclDenial,
-  profile: CompatibilityProfile,
-): RedisCommandError {
-  if (profile.has('acl.denial-names-user')) {
-    return denialError(`ACL failure in script: ${denialText(denial, profile)}`)
-  }
-  const reason = {
-    command: "can't run this command or subcommand",
-    key: "can't access at least one of the keys mentioned in the command arguments",
-    channel: "can't publish to the channel mentioned in the command",
-  }[denial.kind]
-  return new RedisCommandError(`The user executing the script ${reason}`)
 }
 
 /** What `ACL DRYRUN` replies, a string: it names the key or channel. */
@@ -313,22 +288,4 @@ export function aclDryRunText(
       ? `${user} has no permissions to run the '${denial.command}' command`
       : `${user} has no permissions to access the '${denial.target?.toString('latin1')}' ${denial.kind}`
   return Buffer.from(text, 'latin1')
-}
-
-function denialText(denial: AclDenial, profile: CompatibilityProfile): string {
-  const { user, kind, command } = denial
-  if (profile.has('acl.denial-names-user')) {
-    return kind === 'command'
-      ? `User ${user} has no permissions to run the '${command}' command`
-      : `No permissions to access a ${kind}`
-  }
-  if (kind !== 'command') {
-    return `this user has no permissions to access one of the ${kind}s used as arguments`
-  }
-  const suffix = profile.has('acl.selectors') ? '' : ' or its subcommand'
-  return `this user has no permissions to run the '${command}' command${suffix}`
-}
-
-function denialError(text: string, code?: string): RedisCommandError {
-  return new RedisCommandError(textOrBytes(Buffer.from(text, 'latin1')), code)
 }

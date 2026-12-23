@@ -224,8 +224,10 @@ function aclSetUser(
 }
 
 /**
- * The user's subscribers with a channel the new rules no longer open
- * (`ACLKillPubsubClientsIfNeeded`, redis@7.2.4:src/acl.c:1863-1973).
+ * The user's subscribers with a channel the new rules do not open
+ * (`ACLKillPubsubClientsIfNeeded`, redis@7.2.4:src/acl.c:1863-1973). Nobody is
+ * checked while the user has no channel rule to lose, so a connection that
+ * subscribed before it logged in, to a channel the user never had, stays.
  */
 function sessionsLosingChannels(
   user: AclUser,
@@ -238,6 +240,17 @@ function sessionsLosingChannels(
   }
   const rules = selectors.flatMap(selector => selector.channels)
   const { profile } = ctx.server
+  // 7.0+ mean to look the old rules up in the new ones too, but compare
+  // pointers (`listSearchKey` without a match method): none is ever found.
+  const isKept = (channel: string): boolean =>
+    !profile.has('acl.selectors') && rules.includes(channel)
+  const { root, selectors: extra } = user.state
+  const losesNoRule = [root, ...extra].every(
+    selector => !selector.allChannels && selector.channels.every(isKept),
+  )
+  if (losesNoRule) {
+    return []
+  }
   return ctx.server
     .getConnectedClients()
     .filter(
@@ -311,16 +324,18 @@ function aclDryRun(
   return denial ? bulk(aclDryRunText(denial, profile)) : ok()
 }
 
+/** An error that quotes an argument with `%s`: it ends at a NUL. */
 function quotedError(
   before: string,
   name: Buffer,
   after: string,
 ): RedisCommandError {
+  const nul = name.indexOf(0)
   return new RedisCommandError(
     textOrBytes(
       Buffer.concat([
         Buffer.from(`${before}'`),
-        name,
+        nul === -1 ? name : name.subarray(0, nul),
         Buffer.from(`'${after}`),
       ]),
     ),

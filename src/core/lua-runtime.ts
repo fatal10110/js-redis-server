@@ -14,7 +14,7 @@ import {
   VALKEY_REDIS_COMPAT_VERSION,
   type CompatibilityProfile,
 } from './compatibility/profile'
-import { aclDenial, noPermInScriptError } from './acl-check'
+import { aclDenial } from './acl-check'
 import { commandTableEntry } from './compatibility/command-table'
 import { mayReplicate } from './compatibility/may-replicate'
 import type { CommandDefinition, CommandPlan } from './command-definition'
@@ -408,7 +408,7 @@ export class RedisLuaRuntime {
     const denial = plan && aclDenial(ctx.session.user, plan, profile)
     if (denial) {
       countRefusal(lookup.name, REFUSED, ctx, true)
-      const error = noPermInScriptError(denial, profile)
+      const error = errors.noPermInScript(denial, profile)
       return profile.has('script.abort-error-suffix')
         ? redisErrorToLuaReply(error)
         : legacyScriptError(error.message, call)

@@ -51,15 +51,20 @@ export function applyAclRules(
     ? mergeSelectorRules(rules)
     : { rules }
   if ('unmatched' in merged) {
-    return `Unmatched parenthesis in acl selector starting at '${merged.unmatched}'.`
+    return `Unmatched parenthesis in acl selector starting at '${untilNul(merged.unmatched)}'.`
   }
   for (const rule of merged.rules) {
     const failure = applyUserRule(state, rule, context)
     if (failure) {
-      return `Error in ACL SETUSER modifier '${rule}': ${failure}`
+      return `Error in ACL SETUSER modifier '${untilNul(rule)}': ${failure}`
     }
   }
   return undefined
+}
+
+/** What `%s` prints of an argument. */
+function untilNul(text: string): string {
+  return text.split('\0', 1)[0]
 }
 
 /** A `(...)` selector may be spread over several arguments. */
@@ -244,22 +249,24 @@ function applyKeyPattern(
   }
   // `%~pattern`, without a permission, is a syntax error since the patch
   // releases that fixed it (7.4.4, valkey 9.0.0). Earlier ones take it, and
-  // the next ACL GETUSER or LIST crashes them.
+  // the next ACL GETUSER or LIST crashes them. After a permission the `~` may
+  // be missing: the pattern is then empty (redis@7.2.4:src/acl.c:1048-1061).
   const match = typed
-    ? /^%(r|w|rw|wr)~([^]*)$/i.exec(rule)
+    ? /^%(r|w|rw|wr)(?:~([^]*))?$/i.exec(rule)
     : /^(~)([^]*)$/.exec(rule)
-  if (!match || hasAclSpaces(match[2])) {
+  const pattern = match?.[2] ?? ''
+  if (!match || hasAclSpaces(pattern)) {
     return FAILURES.syntax
   }
 
   const access = typed ? asciiLowerCase(match[1]) : 'rw'
   const added: AclKeyPattern = {
-    pattern: match[2],
+    pattern,
     read: access.includes('r'),
     write: access.includes('w'),
   }
   const index = selector.keyPatterns.findIndex(
-    ({ pattern }) => pattern === added.pattern,
+    known => known.pattern === pattern,
   )
   if (index === -1) {
     selector.keyPatterns.push(added)
@@ -267,7 +274,7 @@ function applyKeyPattern(
   }
   const previous = selector.keyPatterns[index]
   selector.keyPatterns[index] = {
-    pattern: added.pattern,
+    pattern,
     read: previous.read || added.read,
     write: previous.write || added.write,
   }

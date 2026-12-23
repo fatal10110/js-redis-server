@@ -251,8 +251,10 @@ entry it resolves to, `container|subcommand` from 7.0, such as Valkey 9.0's
 [`AclPolicy`](../src/core/execution-policies/acl-policy.ts) answers `NOPERM` for
 a command, key or channel the session's user
 ([`AclUsers`](../src/state/acl-users.ts), one per server state) is not allowed,
-when it is sent and again when `EXEC` replays it (the Lua runtime makes the same
-check for `redis.call`, with its own wording), and cluster
+when it is sent, again when `EXEC` replays it, and again when a waiting command
+goes on (`refuseRerun`: held back by `CLIENT PAUSE`, or from 7.2 blocked and
+woken by a key; the Lua runtime makes the same check for `redis.call`, with its
+own wording), and cluster
 routing must validate (and possibly redirect/reject) **before** a command is
 queued into a transaction — exactly like real Redis Cluster refuses a `MOVED`
 key, or a command whose own keys span slots, at queue time. Queued commands

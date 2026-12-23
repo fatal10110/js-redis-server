@@ -918,7 +918,9 @@ Redis 7.0+, so the `redis-6.2` profile rejects it.
 
 Users are kept per server (each node of a cluster has its own) and enforced for
 every command: a call its user may not make is `-NOPERM`, also when it is
-queued, again at `EXEC`, and from a script. Rules cover commands, categories,
+queued, again at `EXEC`, and from a script. A command `CLIENT PAUSE` held back
+is checked again when it goes on, and from 7.2 a blocked one when a key wakes
+it. Rules cover commands, categories,
 subcommands and first arguments, keys (`~`, and from 7.0 `%R~` / `%W~`),
 channels (`&`), passwords and, from 7.0, `(...)` selectors.
 

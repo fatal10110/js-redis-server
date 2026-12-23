@@ -5,6 +5,7 @@ import type { RedisMonitorCommandEvent } from '../state/monitor-feed'
 import type { RedisServerState } from '../state/server-state'
 import type { CommandExecutor } from './command-executor'
 import type { CommandPlan } from './command-definition'
+import type { RedisCommandError } from './redis-error'
 import type { RedisResult } from './redis-result'
 import type { RespVersion } from './resp-encoder'
 
@@ -250,6 +251,12 @@ export interface RedisExecutionContext {
   readonly monitor?: RedisMonitorContext
   readonly signal: AbortSignal
   park: ParkHandler
+  /**
+   * For a blocked command that a ready key makes the server process again
+   * (`blocking.reexecute-on-wake`): the error of a policy that refuses it now
+   * (`ACL SETUSER` took the key away). The command must end with it.
+   */
+  readonly refuseRerun?: () => RedisCommandError | undefined
 }
 
 export function createDefaultParkHandler(): ParkHandler {

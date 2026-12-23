@@ -359,7 +359,7 @@ function formatClientLine(
   session: RedisClientSession,
   profile: CompatibilityProfile,
   tracking: ClientTrackingTable,
-): string {
+): Buffer {
   const { name, libraryName, libraryVersion } = session.attributes
   const redis7 = profile.has('client.list.redis7-fields')
   const fields = [
@@ -417,7 +417,8 @@ function formatClientLine(
     fields.push('tot-net-in=0', 'tot-net-out=0', 'tot-cmds=0')
   }
 
-  return `${fields.join(' ')}\n`
+  // The user's name is bytes held as latin1; the rest is ASCII.
+  return Buffer.from(`${fields.join(' ')}\n`, 'latin1')
 }
 
 /**
@@ -843,7 +844,7 @@ function parseClientFilter(
     if (option === 'user') {
       const user = ctx.server.acl.get(value.toString('latin1'))
       if (!user) {
-        throw new RedisCommandError(`No such user '${value.toString()}'`)
+        throw errors.noSuchUser(value)
       }
       conditions.user = user
       continue
@@ -1593,7 +1594,7 @@ export const clientCommand = defineCommand({
           ctx.server.clientTracking,
         ),
       )
-      return verbatimText(lines.join(''))
+      return verbatimText(Buffer.concat(lines))
     }
 
     if (subcommand === 'tracking') {

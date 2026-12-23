@@ -1,4 +1,5 @@
 import { textOrBytes } from './byte-text'
+import type { AclDenial } from './acl-check'
 import type { CompatibilityProfile } from './compatibility'
 import { shareClass } from './shared-class'
 
@@ -256,6 +257,28 @@ function echoed(value: Buffer): Buffer {
   ) as Buffer
 }
 
+/** Why the ACL refuses a command, in the profile's words. */
+function aclDenialText(
+  { user, kind, command }: AclDenial,
+  profile: CompatibilityProfile,
+): string {
+  if (profile.has('acl.denial-names-user')) {
+    return kind === 'command'
+      ? `User ${user} has no permissions to run the '${command}' command`
+      : `No permissions to access a ${kind}`
+  }
+  if (kind !== 'command') {
+    return `this user has no permissions to access one of the ${kind}s used as arguments`
+  }
+  const suffix = profile.has('acl.selectors') ? '' : ' or its subcommand'
+  return `this user has no permissions to run the '${command}' command${suffix}`
+}
+
+/** Reply text whose user name is bytes held as a latin1 string. */
+function latin1Text(text: string): string | Buffer {
+  return textOrBytes(Buffer.from(text, 'latin1'))
+}
+
 /**
  * Fixed-text client-visible errors. Each call returns a fresh
  * {@link RedisCommandError}; the strings are the exact wire text of real
@@ -275,6 +298,34 @@ export const errors = Object.freeze({
     new RedisCommandError(`wrong number of arguments for ${command}`),
 
   // Auth / handshake
+  /** CLIENT KILL USER with a name no user has. */
+  noSuchUser: (name: Buffer) =>
+    new RedisCommandError(
+      textOrBytes(
+        Buffer.concat([
+          Buffer.from("No such user '"),
+          echoed(name),
+          Buffer.from("'"),
+        ]),
+      ),
+    ),
+  /** What the user of the connection may not run (`ACL SETUSER`). */
+  noPerm: (denial: AclDenial, profile: CompatibilityProfile) =>
+    new RedisCommandError(latin1Text(aclDenialText(denial, profile)), 'NOPERM'),
+  /** The same refusal for `redis.call` / `redis.pcall`. */
+  noPermInScript: (denial: AclDenial, profile: CompatibilityProfile) => {
+    if (profile.has('acl.denial-names-user')) {
+      return new RedisCommandError(
+        latin1Text(`ACL failure in script: ${aclDenialText(denial, profile)}`),
+      )
+    }
+    const reason = {
+      command: "can't run this command or subcommand",
+      key: "can't access at least one of the keys mentioned in the command arguments",
+      channel: "can't publish to the channel mentioned in the command",
+    }[denial.kind]
+    return new RedisCommandError(`The user executing the script ${reason}`)
+  },
   /** `AUTH <password>` (single-arg) when the server has no `requirepass` set. */
   noPasswordConfigured: () =>
     new RedisCommandError(

@@ -178,6 +178,11 @@ export async function blockOnKeys<TResult>(
       // Woken, then killed: a client that is gone takes nothing.
       if (outcomes.length > 0 || ctx.signal.aborted) return
       if (type !== undefined && db.getType(key) !== type) return
+      const refusal = reexecutes ? ctx.refuseRerun?.() : undefined
+      if (refusal) {
+        outcomes.push({ error: refusal })
+        return
+      }
       try {
         const result = attempt(reexecutes ? keys : [key])
         if (result !== null) outcomes.push({ result })

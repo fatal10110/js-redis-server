@@ -11,6 +11,8 @@ export interface CommandStatsAccount {
   called(): void
   /** `park`, minus the time parked. */
   watchPark(park: ParkHandler): ParkHandler
+  /** It blocked, and a policy refused it when a key woke it (7.2+). */
+  refusedOnRerun(): void
   /** The command is done: run, queued or refused. */
   finish(result: RedisResult): void
 }
@@ -33,7 +35,8 @@ const SCRIPT_COMMANDS: ReadonlySet<string> = new Set([
  * - One that runs counts as it ends, so INFO never counts itself. An error
  *   makes it a failed call, unless a command it ran itself (EXEC's queue, a
  *   script's calls) is charged with that error already.
- * - One a policy refuses is a rejected call. A queued one is nothing yet.
+ * - One a policy refuses is a rejected call, also when it had blocked and is
+ *   refused as it runs again. A queued one is nothing yet.
  * - One that blocks counts once it is served or timed out from 7.2, which runs
  *   it again (`blocking.reexecute-on-wake`), and as it blocks before, when only
  *   its end adds to it (`updateStatsOnUnblock`): no failure on 6.2, no latency
@@ -53,6 +56,7 @@ export function accountCommandStats(
   const isExec = plan.definition.name === 'exec'
   const reexecutes = profile.has('blocking.reexecute-on-wake')
   let ran = false
+  let refused = false
   let resumedAt = 0n
   let busyNanos = 0n
   let parked: 'no' | 'timed-out' | 'woken' | 'unblocked' = 'no'
@@ -118,8 +122,11 @@ export function accountCommandStats(
         }
       }
     },
+    refusedOnRerun() {
+      refused = true
+    },
     finish({ value }) {
-      if (!ran) {
+      if (!ran || refused) {
         if (value.kind === 'error') countRefusal(name, value, ctx)
         return
       }

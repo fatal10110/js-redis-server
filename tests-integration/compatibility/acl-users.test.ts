@@ -1,6 +1,7 @@
 import { after, afterEach, before, describe, test } from 'node:test'
 import assert from 'node:assert'
 import { createHash } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import { TestRunner } from '../test-config'
 import { activeProfile, commandFrame, randomKey } from '../utils'
 import { commandCallAbort, legacy, unknownSubcommand } from '../profile-wording'
@@ -86,6 +87,20 @@ describe(`ACL users (${testRunner.getBackendName()}, ${activeProfile})`, () => {
     return lines
       .map(line => line.toString())
       .find(line => line.startsWith(`user ${user} `))
+  }
+
+  /** Send a command that blocks, and wait until it does. */
+  async function block(connection: RawRedisConnection, ...args: string[]) {
+    connection.write(commandFrame('CLIENT', 'ID'))
+    const id = String(await connection.readFrame())
+    connection.write(commandFrame(...args))
+    const deadline = Date.now() + 5000
+    for (;;) {
+      admin.write(commandFrame('CLIENT', 'LIST', 'ID', id))
+      if (/ flags=b /.test((await admin.readRawFrame()).toString())) return
+      assert.ok(Date.now() < deadline, `${args[0]} never blocked`)
+      await delay(10)
+    }
   }
 
   /** The `commands` field of ACL GETUSER. */
@@ -433,6 +448,149 @@ describe(`ACL users (${testRunner.getBackendName()}, ${activeProfile})`, () => {
       ['pong', ''],
     )
   })
+
+  test('SETUSER closes nobody while the user has no channel rule to lose', async () => {
+    const user = userName()
+    await send(admin, [
+      ...['ACL', 'SETUSER', user, 'on', 'nopass', 'resetchannels', '+@all'],
+    ])
+    // Subscribed as another user, to a channel this one never had.
+    const connection = await connect()
+    await send(connection, ['HELLO', '3'])
+    await send(connection, ['SUBSCRIBE', 'c'])
+    await expectReply(connection, ['AUTH', user, 'x'], OK)
+
+    // 6.2 closes it when a rule goes, 7.0+ at any change once there is one.
+    const harmless = legacy ? ['+get', '&zz', '+get'] : ['+get', '&zz']
+    for (const rule of harmless) {
+      await expectReply(admin, ['ACL', 'SETUSER', user, rule], OK)
+      await expectReply(connection, ['PING'], '+PONG\r\n')
+    }
+    const closing = legacy ? 'resetchannels' : '+get'
+    await expectReply(admin, ['ACL', 'SETUSER', user, closing], OK)
+    await connection.readUntilClose()
+  })
+
+  // From 7.2 a key that is ready makes the server run the command again, the
+  // ACL check included; before, the client is served straight from the key.
+  test('a blocked command is checked again when a key wakes it', async () => {
+    const element = (key: string) => bulks([key, 'v'])
+    const cases = [
+      {
+        command: (key: string) => ['BLPOP', key, '0'],
+        revoke: 'resetkeys',
+        push: (key: string) => ['RPUSH', key, 'v'],
+        served: element,
+      },
+      {
+        command: (key: string) => ['BLPOP', key, '0'],
+        revoke: '-blpop',
+        push: (key: string) => ['RPUSH', key, 'v'],
+        served: element,
+      },
+      {
+        command: (key: string) => ['BZPOPMIN', key, '0'],
+        revoke: 'resetkeys',
+        push: (key: string) => ['ZADD', key, '1', 'v'],
+        served: (key: string) => bulks([key, 'v', '1']),
+      },
+      {
+        command: (key: string) => ['XREAD', 'BLOCK', '0', 'STREAMS', key, '$'],
+        revoke: '-xread',
+        push: (key: string) => ['XADD', key, '1-1', 'f', 'v'],
+        served: (key: string) =>
+          `*1\r\n*2\r\n${bulk(key)}*1\r\n*2\r\n${bulk('1-1')}${bulks(['f', 'v'])}`,
+      },
+    ]
+    for (const { command, revoke, push, served } of cases) {
+      const key = `acl-blocked:${randomKey()}`
+      const { user, connection } = await login('+@all', '~*')
+      const second = await connect()
+      await block(connection, ...command(key))
+      await block(second, ...command(key))
+
+      await expectReply(admin, ['ACL', 'SETUSER', user, revoke], OK)
+      await send(admin, push(key))
+      const name = command(key)[0].toLowerCase()
+      const denied =
+        revoke === 'resetkeys'
+          ? DENIED_KEY
+          : `-${deniedCommand(user, name)}\r\n`
+      assert.strictEqual(
+        (await connection.readRawFrame()).toString(),
+        before72 ? served(key) : denied,
+      )
+      await expectReply(connection, ['PING'], '+PONG\r\n')
+
+      if (before72 && name !== 'xread') await send(admin, push(key))
+      assert.strictEqual((await second.readRawFrame()).toString(), served(key))
+      await send(admin, ['DEL', key])
+    }
+  })
+
+  test('a blocked command that times out is not checked again', async () => {
+    const { user, connection } = await login('+@all', '~*')
+    await block(connection, 'BLPOP', `acl-blocked:${randomKey()}`, '0.3')
+    await expectReply(admin, ['ACL', 'SETUSER', user, 'reset'], OK)
+    assert.strictEqual((await connection.readRawFrame()).toString(), '*-1\r\n')
+  })
+
+  test('a user name is bytes in CLIENT INFO, LIST and KILL', async () => {
+    const name = Buffer.from(`user-${randomKey()}-\xe9`, 'latin1')
+    const noSuchUser = Buffer.concat([
+      Buffer.from("-ERR No such user '"),
+      name,
+      Buffer.from("'\r\n"),
+    ])
+    await expectReply(admin, ['CLIENT', 'KILL', 'USER', name], noSuchUser)
+    // `%s` ends at a NUL.
+    const cut = Buffer.concat([name, Buffer.from('\0x')])
+    await expectReply(admin, ['CLIENT', 'KILL', 'USER', cut], noSuchUser)
+    await expectReply(
+      admin,
+      ['ACL', 'SETUSER', 'x', '+no\0x'],
+      "-ERR Error in ACL SETUSER modifier '+no': Unknown command or category name in ACL\r\n",
+    )
+    if (!legacy) {
+      await expectReply(
+        admin,
+        ['ACL', 'DRYRUN', 'default', 'no\0x'],
+        "-ERR Command 'no' not found\r\n",
+      )
+    }
+
+    await expectReply(
+      admin,
+      ['ACL', 'SETUSER', name, 'on', 'nopass', '+client'],
+      OK,
+    )
+    const connection = await connect()
+    await expectReply(connection, ['AUTH', name, 'x'], OK)
+    for (const subcommand of ['INFO', 'LIST']) {
+      connection.write(commandFrame('CLIENT', subcommand))
+      const reply = (await connection.readRawFrame()).toString('latin1')
+      assert.ok(reply.includes(` user=${name.toString('latin1')} `), reply)
+    }
+    await expectReply(admin, ['ACL', 'DELUSER', name], ':1\r\n')
+  })
+
+  test(
+    'a key permission without a pattern is for the empty key',
+    { skip: legacy },
+    async () => {
+      const user = userName()
+      const keys = async (): Promise<string> => {
+        admin.write(commandFrame('ACL', 'GETUSER', user))
+        return String(((await admin.readFrame()) as Buffer[])[7])
+      }
+      await expectReply(admin, ['ACL', 'SETUSER', user, '%R'], OK)
+      assert.strictEqual(await keys(), '%R~')
+      await expectReply(admin, ['ACL', 'SETUSER', user, '%w'], OK)
+      assert.strictEqual(await keys(), '~')
+      await expectReply(admin, ['ACL', 'SETUSER', user, 'resetkeys', '%RW'], OK)
+      assert.strictEqual(await keys(), '~')
+    },
+  )
 
   test('commands, keys and channels a user is refused', async () => {
     const { user, connection } = await login(

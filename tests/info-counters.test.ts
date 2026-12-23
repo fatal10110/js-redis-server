@@ -92,6 +92,22 @@ describe('INFO counts a blocked command', () => {
     }
   })
 
+  test('as rejected when the ACL refuses it as it runs again', async () => {
+    const { server, client, other } = connect('redis-7.2')
+    await run(other, 'ACL', 'SETUSER', 'u', 'on', 'nopass', '+@all', '~*')
+    await run(client, 'AUTH', 'u', 'x')
+    const blocked = run(client, 'BLPOP', 'q', '0')
+    await settle()
+    await run(other, 'ACL', 'SETUSER', 'u', 'resetkeys')
+    await run(other, 'RPUSH', 'q', 'a')
+    assert.match(await blocked, /^-NOPERM /)
+    assert.strictEqual(calls(server, 'blpop'), '0,1,0')
+    assert.match(
+      await run(other, 'INFO', 'errorstats'),
+      /errorstat_NOPERM:count=1\r\n/,
+    )
+  })
+
   test('CLIENT UNBLOCK charges its error to itself too', async () => {
     const expected: Array<[CompatibilitySpec, string, string]> = [
       // Profile, BLPOP after TIMEOUT, BLPOP after ERROR.
