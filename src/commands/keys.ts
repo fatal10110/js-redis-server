@@ -40,7 +40,7 @@ import {
 } from './helpers'
 import { pqsort } from './pqsort'
 import { getSortedMembers } from './zsets/helpers'
-import { dbIndexSchema, parseDbIndexToken } from './db-index'
+import { dbIndexSchema, parseDbIndexToken, parseSwapDbIndex } from './db-index'
 
 export const delCommand = defineCommand({
   name: 'del',
@@ -517,6 +517,22 @@ export const renamenxCommand = defineCommand({
     ctx.db.set(args.newKey, value, { expiresAt, announceNew: false })
 
     return integer(1)
+  },
+})
+
+export const swapdbCommand = defineCommand({
+  name: 'swapdb',
+  schema: t.object({ first: t.bulk(), second: t.bulk() }),
+  flags: ['write', 'fast'],
+  // Valkey 9 clusters have databases, but refuse it too.
+  capabilities: { clusterMode: 'forbidden' },
+  keys: () => [],
+  execute: (args, ctx) => {
+    // Parsed here, not by the schema: in MULTI a bad index is EXEC's error.
+    const first = parseSwapDbIndex(args.first, 'invalid first DB index')
+    const second = parseSwapDbIndex(args.second, 'invalid second DB index')
+    ctx.server.swapDatabases(first, second)
+    return ok()
   },
 })
 
@@ -1150,6 +1166,7 @@ export const keysCommands = [
   renameCommand,
   renamenxCommand,
   moveCommand,
+  swapdbCommand,
   copyCommand,
   sortCommand,
   sortRoCommand,

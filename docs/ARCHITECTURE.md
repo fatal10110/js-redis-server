@@ -325,7 +325,10 @@ see [State & data model](#state--data-model) for how mutation events propagate).
 `hasExpiredWatch()` gives the same `*-1` for a watched key past its deadline that
 nothing has removed yet. From 7.0 a registration also remembers that its key had
 already expired when `WATCH` ran, and ignores that key's removal
-(`watch.ignores-expired-key`).
+(`watch.ignores-expired-key`). A `SWAPDB` is no mutation event: it marks the
+session dirty through its own signal (`RedisDatabase.subscribeKeySwap`) when
+either database holds the key, except, from 7.0, where the key is logically
+missing before and after.
 
 ### Cluster routing
 
@@ -512,7 +515,10 @@ flows through [`RedisMutationBus.emit`](../src/state/mutation-events.ts),
 which gives each subscriber its own copy of the event — a `write`'s value is
 cloned on the subscriber's first read of it (most never read it; each write
 also carries `valueType`), so subscribers can never mutate shared state and an
-unread value costs nothing.
+unread value costs nothing. `SWAPDB` is the exception: it bypasses the bus,
+because real Redis neither notifies nor invalidates for it, and reaches watchers
+and blocked clients through
+[`RedisDatabase.subscribeKeySwap`](../src/state/key-signals.ts).
 `notify` is the odd one out: it is the keyspace-notification signal on its own
 (real Redis' `notifyKeyspaceEvent` without `signalModifiedKey`), so the bus
 delivers it only to global listeners, never to the per-key listeners `WATCH`
@@ -632,8 +638,9 @@ woken to find nothing ready re-parks at its original place. Woken waiters are
 served as in real Redis' `handleClientsBlockedOnKeys`: the first one to resume
 walks the server's ready keys in the order they became ready, and each key's
 waiters in the order they blocked; the others find their reply when their turn
-comes. Only a write that leaves a key holding the waiter's type wakes it, and
-the key must still hold that type when the waiter is served. `XREADGROUP` is the
+comes. Only a write or a `SWAPDB` (`RedisDatabase.subscribeKeySwap`) that leaves
+a key holding the waiter's type wakes it, and the key must still hold that type
+when the waiter is served. `XREADGROUP` is the
 exception: it wakes on every change to its keys, so a stream overwritten with
 another type unblocks it with WRONGTYPE, and one deleted unblocks it with
 NOGROUP, as in real Redis. `XGROUP DESTROY` wakes it too, through

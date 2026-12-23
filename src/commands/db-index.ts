@@ -1,6 +1,6 @@
 import { t } from '../core/command-schema'
-import { errors } from '../core/redis-error'
-import { parseInt64Token } from './helpers'
+import { RedisCommandError, errors } from '../core/redis-error'
+import { parseInt64InRange, parseInt64Token } from './helpers'
 
 const INT32_MIN = -2147483648n
 const INT32_MAX = 2147483647n
@@ -18,6 +18,21 @@ export function parseDbIndexToken(token: Buffer): number {
     throw errors.int32OutOfRange()
   }
   return Number(value)
+}
+
+/**
+ * An index argument of SWAPDB: read like {@link parseDbIndexToken}, but with
+ * `message` for whatever is not a C int.
+ */
+export function parseSwapDbIndex(token: Buffer, message: string): number {
+  return Number(
+    parseInt64InRange(
+      token,
+      INT32_MIN,
+      INT32_MAX,
+      () => new RedisCommandError(message),
+    ),
+  )
 }
 
 /** One database-index argument, parsed by `parseDbIndexToken`. */
