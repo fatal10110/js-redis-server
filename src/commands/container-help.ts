@@ -69,6 +69,30 @@ export function slowlogHelpLines(profile: CompatibilityProfile): string[] {
   ]
 }
 
+export function latencyHelpLines(profile: CompatibilityProfile): string[] {
+  return [
+    HEADER('LATENCY'),
+    'DOCTOR',
+    '    Return a human readable latency analysis report.',
+    'GRAPH <event>',
+    '    Return an ASCII latency graph for the <event> class.',
+    'HISTORY <event>',
+    '    Return time-latency samples for the <event> class.',
+    'LATEST',
+    '    Return the latest latency samples for all events.',
+    'RESET [<event> ...]',
+    '    Reset latency data of one or more <event> classes.',
+    '    (default: reset all data for all event classes)',
+    ...(profile.has('latency.histogram')
+      ? [
+          'HISTOGRAM [COMMAND ...]',
+          '    Return a cumulative distribution of latencies in the format of a histogram for the specified command names.',
+          '    If no commands are specified then all histograms are replied.',
+        ]
+      : []),
+  ]
+}
+
 export function aclHelpLines(profile: CompatibilityProfile): string[] {
   const rules = profile.has('help.acl-setuser-rules')
   return [

@@ -140,6 +140,15 @@ const CONTAINER_SUBCOMMANDS: Record<
     rewrite: [ALWAYS, 2, 'admin'],
     set: [ALWAYS, -4, 'admin'],
   },
+  latency: {
+    doctor: [ALWAYS, 2, 'admin'],
+    graph: [ALWAYS, 3, 'admin'],
+    help: [ALWAYS, 2],
+    histogram: [ALWAYS, -2, 'admin'],
+    history: [ALWAYS, 3, 'admin'],
+    latest: [ALWAYS, 2, 'admin'],
+    reset: [ALWAYS, -2, 'admin'],
+  },
   memory: {
     doctor: [ALWAYS, 2],
     help: [ALWAYS, 2],

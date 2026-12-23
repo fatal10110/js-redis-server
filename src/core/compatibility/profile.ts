@@ -227,6 +227,12 @@ export type FeatureId =
   | 'memory.stats-redis74-fields'
   | 'memory.stats-redis8-fields'
   | 'memory.stats-slot-migration-fields'
+  | 'latency.histogram'
+  | 'latency.doctor-redis8-url'
+  | 'latency.doctor-valkey-text'
+  | 'lolwut.valkey9'
+  | 'lolwut.redis8'
+  | 'lolwut.redis8-signature'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor
