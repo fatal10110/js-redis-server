@@ -397,7 +397,7 @@ function createScriptLink(
 /** A full resync; like the RDB load of real Redis, it publishes no event. */
 function syncDatabase(master: RedisDatabase, replica: RedisDatabase): void {
   replica.flush()
-  for (const entry of master.entriesSnapshot()) {
+  for (const entry of master.resyncSnapshot()) {
     replica.set(entry.key, entry.value, {
       expiresAt: entry.expiresAt,
       announceNew: false,
