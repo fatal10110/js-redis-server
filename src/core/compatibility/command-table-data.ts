@@ -2974,6 +2974,10 @@ export const REDIS_62: CommandTableDelta = {
 }
 
 export const VALKEY_80: CommandTableDelta = {
+  'client|capa': {
+    flags: ['noscript', 'loading', 'stale'],
+    categories: ['@slow', '@connection'],
+  },
   'cluster|info': { flags: ['loading', 'stale'] },
   'cluster|myid': { flags: ['loading', 'stale'] },
   'cluster|nodes': { flags: ['loading', 'stale'] },

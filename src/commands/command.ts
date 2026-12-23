@@ -64,6 +64,7 @@ const SUBCOMMAND_FEATURES: Record<string, FeatureId> = {
   'acl|dryrun': 'acl.dryrun',
   'command|docs': 'command.docs',
   'command|getkeysandflags': 'command.getkeysandflags',
+  'client|capa': 'client.capa',
   'client|no-evict': 'client.no-evict',
   'client|no-touch': 'client.no-touch',
   'client|setinfo': 'client.setinfo',
