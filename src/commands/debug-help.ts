@@ -6,7 +6,11 @@ import type { CompatibilityProfile } from '../core/compatibility'
  * Captured from redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and
  * valkey-server 8.0.0, 9.0.0; pinned by
  * tests-integration/compatibility/debug-help.test.ts. The missing line breaks
- * of 6.2 and the missing indent of Valkey 9.0 are theirs.
+ * of 6.2 and the missing indent of Valkey 9.0 are theirs. The lines a patch
+ * release changed follow debug.c at the tags (tests/debug-help-patches.test.ts);
+ * those of Redis 8.2 and later, and of the Valkey patches from 7.2.15, 8.0.10,
+ * 8.1.8 and 9.0.5 on, are missing, and so is the `flsuh` of 6.2.0 and 6.2.1
+ * (#908).
  */
 export function debugHelpLines(profile: CompatibilityProfile): string[] {
   const redis7 = profile.has('help.debug-redis7-text')
@@ -17,6 +21,13 @@ export function debugHelpLines(profile: CompatibilityProfile): string[] {
   const valkey8 = profile.has('help.debug-valkey-text')
   const valkey81 = profile.has('help.debug-valkey81-text')
   const valkey9 = profile.has('help.debug-valkey9-text')
+  const clusterLink = profile.has('help.debug-clusterlink')
+  const clusterLinkLines = clusterLink
+    ? [
+        'CLUSTERLINK KILL <to|from|all> <node-id>',
+        '    Kills the link based on the direction to/from (both) with the provided node.',
+      ]
+    : []
 
   return [
     'DEBUG <subcommand> [<arg> [value] [opt] ...]. Subcommands are:',
@@ -101,12 +112,12 @@ export function debugHelpLines(profile: CompatibilityProfile): string[] {
     ...(redis7
       ? [
           'DROP-CLUSTER-PACKET-FILTER <packet-type>',
-          valkey81
+          profile.has('help.debug-drop-all-packets')
             ? '    Drop all packets that match the filtered type. Set to -1 allow all packets or -2 to drop all packets.'
             : '    Drop all packets that match the filtered type. Set to -1 allow all packets.',
         ]
       : []),
-    ...(valkey8
+    ...(profile.has('help.debug-close-cluster-link')
       ? [
           'CLOSE-CLUSTER-LINK-ON-PACKET-DROP <0|1>',
           '    This is valid only when DROP-CLUSTER-PACKET-FILTER is set to a valid packet type.',
@@ -192,7 +203,9 @@ export function debugHelpLines(profile: CompatibilityProfile): string[] {
       ? [
           'QUICKLIST-PACKED-THRESHOLD <size>',
           '    Sets the threshold for elements to be inserted as plain vs packed nodes',
-          '    Default value is 1GB, allows values up to 4GB. Setting to 0 restores to default.',
+          profile.has('help.debug-quicklist-default')
+            ? '    Default value is 1GB, allows values up to 4GB. Setting to 0 restores to default.'
+            : '    Default value is 1GB, allows values up to 4GB',
         ]
       : []),
     'SET-SKIP-CHECKSUM-VALIDATION <0|1>',
@@ -219,8 +232,9 @@ export function debugHelpLines(profile: CompatibilityProfile): string[] {
           'ZIPLIST <key>',
           '    Show low level info about the ziplist encoding of <key>.',
         ]),
-    'PAUSE-CRON <0|1>',
-    '    Stop periodic cron job processing.',
+    ...(profile.has('help.debug-pause-cron')
+      ? ['PAUSE-CRON <0|1>', '    Stop periodic cron job processing.']
+      : []),
     ...(redis7
       ? [
           'REPLYBUFFER PEAK-RESET-TIME <NEVER||RESET|time>',
@@ -228,7 +242,9 @@ export function debugHelpLines(profile: CompatibilityProfile): string[] {
           '    In case NEVER is provided the last observed peak will never be reset',
           '    In case RESET is provided the peak reset time will be restored to the default value',
           'REPLYBUFFER RESIZING <0|1>',
-          '    Enable or disable the reply buffer resize cron job',
+          clusterLink
+            ? '    Enable or disable the reply buffer resize cron job'
+            : '    Enable or disable the replay buffer resize cron job',
         ]
       : []),
     ...(redis8
@@ -263,22 +279,25 @@ export function debugHelpLines(profile: CompatibilityProfile): string[] {
           '    Promote the current connection to an internal connection.',
         ]
       : []),
-    ...(valkey9
+    // Valkey 7.2.9 has CLIENT-ENFORCE-REPLY-LIST after it, 8.0 and later before.
+    ...(valkey8 ? [] : clusterLinkLines),
+    ...(profile.has('help.debug-enforce-reply-list')
       ? [
           'CLIENT-ENFORCE-REPLY-LIST <0|1>',
-          'When set to 1, it enforces the use of the client reply list directly',
+          profile.has('help.debug-enforce-reply-list-unindented')
+            ? 'When set to 1, it enforces the use of the client reply list directly'
+            : '    When set to 1, it enforces the use of the client reply list directly',
           "    and avoids using the client's static buffer.",
+        ]
+      : []),
+    ...(valkey9
+      ? [
           'SLOTMIGRATION PREVENT-PAUSE <0|1>',
           '    When set to 1, slot migrations will be prevented from pausing on the source node.',
           'SLOTMIGRATION PREVENT-FAILOVER <0|1>',
           '    When set to 1, slot migrations will be prevented from performing the slot-level failover on the target node.',
         ]
       : []),
-    ...(redis7
-      ? [
-          'CLUSTERLINK KILL <to|from|all> <node-id>',
-          '    Kills the link based on the direction to/from (both) with the provided node.',
-        ]
-      : []),
+    ...(valkey8 ? clusterLinkLines : []),
   ]
 }

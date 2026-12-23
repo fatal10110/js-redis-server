@@ -251,8 +251,15 @@ One row per `FeatureId`. A gate that is `-` everywhere is met only by a custom
 | `help.client-redis7-text` | - | yes | yes | yes | yes | yes | yes | [#491](https://github.com/fatal10110/js-redis-server/issues/491) |
 | `help.client-valkey81-filters` | - | - | - | - | - | - | yes | [#491](https://github.com/fatal10110/js-redis-server/issues/491) |
 | `help.client-valkey90-filters` | - | - | - | - | - | - | yes | [#491](https://github.com/fatal10110/js-redis-server/issues/491) |
+| `help.debug-close-cluster-link` | - | - | - | - | - | yes | yes | [#832](https://github.com/fatal10110/js-redis-server/issues/832) |
+| `help.debug-clusterlink` | - | yes | yes | yes | yes | yes | yes | [#832](https://github.com/fatal10110/js-redis-server/issues/832) |
 | `help.debug-dict-resizing` | - | - | - | yes | yes | yes | yes | [#832](https://github.com/fatal10110/js-redis-server/issues/832) |
+| `help.debug-drop-all-packets` | - | - | - | - | - | - | yes | [#832](https://github.com/fatal10110/js-redis-server/issues/832) |
+| `help.debug-enforce-reply-list` | - | - | - | - | - | - | yes | [#832](https://github.com/fatal10110/js-redis-server/issues/832) |
+| `help.debug-enforce-reply-list-unindented` | - | - | - | - | - | - | yes | [#832](https://github.com/fatal10110/js-redis-server/issues/832) |
 | `help.debug-htstats-full` | - | - | yes | yes | yes | yes | yes | [#832](https://github.com/fatal10110/js-redis-server/issues/832) |
+| `help.debug-pause-cron` | yes | yes | yes | yes | yes | yes | yes | [#832](https://github.com/fatal10110/js-redis-server/issues/832) |
+| `help.debug-quicklist-default` | - | yes | yes | yes | yes | yes | yes | [#832](https://github.com/fatal10110/js-redis-server/issues/832) |
 | `help.debug-redis7-text` | - | yes | yes | yes | yes | yes | yes | [#832](https://github.com/fatal10110/js-redis-server/issues/832) |
 | `help.debug-redis74-text` | - | - | - | yes | yes | - | - | [#832](https://github.com/fatal10110/js-redis-server/issues/832) |
 | `help.debug-redis8-text` | - | - | - | - | yes | - | - | [#832](https://github.com/fatal10110/js-redis-server/issues/832) |

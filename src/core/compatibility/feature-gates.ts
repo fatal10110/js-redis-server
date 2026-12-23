@@ -1248,8 +1248,7 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   },
   // DEBUG HELP (#832), after the `help[]` of debugCommand() (debug.c), as probed
   // on redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey-server 8.0.0,
-  // 9.0.0. A 7.0 patch release before 7.0.15 may lack some of its lines (7.0.0
-  // has no CLUSTERLINK).
+  // 9.0.0. The lines a patch release changed have gates of their own, below.
   'help.debug-redis7-text': { redis: '7.0.0', valkey: '7.2.0' },
   // `HTSTATS <dbid> [full]` (redis@7.2.0 debug.c:416, valkey@7.2.5 alike).
   'help.debug-htstats-full': { redis: '7.2.0', valkey: '7.2.0' },
@@ -1262,9 +1261,23 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // No `Redis` in the text, `OBJECT <key> [fast]` and three more subcommands
   // (valkey@8.0.0 debug.c:409-502; none of it in valkey@7.2.5).
   'help.debug-valkey-text': { valkey: '8.0.0' },
-  // DISABLE-CLUSTER-RANDOM-PING, packet filter -2 (valkey@8.1.0 debug.c:437).
+  // DISABLE-CLUSTER-RANDOM-PING (valkey@8.1.0 debug.c:437).
   'help.debug-valkey81-text': { valkey: '8.1.0' },
-  // DISABLE-CLUSTER-RECONNECTION, CLIENT-ENFORCE-REPLY-LIST, SLOTMIGRATION
-  // (valkey@9.0.0 debug.c:443-516).
+  // DISABLE-CLUSTER-RECONNECTION, SLOTMIGRATION (valkey@9.0.0 debug.c:443-516).
   'help.debug-valkey9-text': { valkey: '9.0.0' },
+  // PAUSE-CRON (redis@6.2.11 debug.c:470).
+  'help.debug-pause-cron': { redis: '6.2.11', valkey: '7.2.0' },
+  // `Setting to 0 restores to default.` (redis@7.0.5 debug.c:469).
+  'help.debug-quicklist-default': { redis: '7.0.5', valkey: '7.2.0' },
+  // CLUSTERLINK, and `reply buffer`, before `replay buffer` (redis@7.0.9
+  // debug.c:493).
+  'help.debug-clusterlink': { redis: '7.0.9', valkey: '7.2.0' },
+  // CLOSE-CLUSTER-LINK-ON-PACKET-DROP (valkey@7.2.6 debug.c:434).
+  'help.debug-close-cluster-link': { valkey: ['7.2.6', '8.0.0'] },
+  // Packet filter -2 (valkey@8.0.5 debug.c:434).
+  'help.debug-drop-all-packets': { valkey: ['8.0.5', '8.1.0'] },
+  // CLIENT-ENFORCE-REPLY-LIST (valkey@7.2.9 debug.c:501, 8.0.3 :506, 8.1.1
+  // :511), whose second line lost its indent in 8.1.1.
+  'help.debug-enforce-reply-list': { valkey: ['7.2.9', '8.0.3', '8.1.1'] },
+  'help.debug-enforce-reply-list-unindented': { valkey: '8.1.1' },
 }

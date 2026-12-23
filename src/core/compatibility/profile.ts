@@ -273,6 +273,13 @@ export type FeatureId =
   | 'help.debug-valkey-text'
   | 'help.debug-valkey81-text'
   | 'help.debug-valkey9-text'
+  | 'help.debug-pause-cron'
+  | 'help.debug-quicklist-default'
+  | 'help.debug-clusterlink'
+  | 'help.debug-close-cluster-link'
+  | 'help.debug-drop-all-packets'
+  | 'help.debug-enforce-reply-list'
+  | 'help.debug-enforce-reply-list-unindented'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor
