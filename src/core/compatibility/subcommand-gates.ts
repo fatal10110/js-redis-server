@@ -216,22 +216,32 @@ const CONTAINER_SUBCOMMANDS: Record<
 }
 
 /**
- * The `[container, subcommand, gate]` entries that not every profile with
- * per-subcommand entries has: the rows of `docs/COMPATIBILITY-MATRIX.md`.
+ * Every `[container, subcommand, gate]` entry of the table, for the test that
+ * asks real servers about each one.
  */
-export function versionedContainerSubcommands(): Array<
+export function containerSubcommandGates(): Array<
   [string, string, VersionGate]
 > {
   return Object.entries(CONTAINER_SUBCOMMANDS).flatMap(
     ([container, subcommands]) =>
-      Object.entries(subcommands)
-        .filter(([, [since]]) => since !== ALWAYS)
-        .map(([name, [since]]): [string, string, VersionGate] => [
+      Object.entries(subcommands).map(
+        ([name, [since]]): [string, string, VersionGate] => [
           container,
           name,
           since,
-        ]),
+        ],
+      ),
   )
+}
+
+/**
+ * The entries that not every profile with per-subcommand entries has: the rows
+ * of `docs/COMPATIBILITY-MATRIX.md`.
+ */
+export function versionedContainerSubcommands(): Array<
+  [string, string, VersionGate]
+> {
+  return containerSubcommandGates().filter(([, , since]) => since !== ALWAYS)
 }
 
 /**
