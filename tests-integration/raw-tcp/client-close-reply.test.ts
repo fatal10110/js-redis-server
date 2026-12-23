@@ -425,7 +425,7 @@ describe(`Raw TCP client marked for closing (${testRunner.getBackendName()}, ${a
           ['HELLO', '2'],
           ['PUBLISH', channel, 'b'],
         ])
-        for (const frame of [push('a'), push('b').replace('>', '*')]) {
+        for (const frame of [push('a'), `*${push('b').slice(1)}`]) {
           assert.strictEqual((await conn.readRawFrame()).toString(), frame)
         }
         await expectNothingMore(conn, id)
