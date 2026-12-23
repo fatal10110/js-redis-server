@@ -36,6 +36,7 @@ import {
   randomSample,
   scorePair,
 } from './helpers'
+import { compileVectorFilter, type VectorFilter } from './vector-filter'
 
 // Vector sets (#347): the vectorset module Redis 8.0 is built with
 // (redis@8.0.0 modules/vector-sets/vset.c). No Valkey has it.
@@ -500,8 +501,8 @@ export const vinfoCommand = moduleCommand({
 
 // ---------------------------------------------------------------------------
 // VSIM key <ELE element | FP32 blob | VALUES num value [value ...]>
-//      [WITHSCORES] [COUNT n] [EPSILON distance] [EF n] [FILTER-EF n] [TRUTH]
-//      [NOTHREAD]
+//      [WITHSCORES] [COUNT n] [EPSILON distance] [EF n]
+//      [FILTER expression] [FILTER-EF n] [TRUTH] [NOTHREAD]
 // ---------------------------------------------------------------------------
 
 const DEFAULT_COUNT = 10n
@@ -513,6 +514,7 @@ type VsimOptions = {
   /** The largest distance to reply. */
   epsilon: number
   ef: bigint
+  filter?: VectorFilter
 }
 
 /** The vector to search with, as long as those of the set, and what follows. */
@@ -582,10 +584,11 @@ function parseVsimOptions(
     } else if (isOption(option, 'ef') && hasValue) {
       options.ef = positive(args[++i], 'EF')
     } else if (isOption(option, 'filter-ef') && hasValue) {
-      // Bounds the work of a FILTER only.
+      // How many elements a search of the graph looks at: here it is all.
       positive(args[++i], 'FILTER-EF')
+    } else if (isOption(option, 'filter') && hasValue) {
+      options.filter = compileVectorFilter(args[++i])
     } else {
-      // FILTER too, which is not implemented (#349).
       throw new RedisCommandError('syntax error in VSIM command')
     }
   }
@@ -607,7 +610,7 @@ export const vsimCommand = moduleCommand({
 
     const { profile } = ctx.server
     const { vector, options } = parseVsimQuery(set, query, profile)
-    const { withScores, count, epsilon, ef } = parseVsimOptions(
+    const { withScores, count, epsilon, ef, filter } = parseVsimOptions(
       options,
       profile,
     )
@@ -616,7 +619,12 @@ export const vsimCommand = moduleCommand({
     // A real 8.0.0 crashes on a COUNT or EF it cannot allocate.
     const limit = clampInt64(ef > count ? ef : count)
     const encoded = encodeVector(vector, set.quantization)
-    const found = nearestElements(set, encoded, limit)
+    const found = nearestElements(
+      set,
+      encoded,
+      limit,
+      filter && (({ attributes }) => filter(attributes)),
+    )
     // The reply ends at the first one too far away, which a NaN never is.
     const tooFar = found.findIndex(({ distance }) => distance > epsilon)
     const nearest = found

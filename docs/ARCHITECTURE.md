@@ -625,7 +625,9 @@ without links and drops those it reads. Its commands
 ([`src/commands/vectors.ts`](../src/commands/vectors.ts)) are module commands:
 `COMMAND` spells them in upper case (`introspection.name`), their arity is
 checked by the command itself, and their definitions are `unannounced`, so
-their writes are signalled without a keyspace event.
+their writes are signalled without a keyspace event. `VSIM ... FILTER` compiles
+its expression in
+[`src/commands/vector-filter.ts`](../src/commands/vector-filter.ts).
 
 A stream value keeps the layout of its listpack nodes next to its entries
 ([`src/state/stream-nodes.ts`](../src/state/stream-nodes.ts)): `~` trimming
