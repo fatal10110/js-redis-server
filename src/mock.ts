@@ -31,6 +31,11 @@ export type CreateRedisServerOptions = {
   /** Logical database count. Defaults to 16, matching real Redis. */
   databaseCount?: number
   compatibility?: CompatibilitySpec
+  /**
+   * Valkey's `--availability-zone` (8.0+ profiles), which CONFIG GET and HELLO
+   * report; every node of a cluster gets it.
+   */
+  availabilityZone?: string
   logger?: Pick<Logger, 'error'>
 }
 
@@ -47,6 +52,11 @@ export type CreateRedisServerClusterOptions = {
   /** Databases per cluster node. Defaults to 1. */
   databasesPerNode?: number
   compatibility?: CompatibilitySpec
+  /**
+   * Valkey's `--availability-zone` (8.0+ profiles), which CONFIG GET and HELLO
+   * report; every node of a cluster gets it.
+   */
+  availabilityZone?: string
   logger?: Pick<Logger, 'error'>
 }
 
@@ -62,6 +72,7 @@ export type RedisServerHandle = {
 function createStandalonePipeline(
   databaseCount?: number,
   compatibility?: CompatibilitySpec,
+  availabilityZone?: string,
 ): {
   state: RedisServerState
   executor: CommandExecutor
@@ -70,6 +81,7 @@ function createStandalonePipeline(
   const state = new RedisServerState({
     databaseCount: databaseCount ?? DEFAULT_DATABASE_COUNT,
     compatibility: profile,
+    availabilityZone,
   })
   return {
     state,
@@ -106,6 +118,7 @@ export async function createRedisServer(
       host: options.host,
       databasesPerNode: options.databasesPerNode,
       compatibility: options.compatibility,
+      availabilityZone: options.availabilityZone,
       logger: options.logger,
     })
     await cluster.listen()
@@ -115,6 +128,7 @@ export async function createRedisServer(
   const { state, executor } = createStandalonePipeline(
     options.databaseCount,
     options.compatibility,
+    options.availabilityZone,
   )
   const server = new Resp2Server({
     server: state,
@@ -154,6 +168,11 @@ export type CreateRedisMockOptions = {
   /** Cluster base port. Defaults to `0` (each node OS-assigned). */
   basePort?: number
   compatibility?: CompatibilitySpec
+  /**
+   * Valkey's `--availability-zone` (8.0+ profiles), which CONFIG GET and HELLO
+   * report; every node of a cluster gets it.
+   */
+  availabilityZone?: string
   logger?: Pick<Logger, 'error'>
 }
 
@@ -172,7 +191,8 @@ export interface RedisMock {
   /**
    * Node addresses as `{ host, port }[]` — a single entry for standalone mocks,
    * every node for cluster mocks. Client-agnostic: index `[0]` for a single
-   * client, or pass the whole array to a cluster client.
+   * client, or pass the whole array to a cluster client. They follow
+   * `CONFIG SET port`; `port` and `url` are those at startup.
    *
    * @example new Redis(mock.addresses()[0])         // ioredis, standalone
    * @example new Redis.Cluster(mock.addresses())    // ioredis, cluster
@@ -187,7 +207,7 @@ export interface RedisMock {
   flush(): Promise<void>
   /**
    * {@link RedisMock.flush}, and also put the `CONFIG SET` parameters back to
-   * their defaults and empty the script cache.
+   * their startup values (a moved `port` included) and empty the script cache.
    */
   reset(): Promise<void>
   close(): Promise<void>
@@ -226,6 +246,7 @@ async function createTcpStandaloneMock(
   const { state, executor } = createStandalonePipeline(
     options.databaseCount,
     options.compatibility,
+    options.availabilityZone,
   )
   const server = new Resp2Server({
     server: state,
@@ -244,7 +265,8 @@ async function createTcpStandaloneMock(
     host: address.host,
     port: address.port,
     url: `redis://${formatHostPort(address.host, address.port)}`,
-    addresses: () => [{ ...address }],
+    // Not `address.port`: CONFIG SET port moves the listener.
+    addresses: () => [{ host: address.host, port: state.port }],
     seed: entries => seedStandalone(state, entries),
     flush: () => flushServers([state]),
     reset: () => resetServers([state]),
@@ -265,6 +287,7 @@ async function createClusterMock(
     basePort: options.basePort ?? 0,
     host: options.host,
     compatibility: options.compatibility,
+    availabilityZone: options.availabilityZone,
     logger: options.logger,
   })
 
@@ -299,10 +322,10 @@ async function resetServers(
 ): Promise<void> {
   await Promise.all(
     servers.map(server =>
-      server.runInTurn(() => {
+      server.runInTurn(async () => {
         server.flushAllDatabases()
         server.scriptCache.flush()
-        resetConfig(server)
+        await resetConfig(server)
       }),
     ),
   )

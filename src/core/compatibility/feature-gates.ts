@@ -1046,4 +1046,18 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // and then. Probed on redis-server 6.2.14, 7.0.15 and valkey-server 9.0.0
   // (#216).
   'persistence.scheduled-in-exec': { redis: '7.0.0', valkey: '7.2.0' },
+  // CONFIG SET io-threads (valkey@9.0.0 config.c:3306); immutable before, and
+  // on every Redis. Probed, like the two below, on redis-server 6.2.14, 7.0.15,
+  // 7.2.4, 7.4.4, 8.0.0 and valkey-server 8.0.0, 9.0.0 (#648).
+  'config.io-threads-dynamic': { valkey: '9.0.0' },
+  // io-threads-do-reads: `yes` by default (valkey@8.0.0 config.c:3061; `no` in
+  // valkey@7.2.4:3054), then only a deprecated name that CONFIG does not know
+  // (redis@8.0.0 config.c:437, valkey@8.1.0:446).
+  'config.io-threads-do-reads-on': { valkey: '8.0.0' },
+  'config.io-threads-do-reads-removed': { redis: '8.0.0', valkey: '8.1.0' },
+  // availability-zone (valkey@8.0.0 config.c:3145), which HELLO reports from
+  // 8.1 (valkey@8.1.0 networking.c:4357). Probed on valkey-server 8.0.0, 8.1.0,
+  // 9.0.0 (#653).
+  'config.availability-zone': { valkey: '8.0.0' },
+  'hello.availability-zone': { valkey: '8.1.0' },
 }

@@ -702,6 +702,9 @@ on accepted sockets. It tracks them, so `close()` destroys every connection and
 settles without waiting for clients to leave. `listen()` after `close()` starts
 the server again on the same state (`RedisServerState.reopen()`); a
 `RedisCluster` resyncs its replicas and follows the masters again.
+`CONFIG SET port` moves the listener through `RedisServerState.listener`: a new
+`net.Server` replaces the old one, whose connections stay open; a cluster node
+announces the new port, and `reset()` moves it back.
 
 A command that throws anything but a `RedisCommandError` has hit a bug in this
 server. [`handleInternalError`](../src/core/internal-error.ts) logs it (the
