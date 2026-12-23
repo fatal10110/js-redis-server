@@ -56,7 +56,8 @@ async function main(): Promise<void> {
       }
 
       const layout = [info[1], info[3], info[4], info[5]]
-      entries.push(`  ${JSON.stringify(name)}: [${layout.join(', ')}]`)
+      // The server's own spelling: a module's command is VADD, not vadd.
+      entries.push(`  ${JSON.stringify(info[0])}: [${layout.join(', ')}]`)
     }
 
     writeFileSync(OUTPUT, `{\n${entries.join(',\n')}\n}\n`)

@@ -104,6 +104,7 @@ export const pfaddCommand = defineCommand({
 
 export const pfcountCommand = defineCommand({
   name: 'pfcount',
+  unannounced: true,
   schema: t.object({ keys: t.variadic(t.key(), { min: 1 }) }),
   flags: ['readonly'],
   keys: args => args.keys,

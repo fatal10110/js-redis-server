@@ -8,6 +8,7 @@ import type { CompatibilityProfile } from '../core/compatibility/profile'
 import { parseSortScoreToken } from '../core/double-token'
 import type { Int64 } from '../core/int64'
 import {
+  RedisCommandError,
   WrongNumberOfArgumentsError,
   WrongTypeRedisError,
   errors,
@@ -648,6 +649,11 @@ export const copyCommand = defineCommand({
 
     if (!options.replace && targetDb.getType(destination) !== null) {
       return integer(0)
+    }
+
+    // The vectorset module has no `copy` method.
+    if (value.type === 'vectorset') {
+      throw new RedisCommandError('not supported for this module key')
     }
 
     const expiration = ctx.db.getExpiration(source)

@@ -45,6 +45,7 @@ import { streamsCommands } from './streams'
 import { stringsCommands } from './strings'
 import { lcsCommands } from './lcs'
 import { transactionCommands } from './transactions'
+import { vectorsCommands } from './vectors'
 import { zsetsCommands } from './zsets'
 import { dumpRestoreCommands } from './dump-restore'
 import { migrateCommands } from './migrate'
@@ -78,6 +79,7 @@ export const redisCommandDefinitions: readonly CommandDefinition[] = [
   ...pubsubCommands,
   ...streamsCommands,
   ...scriptsCommands,
+  ...vectorsCommands,
 ]
 
 /**

@@ -1149,4 +1149,8 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // PFDEBUG has arity 3 and documented arguments (redis@7.0.1
   // commands/pfdebug.json; redis@7.0.0 has -3 and none) (#345).
   'pfdebug.fixed-arity': { redis: '7.0.1', valkey: '7.2.0' },
+  // DUMP / RESTORE of a vector set, a value of the vectorset module Redis 8.0
+  // is built with; other servers refuse the payload as `Bad data format`
+  // (#347).
+  'rdb.vector-sets': { redis: '8.0.0' },
 }

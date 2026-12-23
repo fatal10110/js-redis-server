@@ -164,6 +164,7 @@ export class RedisServerState {
   private shardPeers: readonly RedisServerState[] = []
   private readonly clientSessions = new Set<RedisClientSession>()
   private lastClientId = 0
+  private nextVectorSetUid = 0
   private activeExpiryTimer: ReturnType<typeof setTimeout> | null = null
   private closed = false
   private activeExpiryIntervalMs: number | false | undefined
@@ -422,6 +423,11 @@ export class RedisServerState {
     }
 
     return database
+  }
+
+  /** The `vset-uid` of a vector set made now (`VectorSetTypeNextId`). */
+  allocateVectorSetUid(): number {
+    return this.nextVectorSetUid++
   }
 
   /** The CLIENT ID of a client that connects now (`server.next_client_id`). */

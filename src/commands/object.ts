@@ -88,6 +88,8 @@ function encodingOf(value: Value): string {
       return zsetEncoding(value)
     case 'stream':
       return 'stream'
+    case 'vectorset':
+      return 'raw'
   }
 }
 

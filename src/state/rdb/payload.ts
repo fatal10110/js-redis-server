@@ -58,6 +58,7 @@ import {
   streamFieldNames,
   streamMasterElements,
 } from '../stream-nodes'
+import { readVectorSet, writeVectorSet } from './vector-set'
 import {
   builtList,
   builtQuicklist,
@@ -96,6 +97,8 @@ export const RDB_TYPE = Object.freeze({
   ZSET: 3,
   HASH: 4,
   ZSET_2: 5,
+  /** A module's value; the vector set is the only one there is. */
+  MODULE_2: 7,
   HASH_ZIPMAP: 9,
   LIST_ZIPLIST: 10,
   SET_INTSET: 11,
@@ -129,6 +132,8 @@ export type RdbFormat = {
   readonly plainLargeListElements: boolean
   /** Hash field TTLs: Redis 7.4's types 24 / 25, Valkey 9.0's type 22. */
   readonly hashFieldExpiry: 'redis' | 'valkey' | null
+  /** Redis 8.0's vectorset module. */
+  readonly vectorSets: boolean
   /**
    * Valkey 9.0 `rdbIsVersionAccepted()`: versions 1-11 and its own 80 only;
    * every other server accepts any version up to its own.
@@ -152,6 +157,7 @@ export function rdbFormatFor(profile: CompatibilityProfile): RdbFormat {
     listpackSets: v11,
     plainLargeListElements: profile.has('list.large-element-plain-node'),
     hashFieldExpiry: v80 ? 'valkey' : v12 ? 'redis' : null,
+    vectorSets: profile.has('rdb.vector-sets'),
     foreignVersionRange: v80,
     doubles: profile,
     streamLag: {
@@ -253,6 +259,7 @@ export function deserializeValue(
 
 function typeKnown(type: number, format: RdbFormat): boolean {
   if ((type >= 0 && type <= 5) || (type >= 9 && type <= 15)) return true
+  if (type === RDB_TYPE.MODULE_2) return format.vectorSets
   if (type >= 16 && type <= 19) return format.listpacks
   if (type === 20 || type === 21) return format.listpackSets
   if (type === RDB_TYPE.VALKEY_HASH_2)
@@ -292,6 +299,9 @@ export function serializeValue(
       break
     case 'stream':
       writeStream(w, value, format, limits)
+      break
+    case 'vectorset':
+      writeVectorSet(w.byte(RDB_TYPE.MODULE_2), value)
       break
   }
   return w.toBuffer()
@@ -719,6 +729,9 @@ function loadObject(
   switch (type) {
     case RDB_TYPE.STRING:
       return { type: 'string', value: r.string() }
+
+    case RDB_TYPE.MODULE_2:
+      return readVectorSet(r)
 
     case RDB_TYPE.LIST: {
       const n = r.len()

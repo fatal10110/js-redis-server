@@ -209,7 +209,8 @@ function commandList(
 
     const [, filter, value] = args.args
     if (equalsAscii(filter, 'module')) {
-      infos = []
+      const module = asciiLowerCase(value.toString('latin1'))
+      infos = infos.filter(info => info.docs.module === module)
     } else if (equalsAscii(filter, 'aclcat')) {
       // Named without the `@`; an unknown category matches nothing.
       const category = `@${asciiLowerCase(value.toString('latin1'))}`
@@ -503,7 +504,7 @@ function findCommandInfo(
 ): CommandInfo | null {
   const target = asciiLowerCase(name)
   for (const info of allCommandInfos(ctx)) {
-    if (info.name === target) {
+    if (asciiLowerCase(info.name) === target) {
       return info
     }
   }
@@ -537,7 +538,7 @@ function createCommandInfoFromIntrospection(
   const flags = introspection?.flags ?? fallbackFlags
 
   return {
-    name,
+    name: introspection?.name ?? name,
     arity: commandArity(introspection, ctx, schema),
     flags,
     ...legacyKeyRange(introspection, schema),
@@ -768,6 +769,7 @@ function formatCommandDocs(
   pushText(fields, 'since', docs.since)
   pushText(fields, 'group', docs.group)
   pushText(fields, 'complexity', docs.complexity)
+  pushText(fields, 'module', docs.module)
   pushItems(fields, 'doc_flags', docs.docFlags, statusSet)
   pushText(fields, 'deprecated_since', docs.deprecatedSince)
   pushText(fields, 'replaced_by', docs.replacedBy)

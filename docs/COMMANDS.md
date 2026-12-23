@@ -981,20 +981,39 @@ the vertices.
 ## 20. Vector Set Commands (Redis 8.0+)
 
 Vector sets store elements with an associated embedding vector for
-approximate/exact similarity search. Not implemented; gated behind the
-`redis-8.0`+ profiles (Valkey has no vector set type).
+approximate/exact similarity search. Gated behind the `redis-8.0`+ profiles
+(Valkey has no vector set type).
 
-- [ ] `VADD key [REDUCE dim] <FP32 | VALUES num> vector element [CAS] [NOQUANT | Q8 | BIN] [EF build-exploration-factor] [SETATTR attributes] [M numlinks]` - Add an element with its vector
+- [x] `VADD key [REDUCE dim] <FP32 | VALUES num> vector element [CAS] [NOQUANT | Q8 | BIN] [EF build-exploration-factor] [SETATTR attributes] [M numlinks]` - Add an element with its vector
 - [ ] `VSIM key <ELE element | FP32 vector | VALUES num vector> [WITHSCORES] [COUNT num] [EF search-exploration-factor] [FILTER expression] [FILTER-EF max-filtering-effort] [TRUTH] [NOTHREAD]` - Search for similar elements
-- [ ] `VREM key element` - Remove an element
-- [ ] `VCARD key` - Return the number of elements
-- [ ] `VDIM key` - Return the vector dimension
-- [ ] `VEMB key element [RAW]` - Return an element's vector
-- [ ] `VGETATTR key element` - Return an element's JSON attributes
-- [ ] `VSETATTR key element json` - Set an element's JSON attributes
+- [x] `VREM key element` - Remove an element
+- [x] `VCARD key` - Return the number of elements
+- [x] `VDIM key` - Return the vector dimension
+- [x] `VEMB key element [RAW]` - Return an element's vector
+- [x] `VGETATTR key element` - Return an element's JSON attributes
+- [x] `VSETATTR key element json` - Set an element's JSON attributes
 - [ ] `VLINKS key element [WITHSCORES]` - Return an element's HNSW graph neighbors
-- [ ] `VRANDMEMBER key [count]` - Return one or more random elements
-- [ ] `VINFO key` - Return vector set metadata
+- [x] `VRANDMEMBER key [count]` - Return one or more random elements
+- [x] `VINFO key` - Return vector set metadata
+
+**Notes:**
+
+- Vectors are normalized, quantized (`Q8`, `BIN`) and projected (`REDUCE`) with
+  the float32 arithmetic of the vectorset module, so `VEMB` and `VEMB ... RAW`
+  answer the bytes redis-server 8.0.0 does.
+- There is no HNSW graph. `EF`, `CAS` and `M` are checked but build nothing
+  (`M` is still compared with the existing set's), and `VINFO` always reports a
+  `max-level` of 0, which a real server draws at random.
+- `DUMP` writes each element as a node without links, which a real server loads
+  and holds as unconnected elements; `RESTORE` takes a real server's payload and
+  drops its links.
+- As on a real server the commands publish no keyspace events (only `new` for a
+  key they create and `keymiss` for a read that finds none), a write command
+  dirties a `WATCH` on its key even when it changes nothing, `COPY` answers
+  `not supported for this module key`, and replacing the vector of an existing
+  element is not propagated to replicas (8.0.0).
+- `VRANDMEMBER key -9223372036854775808` crashes redis-server 8.0.0; here it is
+  `COUNT value is not an integer`.
 
 ## Implementation Notes
 

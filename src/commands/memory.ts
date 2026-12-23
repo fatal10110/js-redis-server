@@ -9,10 +9,11 @@ import { errors } from '../core/redis-error'
 import { RedisResult } from '../core/redis-result'
 import { RedisValue } from '../core/redis-value'
 import type { RedisDatabase, RedisDataValue, StoredView } from '../state'
-import type { RedisStringData } from '../state/data-types'
+import type { RedisStringData, RedisVectorSetData } from '../state/data-types'
 import { hashEncoding } from '../state/hash-encoding'
 import { setEncoding } from '../state/set-encoding'
 import { stringEncoding } from '../state/string-encoding'
+import { vectorByteLength } from '../state/vector-set'
 import { zsetEncoding } from '../state/zset-encoding'
 import { memoryHelpLines } from './container-help'
 import {
@@ -45,6 +46,13 @@ const NUMBER_BYTES = 8
 const STREAM_GROUP_BYTES = 64
 const STREAM_CONSUMER_BYTES = 48
 const STREAM_PENDING_BYTES = 40
+
+/** `vsetObject` with its `HNSW`, a node, and a node's layer in 4/3 layers. */
+const VECTOR_SET_BYTES = 1784
+const VECTOR_NODE_BYTES = 312
+const VECTOR_LAYER_BYTES = 24
+/** The nodes whose element and attributes are measured. */
+const VECTOR_SAMPLES = 20
 
 /** What an idle server uses (redis-server 7.2.4). */
 const STARTUP_BYTES = 865_864
@@ -179,7 +187,41 @@ function valueBytes(
       }
       return bytes
     }
+    case 'vectorset':
+      return vectorSetBytes(value)
   }
+}
+
+/** `VectorSetMemUsage()` (redis@8.0.0 modules/vector-sets/vset.c:1824). */
+function vectorSetBytes(set: StoredView<RedisVectorSetData>): number {
+  const count = set.elements.size
+  const newest = Array.from(set.elements.values()).slice(-VECTOR_SAMPLES)
+  const attributes = Array.from(set.elements.values()).filter(
+    element => element.attributes,
+  ).length
+  const sampled = newest.flatMap(element => element.attributes ?? [])
+  const average = (strings: readonly Buffer[]) =>
+    Math.trunc(sum(strings.map(moduleStringBytes)) / strings.length)
+
+  return (
+    VECTOR_SET_BYTES +
+    set.inputDim * set.dim * 4 +
+    count * VECTOR_NODE_BYTES +
+    count * vectorByteLength(set.dim, set.quantization) +
+    Math.trunc((count * VECTOR_LAYER_BYTES * 4) / 3) +
+    count * set.m * 2 * 8 +
+    Math.trunc((count * set.m * 8) / 3) +
+    count * average(newest.map(({ element }) => element)) +
+    attributes * (sampled.length > 0 ? average(sampled) : 64) +
+    count * 16
+  )
+}
+
+/** `RedisModule_MallocSizeString()`: a string never held as an integer. */
+function moduleStringBytes({ length }: Buffer): number {
+  return length <= 44
+    ? allocated(OBJECT_BYTES + 3 + length + 1)
+    : OBJECT_BYTES + sdsBytes(length)
 }
 
 function keyBytes(

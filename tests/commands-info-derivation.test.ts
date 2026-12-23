@@ -276,6 +276,15 @@ const SAMPLES: Record<string, string[]> = {
   xclaim: ['k1', 'g', 'c', '0', '1-1'],
   xautoclaim: ['k1', 'g', 'c', '0', '0'],
   xsetid: ['k1', '1-1'],
+  vadd: ['k1', 'VALUES', '1', '1', 'e'],
+  vrem: ['k1', 'e'],
+  vcard: ['k1'],
+  vdim: ['k1'],
+  vemb: ['k1', 'e'],
+  vgetattr: ['k1', 'e'],
+  vsetattr: ['k1', 'e', '{}'],
+  vrandmember: ['k1'],
+  vinfo: ['k1'],
 }
 
 describe('schema key range agrees with keys(args) (#370)', () => {

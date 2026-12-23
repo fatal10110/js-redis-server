@@ -217,7 +217,7 @@ export class CommandExecutor {
 
     return subcommandKnown
       ? `${definition.name}|${asciiLowerCase(rawArgs[0].toString('latin1'))}`
-      : definition.name
+      : (definition.introspection?.name ?? definition.name)
   }
 
   /**
