@@ -1,5 +1,4 @@
 import type { CompatibilityProfile } from '../../src/core/compatibility'
-import { eventsIn, sameEvents, type KeyEvent } from './events'
 import { commandName } from './masks'
 
 export type Difference = {
@@ -50,83 +49,7 @@ const runs = ({ commands }: Difference, pattern: RegExp) =>
 
 const isError = (reply: string) => /^-[A-Z]+ /.test(reply)
 
-/** The key of an `HSETEX` whose time is over, if it is one. */
-function pastHsetex(args: readonly string[]): string[] {
-  if (!/^hsetex$/i.test(args[0])) return []
-  const at = args.findIndex((arg, i) => i > 1 && /^[EP]X(AT)?$/i.test(arg))
-  if (at < 0) return []
-  const unit = args[at].toUpperCase()
-  const time = Number(args[at + 1]) * (unit.startsWith('P') ? 1 : 1000)
-  return time <= (unit.endsWith('AT') ? Date.now() : 0) ? [args[1]] : []
-}
-
-/**
- * Whether the sides differ only in that the mock publishes `hset`, `hdel` (and
- * `del`) for `keys` where the real server publishes `hexpired` (and `del`), or
- * nothing.
- */
-function onlyPastHset(
-  real: readonly KeyEvent[],
-  mock: readonly KeyEvent[],
-  keys: readonly string[],
-): boolean {
-  let [i, j, found] = [0, 0, false]
-  while (i < real.length || j < mock.length) {
-    const key = mock[j]?.key
-    const next = (event: KeyEvent | undefined, name: string) =>
-      event?.name === name && event.key === key ? 1 : 0
-    if (
-      keys.includes(key) &&
-      next(mock[j], 'hset') &&
-      next(mock[j + 1], 'hdel')
-    ) {
-      j += 2
-      j += next(mock[j], 'del')
-      if (next(real[i], 'hexpired')) {
-        i++
-        i += next(real[i], 'del')
-      }
-      found = true
-    } else if (real[i]?.frame === mock[j]?.frame) {
-      i++
-      j++
-    } else {
-      return false
-    }
-  }
-  return found
-}
-
 export const KNOWN_DIFFERENCES: readonly KnownDifference[] = [
-  {
-    issue: 808,
-    what: 'hexpired of a hash field given a past time',
-    profiles: ['valkey-9.0'],
-    matches: it => {
-      const [real, mock] = [eventsIn(it.real), eventsIn(it.mock)]
-      const asHdel = real.map(event => ({
-        ...event,
-        frame: event.frame.replace(':hexpired" $', ':hdel" $'),
-      }))
-      return (
-        it.events &&
-        runs(it, /^(HP?EXPIRE(AT)?|HGETEX|HSETEX)$/) &&
-        sameEvents(asHdel, mock)
-      )
-    },
-  },
-  {
-    issue: 808,
-    what: 'HSETEX with a past time publishes no hset, and keeps an empty key',
-    profiles: ['valkey-9.0'],
-    sameState: false,
-    matches: it => {
-      const [real, mock] = [eventsIn(it.real), eventsIn(it.mock)]
-      return (
-        it.events && onlyPastHset(real, mock, it.commands.flatMap(pastHsetex))
-      )
-    },
-  },
   {
     issue: 875,
     what: 'OBJECT REFCOUNT of a value set in the same transaction',

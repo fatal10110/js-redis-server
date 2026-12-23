@@ -53,6 +53,9 @@ export type RedisMutationEvent = (
       value: RedisDataValue
       valueType: RedisDataValue['type']
       expiresAt?: Int64
+      // Set when the key was an empty hash, which the replicas do not have
+      // (`RedisDatabase.addEmptyHash`): the write adds it there.
+      wasEmptyHash?: boolean
     }
   | {
       type: 'delete'

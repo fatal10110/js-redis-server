@@ -380,6 +380,9 @@ export class RedisDatabase {
             : newKeyAccess(this.clock.now()),
         })
         const change = { ...base, value, valueType, expiresAt }
+        if (type === 'write' && event.wasEmptyHash && !existing) {
+          this.mutations.emit({ type: 'new', ...base })
+        }
         if (type === 'write') {
           this.mutations.emit({ type, ...change, ...origins.shift() })
         } else if (!event.replicaEvents) {
@@ -574,7 +577,7 @@ export class RedisDatabase {
    * object (`getLiveEntry` returns the entry, not a copy), so a mutator that
    * throws or forgets to mark leaves its partial edit in the keyspace with no
    * event emitted — e.g. a ghost empty hash that `getType` still reports as
-   * `hash`, a state real Redis cannot represent.
+   * `hash`, a state only Valkey can have ({@link addEmptyHash}).
    */
   private update<TValue extends RedisDataValue, TResult>(
     key: Buffer,
@@ -595,6 +598,8 @@ export class RedisDatabase {
       value: createValue(),
       access: newKeyAccess(this.clock.now()),
     }
+    const wasEmptyHash =
+      existing?.value.type === 'hash' && isEmptyCollection(existing.value)
 
     let dirty = false
     let committed = false
@@ -654,13 +659,31 @@ export class RedisDatabase {
       this.announceNew(entry.key)
     }
     if (dirty || !existing) {
-      this.emitWrite(entry, replicaEvents)
+      this.emitWrite(entry, replicaEvents, wasEmptyHash)
     } else {
       // Announced in place: the replica still needs the new value.
       this.emitNotify(entry, replicaEvents)
       this.emitPropagate(entry)
     }
     return result
+  }
+
+  /**
+   * Add `key` as a hash without fields if it does not exist, as Valkey's
+   * HSETEX with a time already past does. It is there for every command until
+   * one deletes it, but it is not seen by WATCH, and neither replicated nor
+   * loaded from an RDB file: the replicas do not have it.
+   */
+  addEmptyHash(key: Buffer): void {
+    if (this.getLiveEntry(key)) return
+
+    this.accessedKeys?.add(keyId(key))
+    this.store({
+      key: Buffer.from(key),
+      value: createHashData(),
+      access: newKeyAccess(this.clock.now()),
+    })
+    this.unpropagated().announceNew(key)
   }
 
   updateHash<TResult>(
@@ -1102,7 +1125,8 @@ export class RedisDatabase {
 
   /**
    * {@link entriesSnapshot} for a full resync, which brings the replicas the
-   * read counters of the stream groups as well.
+   * read counters of the stream groups as well, but no empty hash
+   * ({@link addEmptyHash}).
    */
   resyncSnapshot(): KeyspaceEntry[] {
     for (const { value } of this.entries.values()) {
@@ -1111,7 +1135,9 @@ export class RedisDatabase {
         delete group.replicaEntriesRead
       }
     }
-    return this.entriesSnapshot()
+    return this.entriesSnapshot().filter(
+      ({ value }) => !isEmptyCollection(value),
+    )
   }
 
   /**
@@ -1259,6 +1285,7 @@ export class RedisDatabase {
   private emitWrite(
     entry: KeyspaceEntry,
     replicaEvents?: readonly string[],
+    wasEmptyHash = false,
   ): void {
     this.emit({
       type: 'write',
@@ -1268,6 +1295,7 @@ export class RedisDatabase {
       valueType: entry.value.type,
       expiresAt: entry.expiresAt,
       ...(replicaEvents && { replicaEvents }),
+      ...(wasEmptyHash && { wasEmptyHash }),
     })
   }
 
@@ -1374,11 +1402,11 @@ function isPastDeadline(entry: KeyspaceEntry, now: number): boolean {
   return entry.expiresAt !== undefined && entry.expiresAt <= now
 }
 
-// A collection-typed value is "empty" when it holds no elements; such keys are
-// deleted from the keyspace (matching real Redis). Strings are always a real
+// A collection-typed value is "empty" when it holds no elements; a change that
+// leaves it so deletes the key (matching real Redis). Strings are always a real
 // value (even ""), and empty streams persist (e.g. XGROUP CREATE MKSTREAM), so
 // neither is ever auto-deleted here.
-function isEmptyCollection(value: RedisDataValue): boolean {
+export function isEmptyCollection(value: StoredView<RedisDataValue>): boolean {
   switch (value.type) {
     case 'hash':
       return value.fields.size === 0

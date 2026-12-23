@@ -419,6 +419,10 @@ function setexHashFields(
     : parseHsetexArgs(rawArgs, profile, now)
   const { plan } = args
   const rules = hashEncodingRules(ctx.server)
+  const past = plan.kind === 'expireAt' && plan.at <= now
+  if (past && profile.has('hash.past-time-expires')) {
+    return expireHsetexFields(args, ctx)
+  }
 
   // The condition check and the write share one updateHash call: TrackedHashData
   // (unlike the raw getHash() result) already knows how to check field
@@ -428,20 +432,13 @@ function setexHashFields(
   //
   // Real Redis propagates a time already past as the HDEL of the fields that
   // existed: nothing when there were none.
-  const past = plan.kind === 'expireAt' && plan.at <= now
   const replaced = past ? countLiveFields(args, now, ctx) : 0
   const db = (event: string) => {
     const origin = ctx.db.withOrigin(event)
     return past && replaced === 0 ? origin.unpropagated() : origin
   }
   const conditionMet = db('hset').updateHash(args.key, hash => {
-    if (args.condition) {
-      const met = args.pairs.every(({ field }) => {
-        const exists = hash.hasField(field)
-        return args.condition === 'FNX' ? !exists : exists
-      })
-      if (!met) return false
-    }
+    if (!meetsHsetexCondition(hash, args)) return false
 
     // Valkey's HSETEX has no up-front conversion (valkey@9.0.0 t_hash.c:1264).
     if (!rules.fieldTtlHashtable) hash.prepareForAdd(args.pairs, rules)
@@ -473,10 +470,41 @@ function setexHashFields(
     })
   }
 
-  if (past && profile.has('hsetex.reply-counts-deletions')) {
-    return integer(replaced === args.pairs.length ? 1 : 0)
-  }
   return integer(1)
+}
+
+function meetsHsetexCondition(
+  hash: TrackedHashData,
+  { condition, pairs }: HsetexArgs,
+): boolean {
+  if (!condition) return true
+  return pairs.every(
+    ({ field }) => hash.hasField(field) === (condition === 'FXX'),
+  )
+}
+
+/**
+ * Valkey's HSETEX with a time already past sets nothing: it deletes the fields
+ * that exist, and replies 1 only when that is as many as it was given. It adds
+ * a missing key before that and never removes it again
+ * (valkey@9.0.0 t_hash.c:1248, 1256, 1307, 1320).
+ */
+function expireHsetexFields(
+  args: HsetexArgs,
+  ctx: RedisExecutionContext,
+): RedisResult {
+  const { key, pairs } = args
+  const deleted = ctx.db.withOrigin('hexpired').updateHash(key, hash => {
+    if (!meetsHsetexCondition(hash, args)) return null
+
+    const { length } = pairs.filter(({ field }) => hash.deleteField(field))
+    if (length > 0) announceFieldDeletions(hash, length, ctx.server.profile)
+    return length
+  })
+  if (deleted === null) return integer(0)
+
+  if (deleted === 0) ctx.db.addEmptyHash(key)
+  return integer(deleted === pairs.length ? 1 : 0)
 }
 
 function countLiveFields(
@@ -759,8 +787,8 @@ function expireHashFields(
 
   // Real Redis publishes every variant (HEXPIRE/HPEXPIRE/HEXPIREAT/
   // HPEXPIREAT) as `hexpire`, and a time already past — which deletes the
-  // fields — as `hdel` (then `del` if the hash empties).
-  const origin = expiresAt <= now ? 'hdel' : 'hexpire'
+  // fields — as `hdel` or `hexpired` (then `del` if the hash empties).
+  const origin = expiresAt <= now ? pastTimeEvent(profile) : 'hexpire'
   const rules = hashEncodingRules(ctx.server)
   return ctx.db.withOrigin(origin).updateHash(args.key, hash => {
     let deleted = 0
@@ -845,7 +873,7 @@ function getexHashFields(
   const now = ctx.server.clock.now()
   const rules = hashEncodingRules(ctx.server)
   const values = ctx.db
-    .withOrigin(hgetexEvent(plan, now))
+    .withOrigin(hgetexEvent(plan, now, profile))
     .updateHash(args.key, hash => {
       let deleted = 0
       const readField = (field: Buffer): RedisValue => {
@@ -878,12 +906,23 @@ function getexHashFields(
 }
 
 // HGETEX's keyspace event is the operation it performs: `hpersist`, `hexpire`,
-// or `hdel` (then `del` if the hash empties) for an expiry already past. A
-// plain HGETEX changes nothing, so its name is never published.
-function hgetexEvent(plan: HgetexPlan, now: number): string {
+// or `hdel` / `hexpired` (then `del` if the hash empties) for an expiry already
+// past. A plain HGETEX changes nothing, so its name is never published.
+function hgetexEvent(
+  plan: HgetexPlan,
+  now: number,
+  profile: CompatibilityProfile,
+): string {
   if (plan.kind === 'persist') return 'hpersist'
-  if (plan.kind === 'expireAt') return plan.at <= now ? 'hdel' : 'hexpire'
+  if (plan.kind === 'expireAt') {
+    return plan.at <= now ? pastTimeEvent(profile) : 'hexpire'
+  }
   return 'hgetex'
+}
+
+/** The event of fields deleted for a time already past. */
+function pastTimeEvent(profile: CompatibilityProfile): string {
+  return profile.has('hash.past-time-expires') ? 'hexpired' : 'hdel'
 }
 
 function resolveHashExpireTime(
@@ -1064,15 +1103,11 @@ export const hdelCommand = defineCommand({
     if (!existingHash) return integer(0)
 
     let deleted = 0
-    const remaining = ctx.db.updateHash(args.key, hash => {
+    ctx.db.updateHash(args.key, hash => {
       for (const field of args.fields) {
         if (hash.deleteField(field)) deleted++
       }
-      return hash.size
     })
-    if (remaining === 0) {
-      ctx.db.delete(args.key)
-    }
     return integer(deleted)
   },
 })

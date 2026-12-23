@@ -242,6 +242,7 @@ One row per `FeatureId`. A gate that is `-` everywhere is met only by a custom
 | `hash.field-ttl-count-first` | - | - | - | - | - | - | yes | [#651](https://github.com/fatal10110/js-redis-server/issues/651) |
 | `hash.field-ttl-hashtable` | - | - | - | - | - | - | yes | [#657](https://github.com/fatal10110/js-redis-server/issues/657) |
 | `hash.field-ttl-nearest-second` | - | - | - | - | - | - | yes | [#651](https://github.com/fatal10110/js-redis-server/issues/651) |
+| `hash.past-time-expires` | - | - | - | - | - | - | yes | [#808](https://github.com/fatal10110/js-redis-server/issues/808) |
 | `hash.write-length-check` | - | yes | yes | yes | yes | yes | yes | [#657](https://github.com/fatal10110/js-redis-server/issues/657) |
 | `hello.availability-zone` | - | - | - | - | - | - | yes | [#653](https://github.com/fatal10110/js-redis-server/issues/653) |
 | `hello.noauth-proto-wording` | - | - | yes | yes | yes | yes | yes | [#522](https://github.com/fatal10110/js-redis-server/issues/522) |
@@ -272,7 +273,6 @@ One row per `FeatureId`. A gate that is `-` everywhere is met only by a custom
 | `help.slowlog-get-all` | - | yes | yes | yes | yes | yes | yes | [#491](https://github.com/fatal10110/js-redis-server/issues/491) |
 | `hscan.novalues` | - | - | - | yes | yes | yes | yes | [#298](https://github.com/fatal10110/js-redis-server/issues/298) |
 | `hsetex.extended-args` | - | - | - | - | - | - | yes | [#651](https://github.com/fatal10110/js-redis-server/issues/651) |
-| `hsetex.reply-counts-deletions` | - | - | - | - | - | - | yes | [#780](https://github.com/fatal10110/js-redis-server/issues/780) |
 | `hyperloglog.overflow-check` | - | - | - | - | - | - | yes | [#664](https://github.com/fatal10110/js-redis-server/issues/664) |
 | `info.blocked-failures-counted` | - | yes | yes | yes | yes | yes | yes | [#725](https://github.com/fatal10110/js-redis-server/issues/725) |
 | `info.errorstats-disabled-when-full` | - | - | - | yes | yes | - | - | [#725](https://github.com/fatal10110/js-redis-server/issues/725) |
