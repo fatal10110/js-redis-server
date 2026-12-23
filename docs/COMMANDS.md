@@ -992,7 +992,7 @@ approximate/exact similarity search. Gated behind the `redis-8.0`+ profiles
 (Valkey has no vector set type).
 
 - [x] `VADD key [REDUCE dim] <FP32 | VALUES num> vector element [CAS] [NOQUANT | Q8 | BIN] [EF build-exploration-factor] [SETATTR attributes] [M numlinks]` - Add an element with its vector
-- [x] `VSIM key <ELE element | FP32 vector | VALUES num vector> [WITHSCORES] [COUNT num] [EPSILON distance] [EF search-exploration-factor] [FILTER-EF max-filtering-effort] [TRUTH] [NOTHREAD]` - Search for similar elements (`FILTER expression` is not implemented: a syntax error)
+- [x] `VSIM key <ELE element | FP32 vector | VALUES num vector> [WITHSCORES] [COUNT num] [EPSILON distance] [EF search-exploration-factor] [FILTER expression] [FILTER-EF max-filtering-effort] [TRUTH] [NOTHREAD]` - Search for similar elements
 - [x] `VREM key element` - Remove an element
 - [x] `VCARD key` - Return the number of elements
 - [x] `VDIM key` - Return the vector dimension
@@ -1022,6 +1022,14 @@ approximate/exact similarity search. Gated behind the `redis-8.0`+ profiles
 - `VSIM` follows redis-server 8.0.0, where `EPSILON` is the largest distance (0
   to 2) and `WITHATTRIBS` is a syntax error. From 8.0.3 a real server has
   `WITHATTRIBS`, and from 8.0.4 it compares `EPSILON` with half the distance.
+- `FILTER` is checked for every element, as with `TRUTH`, so `FILTER-EF` is
+  validated but limits nothing. Without `TRUTH` a real server gives up after
+  that many candidates (`COUNT * 100` by default) and may reply fewer elements.
+- `FILTER` reads the attributes as redis-server 8.0.0 does: a name matches in any
+  case, an attribute that is `null` or a nested array leaves the element out, and
+  so does JSON that is malformed anywhere. From 8.0.1 a real server compares the
+  case, reads those values, does not decode `\uXXXX`, and may not notice a
+  malformed value it does not need.
 - `VLINKS` is an approximation, as there is no graph to read links from: it
   always replies one level, the `2 * M` elements nearest to the given one (as
   many as level 0 of a real graph holds), nearest first. A real server draws the
