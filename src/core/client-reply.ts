@@ -42,7 +42,8 @@ export function dropsReply(session: RedisClientSession): boolean {
  * every command): drops the reply while OFF or skipping, then arms a skip
  * CLIENT REPLY SKIP asked for. Pushes are delivered regardless
  * (`CLIENT_PUSHING`): the (un)subscribe confirmations, marked `push`, still
- * use up a skip; the others never come through here.
+ * use up a skip; the others never come through here. MONITOR lines are not
+ * pushes to Redis: {@link dropsReply} drops them too.
  *
  * A command that closes the connection once it is answered (QUIT, CLIENT KILL
  * of itself) then leaves it open ({@link RedisResultOptions.closePending}),

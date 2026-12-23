@@ -67,6 +67,22 @@ export class Monitor {
   }
 
   /**
+   * What the connection gets, in order, up to the line that mentions
+   * `marker`: the arguments of the followed connections' lines, and replies
+   * as they are on the wire.
+   */
+  async trace(marker: string): Promise<string[]> {
+    const seen: string[] = []
+    for (;;) {
+      const raw = await this.readRaw()
+      const match = LINE.exec(raw)
+      if (match?.[2].includes(marker)) return seen
+      if (!match) seen.push(raw)
+      else if (this.sources.has(match[1])) seen.push(match[2])
+    }
+  }
+
+  /**
    * The lines left from the followed connections, and those of scripts that
    * mention `scriptKey`, up to a PING `connection` sends now.
    */

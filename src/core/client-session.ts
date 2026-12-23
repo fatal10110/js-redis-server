@@ -534,6 +534,9 @@ export class ClientSession implements RedisClientSession {
    * After a CLIENT KILL of this connection the rest of the queue still runs,
    * but nothing is added to the output any more (`CLIENT_CLOSE_AFTER_REPLY`):
    * the array ends there, under a header that counts every command.
+   *
+   * With the reply dropped by CLIENT REPLY OFF only the pushes go out
+   * ({@link unansweredTransaction}).
    */
   async executeTransaction(
     plans: readonly CommandPlan[],
@@ -567,8 +570,11 @@ export class ClientSession implements RedisClientSession {
     const encodedValues: (() => Buffer)[] = []
     const trailingFrames: RedisValue[] = []
     const heldPushes: RedisResult[] = []
+    // The pushes among the items themselves, which CLIENT REPLY never drops.
+    const inlinePushes: RedisResult[] = []
     const afterReplies: (() => void)[] = []
     let disconnect = false
+    let pushedAfterDisconnect = false
     let incomplete = false
     let dropOutput = false
     const pushesAfterReply = this.server.profile.has(
@@ -614,6 +620,8 @@ export class ClientSession implements RedisClientSession {
       dropOutput ||= Boolean(result.options?.dropOutput)
       if (disconnect) {
         incomplete = true
+        pushedAfterDisconnect ||=
+          pushes.length > 0 || Boolean(result.options?.push)
         continue
       }
       disconnect = closesConnection(result)
@@ -627,15 +635,25 @@ export class ClientSession implements RedisClientSession {
       preEncode ||=
         this.protocolVersion !== versionBefore || result.encoded !== undefined
 
-      if (pushes.length > 0 && pushesAfterReply) {
-        heldPushes.push(...pushes)
-      } else if (pushes.length > 0) {
+      const made = pushes.map(push => this.withPushEncoded(push))
+      if (made.length > 0 && pushesAfterReply) {
+        heldPushes.push(...made)
+      } else if (made.length > 0) {
         const last = encodedValues.length - 1
         const encodeItem = encodedValues[last]
-        const inline = pushes.map(push => this.encodePush(push))
+        const inline = made.map(push => this.encodePush(push))
         encodedValues[last] = () => Buffer.concat([...inline, encodeItem()])
-        trailingFrames.push(...pushes.map(push => push.value))
+        trailingFrames.push(...made.map(push => push.value))
+        inlinePushes.push(...made)
         preEncode = true
+      }
+      if (result.options?.push) {
+        const frames = [result.value, ...(result.options.trailingFrames ?? [])]
+        inlinePushes.push(
+          ...frames.map(frame =>
+            this.withPushEncoded(RedisResult.create(frame)),
+          ),
+        )
       }
 
       trailingFrames.push(...(result.options?.trailingFrames ?? []))
@@ -647,6 +665,15 @@ export class ClientSession implements RedisClientSession {
     }
 
     const value = RedisValue.array(values)
+    if (dropsReply(this)) {
+      return this.unansweredTransaction(
+        value,
+        [...inlinePushes, ...heldPushes],
+        afterReplies,
+        { disconnect, pushedAfterDisconnect },
+      )
+    }
+
     const options = this.transactionReplyOptions(
       trailingFrames,
       heldPushes,
@@ -696,6 +723,48 @@ export class ClientSession implements RedisClientSession {
         }
       },
     }
+  }
+
+  /**
+   * An EXEC whose reply CLIENT REPLY drops: its pushes are still delivered. A
+   * CLIENT KILL of this connection in the queue then closes it if there is
+   * output to write, or if a later push schedules a write that finds none
+   * (Redis only, as in {@link enqueuePush}). Without either the close stays
+   * pending, which {@link applyClientReplyMode} sees to.
+   */
+  private unansweredTransaction(
+    value: RedisValue,
+    pushes: readonly RedisResult[],
+    afterReplies: readonly (() => void)[],
+    {
+      disconnect,
+      pushedAfterDisconnect,
+    }: { disconnect: boolean; pushedAfterDisconnect: boolean },
+  ): RedisResult {
+    const closes =
+      disconnect &&
+      (pushes.length > 0 ||
+        (pushedAfterDisconnect &&
+          !this.server.profile.has('client.pending-close-ignores-pushes')))
+    return RedisResult.create(value, {
+      ...this.transactionReplyOptions([], pushes, afterReplies, {
+        disconnect,
+        incomplete: false,
+      }),
+      ...(closes ? { omitReply: true } : {}),
+    })
+  }
+
+  /**
+   * `push` in the protocol in force now: one that waits for the end of EXEC
+   * must not be changed by a later queued HELLO.
+   */
+  private withPushEncoded(push: RedisResult): RedisResult {
+    return RedisResult.preEncoded(
+      push.value,
+      this.encodePush(push),
+      push.options,
+    )
   }
 
   private encodePush(push: RedisResult): Buffer {
@@ -964,6 +1033,9 @@ export class ClientSession implements RedisClientSession {
    * connection's own command waits in {@link ownMonitorLines} until the
    * reply is out, and every other line waits behind it
    * ({@link holdPushesUntilReply}).
+   *
+   * A line is written like a reply, not as a push, so CLIENT REPLY OFF / SKIP
+   * drop it as of the moment it is made (`replicationFeedMonitors`).
    */
   startMonitor(frame: (event: RedisMonitorCommandEvent) => RedisResult): void {
     if (this.stopMonitor) {
@@ -971,7 +1043,7 @@ export class ClientSession implements RedisClientSession {
     }
 
     const unsubscribe = this.server.monitorFeed.subscribe(event => {
-      if (this.closePending) {
+      if (this.closePending || dropsReply(this)) {
         return
       }
       const line = frame(event)
@@ -1014,6 +1086,14 @@ export class ClientSession implements RedisClientSession {
         // Teardown must complete; see onReset.
       }
     }
+  }
+
+  /**
+   * The client's input is broken and CLIENT REPLY dropped the error reply:
+   * with nothing to write the close stays pending, see {@link closePending}.
+   */
+  holdClose(): void {
+    this.closeIsPending = true
   }
 
   enqueuePush(result: RedisResult, beforeReply = false): void {
@@ -1186,7 +1266,13 @@ export class ClientSession implements RedisClientSession {
       // LIST) at lookup, before any check can refuse it, and stamps the
       // interaction when the command is read and again when it is answered.
       const commandName = this.executor.lookupCommandName(rawCommand, rawArgs)
-      this.lastCommandName = commandName
+      // Redis 6.2 answers QUIT before the lookup.
+      if (
+        commandName !== 'quit' ||
+        this.server.profile.has('command.quit-table-entry')
+      ) {
+        this.lastCommandName = commandName
+      }
       this.lastInteraction = this.server.clock.now()
       const ctx = this.createExecutionContext(turnAccess)
       const droppedFromStart = dropsReply(this)

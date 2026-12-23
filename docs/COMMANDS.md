@@ -67,7 +67,7 @@ shapes; see the gate matrix in [Compatibility Profiles](API.md#compatibility-pro
 - [x] `CLIENT NO-TOUCH ON|OFF` - Toggle the current connection's no-touch flag (`T` in `CLIENT INFO`); Redis 7.2+ / Valkey 7.2+. There is no LRU/LFU state, so it has no other effect
 - [x] `CLIENT PAUSE timeout [WRITE|ALL]` / `CLIENT UNPAUSE` - Server-wide pause: commands of every client but a MONITOR connection are postponed (not refused) until the timeout or UNPAUSE; `WRITE` holds back write and may-replicate commands (and an `EXEC` that queued one), `ALL` (the default) every command, `CLIENT UNPAUSE` included. A write sent after the transaction was aborted does not count as queued (after a refused command; from Redis 7.0 also after a `WATCH`ed key was touched), and on Valkey 8.0+ neither does one sent before. A new pause keeps the later end time and the stricter mode. Divergence for a postponed blocking command with a timeout, see the note below the `CLIENT` list
 - [x] `CLIENT UNBLOCK client-id [TIMEOUT|ERROR]` - End the wait of a client blocked in `BLPOP`, `BZPOPMIN`, `XREAD BLOCK` or any other blocking command: it gets that command's timeout reply, or an `UNBLOCKED` error with `ERROR`. `1` if the client was blocked, else `0`, also for one `CLIENT PAUSE` holds back (Redis 6.2 - 8.0 and Valkey 8.0 crash there)
-- [x] `CLIENT REPLY ON|OFF|SKIP` - `OFF` drops every reply until `ON`, `SKIP` drops the next command's reply; pushes (pub/sub messages, MONITOR lines) are still delivered. `QUIT`, or a `CLIENT KILL` of itself, whose reply is dropped leaves the connection open (`flags=c`) with its input ignored; a later push is lost, and on Redis closes it. Divergence inside `MULTI`, see the note below the `CLIENT` list
+- [x] `CLIENT REPLY ON|OFF|SKIP` - `OFF` drops every reply until `ON`, `SKIP` drops the next command's reply; pushes (pub/sub messages, those of the client's own `EXEC` included) are still delivered, MONITOR lines are not. `QUIT`, a `CLIENT KILL` of itself or a protocol error whose reply is dropped leaves the connection open (`flags=c`) with its input ignored; a later push is lost, and on Redis closes it. Divergence inside `MULTI`, see the note below the `CLIENT` list
 - [x] `CLIENT HELP` - Return subcommand help
 - [x] `CLIENT TRACKING ON|OFF [REDIRECT client-id] [PREFIX prefix ...] [BCAST] [OPTIN] [OPTOUT] [NOLOOP]` - Server-assisted client-side caching. Default mode remembers the keys the client reads with readonly commands (in MULTI/EXEC and scripts too) and sends one `invalidate` push per key on its next change, expiry or eviction; `BCAST` sends the changed keys under each prefix once per event-loop turn; `FLUSHDB` / `FLUSHALL` send a null. A RESP3 connection gets `>2 invalidate` pushes; `REDIRECT` sends them to another client, as `__redis__:invalidate` messages on a subscribed RESP2 one, and a vanished target gives `tracking-redir-broken`. The `tracking-table-max-keys` bound is not modelled
 - [x] `CLIENT CACHING YES|NO` - In `OPTIN` / `OPTOUT` mode, track (or skip) the keys of the next command, or of a whole MULTI/EXEC
@@ -191,7 +191,19 @@ interact with the keyspace` (`interract` on 6.2) and is not emitted, while
 The refusal comes after the arity check and before the command's own argument
 errors (`SET k v EX 0` is refused). Lines from other connections that run
 before the reply is written wait behind the reply and the connection's own
-lines, so the feed never goes back in time.
+lines, so the feed never goes back in time. `CLIENT REPLY OFF` and `SKIP` on
+the monitoring connection drop the lines made while they last.
+
+> **`EXEC` on the monitoring connection (documented divergence).** Every real
+> version writes the line of each queued command inside the `EXEC` array, right
+> after that command's reply. `MONITOR`, `MULTI`, `PING q`, `PING r`, `EXEC`
+> answers `*2`, `q`, the line of `PING q`, `r`, the line of `PING r`, then the
+> line of `EXEC`: the header promises two items and the first line takes the
+> place of the second, so a client reads a wrong `EXEC` result and then an
+> unexpected reply. The mock sends the whole array first, then the same lines
+> in the same order. When the queue holds a `CLIENT KILL` of the connection
+> itself, real servers have written the lines of the commands before it by
+> then; the mock closes after the array, without them.
 
 #### COMMAND
 

@@ -1,3 +1,4 @@
+import { dropsReply } from '../../client-reply'
 import { ClientSession } from '../../client-session'
 import { internalErrorReply } from '../../internal-error'
 import { RedisCommandError } from '../../redis-error'
@@ -101,7 +102,15 @@ export class Resp2SessionAdapter {
           }
           // Valid frames before the bad one were answered by earlier passes
           // of this loop; now report the protocol error and close, matching
-          // real Redis.
+          // real Redis. With replies off there may be nothing to write, and
+          // the connection stays open until there is.
+          if (dropsReply(this.session)) {
+            await this.dropProtocolError(err)
+            if (this.transport.signal.aborted) {
+              return
+            }
+            continue
+          }
           await this.writeError(err)
           this.close('resp2 protocol error')
           return
@@ -387,6 +396,25 @@ export class Resp2SessionAdapter {
     }
   }
 
+  /**
+   * A protocol error under CLIENT REPLY OFF / SKIP: counted, not answered, and
+   * the connection closes only if earlier output is still to be written.
+   */
+  private async dropProtocolError(err: Resp2ParseError): Promise<void> {
+    this.countProtocolError(err)
+    this.session.holdClose()
+    await this.writeRedisResult(
+      RedisResult.create(RedisValue.null(), {
+        omitReply: true,
+        closePending: true,
+      }),
+    )
+  }
+
+  private countProtocolError(err: Resp2ParseError): void {
+    this.session.server.stats.countError(`ERR ${err.message}`)
+  }
+
   /** Report `err` to the client, after the replies still buffered. */
   private async writeError(err: unknown): Promise<void> {
     if (this.transport.signal.aborted) {
@@ -404,7 +432,7 @@ export class Resp2SessionAdapter {
     }
 
     if (err instanceof Resp2ParseError) {
-      this.session.server.stats.countError(`ERR ${err.message}`)
+      this.countProtocolError(err)
       // Pre-encoded from `messageBytes`, not `message`: some protocol errors
       // echo a raw client byte that a string would re-encode as UTF-8.
       await this.writeRedisResult(
