@@ -335,6 +335,7 @@ describe(
             // These ignore it.
             c => c.withCommandOptions({ abortSignal }).watch(k('s')),
             c => c.withCommandOptions({ abortSignal }).unwatch(),
+            // A batch is dropped whole.
             c => c.withCommandOptions({ abortSignal }).multi().ping().exec(),
             c =>
               c
@@ -342,6 +343,31 @@ describe(
                 .multi()
                 .ping()
                 .execAsPipeline(),
+            ...[false, true].map(pipeline => async (c: RedisClientType) => {
+              const controller = new AbortController()
+              const result = outcome(() =>
+                c
+                  .withCommandOptions({ abortSignal: controller.signal })
+                  .multi()
+                  .incr(k('batch'))
+                  .incr(k('batch'))
+                  .exec(pipeline as false),
+              )
+              controller.abort()
+              return [await result, await c.get(k('batch'))]
+            }),
+            // Not sent, so the WATCH still holds for the next exec().
+            async c => {
+              await c.watch(k('s'))
+              const batch = c.withCommandOptions({ abortSignal }).multi().ping()
+              const dropped = await outcome(() => batch.exec())
+              await c.set(k('s'), 'changed')
+              return [
+                dropped,
+                await outcome(() => c.multi().ping().exec()),
+                await outcome(() => c.multi().ping().exec()),
+              ]
+            },
             // An abort does not wait for what is ahead of the command.
             async c => {
               const popped = c.blPop(k('list'), 0.2)
@@ -422,10 +448,18 @@ describe(
               return batches
             },
           ])
+          await assertSame(pair, [
+            c => drain(c.hScanValuesIterator(k('h'))),
+            async c => {
+              const typed = c.withTypeMapping(
+                any({ [RESP_TYPES.BLOB_STRING]: Buffer }),
+              )
+              return (await drain(typed.sScanIterator(k('set')))).length
+            },
+          ])
           if (activeProfile === 'redis-7.4' || activeProfile === 'redis-8.0') {
             await assertSame(pair, [
               c => drain(c.hScanNoValuesIterator(k('h'))),
-              c => drain(c.hScanValuesIterator(k('h'))),
             ])
           }
         })
@@ -626,8 +660,8 @@ describe(
           },
           // The cluster client's commands run on that same connection.
           async c =>
-            (await (await owner(c)).sendCommand(['CLIENT', 'ID'])) ===
-            (await c.sendCommand(k, false, ['CLIENT', 'ID'])),
+            (await (await owner(c)).clientId()) ===
+            any<unknown[]>(await c.multi().set(k, 'v').clientId().exec())[1],
           async c => {
             await (await owner(c)).watch(k)
             await c.set(k, 'changed')
@@ -663,7 +697,7 @@ describe(
         const maps = any<never>({ [RESP_TYPES.MAP]: Map })
         await assertSame(pair, [
           c => c.hSet(k, 'f', 'v'),
-          // A pipeline decodes with the options of the node's client.
+          // A batch takes the options of the cluster client.
           c =>
             c
               .withTypeMapping(buffers)
@@ -679,6 +713,14 @@ describe(
               .hIncrBy(k, 'n', 1)
               .execAsPipeline(),
           c => c.withTypeMapping(buffers).multi().hGet(k, 'f').exec(),
+          ...[false, true].map(
+            pipeline => (c: RedisClusterType) =>
+              c
+                .withCommandOptions({ abortSignal: AbortSignal.abort() })
+                .multi()
+                .hGet(k, 'f')
+                .exec(pipeline as false),
+          ),
           // withCommandOptions() replaces the options, withTypeMapping() adds.
           c =>
             c
@@ -700,15 +742,15 @@ describe(
         ])
       })
 
-      test(`RESP${RESP}: a key node-redis hashes unlike the server is MOVED`, async () => {
+      test(`RESP${RESP}: an empty first hash tag hashes the whole key`, async () => {
         const pair = await connect(RESP, false)
-        // `{}{x}` hashes whole on the server and as `{x` in node-redis.
+        // node-redis before 6.3 hashed `{}{x}` as `{x`, unlike the server.
         const keys = Array.from({ length: 12 }, () => `{}{${key()}}`)
         const run = (c: RedisClusterType) =>
           Promise.all(keys.map(k => outcome(() => c.set(k, 'v'))))
         const [mocked, real] = [await run(pair.mock), await run(pair.ref)]
         assert.deepStrictEqual(mocked, real)
-        assert.ok(real.some(result => 'error' in result))
+        assert.ok(real.every(result => 'reply' in result))
       })
 
       test(`RESP${RESP}: quit() lets sent commands finish`, async () => {

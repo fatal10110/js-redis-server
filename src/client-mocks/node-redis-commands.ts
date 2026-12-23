@@ -1,4 +1,8 @@
 import { createRequire } from 'node:module'
+import {
+  loadClusterPolicies,
+  type NodeRedisClusterPolicies,
+} from './node-redis-cluster-policies'
 import type { NodeRedisDecoder } from './node-redis-type-mapping'
 
 /**
@@ -17,6 +21,11 @@ export type NodeRedisCommandParser = {
   readonly redisArgs: (string | Buffer)[]
   readonly firstKey: string | Buffer | undefined
   readonly preserve: unknown
+  readonly keys: readonly (string | Buffer)[]
+  readonly commandIdentifier: unknown
+  push(...args: (string | Buffer)[]): void
+  /** node-redis 6.2+: a key to route by that is not an argument. */
+  markRoutingKey?(key: string | Buffer): void
 }
 
 /** node-redis' `transformReply(reply, preserve, typeMapping)`. */
@@ -40,6 +49,8 @@ export type NodeRedisCommandSet = {
   /** `BasicCommandParser`. */
   Parser: new () => NodeRedisCommandParser
   Decoder: NodeRedisDecoder
+  /** How a cluster client spreads commands; `undefined` before node-redis 6.2. */
+  clusterPolicies?: NodeRedisClusterPolicies
 }
 
 let resolved: { set: NodeRedisCommandSet | undefined } | undefined
@@ -84,7 +95,10 @@ function loadCommandSet(
     ) {
       return undefined
     }
-    return { commands, Parser, Decoder }
+    const clusterPolicies = loadClusterPolicies(path =>
+      fromRedis(`@redis/client/dist/lib/${path}`),
+    )
+    return { commands, Parser, Decoder, clusterPolicies }
   } catch {
     return undefined
   }

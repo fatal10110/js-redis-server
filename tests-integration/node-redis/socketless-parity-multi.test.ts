@@ -181,7 +181,7 @@ describe(
           ])
         })
 
-        test('a pipelined select() is kept on reconnect only when all succeeded', async () => {
+        test('a queued select() that succeeded is kept on reconnect', async () => {
           const pair = await connect(RESP)
           const databaseAfterReconnect = async (c: RedisClientType) => {
             c.destroy()
@@ -192,7 +192,15 @@ describe(
           await assertSame(pair, [
             c => c.multi().select(3).addCommand(['GET']).execAsPipeline(),
             databaseAfterReconnect,
-            c => c.multi().select(3).ping().execAsPipeline(),
+            c => c.multi().addCommand(['select', '4']).ping().execAsPipeline(),
+            databaseAfterReconnect,
+            c => c.multi().select(5).select(99).execAsPipeline(),
+            databaseAfterReconnect,
+            c => c.multi().select(6).select(99).exec(),
+            databaseAfterReconnect,
+            c => c.multi().select(7).addCommand(['GET']).exec(),
+            databaseAfterReconnect,
+            c => c.multi().select(8).exec(),
             databaseAfterReconnect,
           ])
         })

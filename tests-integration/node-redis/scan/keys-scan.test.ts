@@ -427,19 +427,23 @@ describe(`Scan Commands Integration (node-redis, ${testRunner.getBackendName()})
       () => redisClient.sendCommand(undefined, true, ['KEYS']),
       errorWithMessage("ERR wrong number of arguments for 'keys' command"),
     )
+    // From a node: the cluster client only takes the cursors it gave out.
+    const node = await connectToNodeRedisSlotOwner(redisClient, key)
+    try {
+      await assert.rejects(
+        () => node.sendCommand(['SCAN', 'abc']),
+        errorWithMessage('ERR invalid cursor'),
+      )
+      await assert.rejects(
+        () => node.sendCommand(['SCAN', '-1', 'MATCH', 'missing']),
+        errorWithMessage('ERR invalid cursor'),
+      )
+    } finally {
+      node.destroy()
+    }
     await assert.rejects(
       () => redisClient.sendCommand(undefined, true, ['SCAN', 'abc']),
-      errorWithMessage('ERR invalid cursor'),
-    )
-    await assert.rejects(
-      () =>
-        redisClient.sendCommand(undefined, true, [
-          'SCAN',
-          '-1',
-          'MATCH',
-          'missing',
-        ]),
-      errorWithMessage('ERR invalid cursor'),
+      /^Error: SCAN: unknown cursor "abc"\./,
     )
     await assert.rejects(
       () =>
