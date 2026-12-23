@@ -191,7 +191,8 @@ export interface RedisMock {
   /**
    * Node addresses as `{ host, port }[]` — a single entry for standalone mocks,
    * every node for cluster mocks. Client-agnostic: index `[0]` for a single
-   * client, or pass the whole array to a cluster client.
+   * client, or pass the whole array to a cluster client. They follow
+   * `CONFIG SET port`; `port` and `url` are those at startup.
    *
    * @example new Redis(mock.addresses()[0])         // ioredis, standalone
    * @example new Redis.Cluster(mock.addresses())    // ioredis, cluster
@@ -264,7 +265,8 @@ async function createTcpStandaloneMock(
     host: address.host,
     port: address.port,
     url: `redis://${formatHostPort(address.host, address.port)}`,
-    addresses: () => [{ ...address }],
+    // Not `address.port`: CONFIG SET port moves the listener.
+    addresses: () => [{ host: address.host, port: state.port }],
     seed: entries => seedStandalone(state, entries),
     flush: () => flushServers([state]),
     reset: () => resetServers([state]),

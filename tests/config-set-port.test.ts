@@ -73,6 +73,7 @@ describe('CONFIG SET port', () => {
     const second = await open(t, port)
     assert.strictEqual(await ask(second, 'PING'), '+PONG\r\n')
     await assertRefused(t, mock.port)
+    assert.deepStrictEqual(mock.addresses(), [{ host: '127.0.0.1', port }])
   })
 
   test('0 stops listening, also from a transaction', async t => {
@@ -143,12 +144,14 @@ describe('CONFIG SET port', () => {
 
   test('reset() moves it back', async t => {
     const mock = await start(t)
+    const startup = mock.addresses()
     const client = await open(t, mock.port)
     assert.strictEqual(
       await ask(client, 'CONFIG', 'SET', 'port', '0'),
       '+OK\r\n',
     )
     await mock.reset()
+    assert.deepStrictEqual(mock.addresses(), startup)
     assert.strictEqual(
       await ask(await open(t, mock.port), 'CONFIG', 'GET', 'port'),
       portReply(mock.port),
