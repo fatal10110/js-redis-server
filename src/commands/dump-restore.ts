@@ -35,6 +35,7 @@ export const dumpCommand = defineCommand({
       createDumpPayload(
         value,
         rdbFormatFor(ctx.server.profile),
+        ctx.server.clock.now(),
         configuredEncodingLimits(ctx.server),
       ),
     )
@@ -124,7 +125,7 @@ const restoreSpec = {
       value.uid = ctx.server.allocateVectorSetUid()
     }
 
-    const now = Date.now()
+    const now = ctx.server.clock.now()
     // A relative deadline is `ttl + now` in int64, as real servers compute it
     // (`ttl += commandTimeSnapshot()`): one past INT64_MAX wraps negative and
     // so counts as already expired.

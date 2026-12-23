@@ -255,7 +255,7 @@ export const xinfoCommand = defineCommand({
     // XINFO CONSUMERS answers a missing group in XGROUP's wording.
     const group = streamGroup(stream, command.group)
     if (!group) throw errors.xgroupNoSuchGroup(command.key, command.group)
-    const now = Date.now()
+    const now = ctx.server.clock.now()
     return array(
       consumersByName(group).map(([consumerId, consumer]) =>
         consumerInfoReply(group, consumerId, consumer, now, profile),

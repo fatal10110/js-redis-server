@@ -199,7 +199,7 @@ export const migrateCommand = defineCommand({
     const dbid = parseInt64Token(args.db)
     if (timeout <= 0n) timeout = 1000n
 
-    const now = Date.now()
+    const now = ctx.server.clock.now()
     const format = rdbFormatFor(ctx.server.profile)
     const limits = configuredEncodingLimits(ctx.server)
     const keys: MigrateKey[] = []
@@ -216,7 +216,7 @@ export const migrateCommand = defineCommand({
         key,
         expiresAt:
           expiration.kind === 'expires' ? expiration.expiresAt : undefined,
-        payload: createDumpPayload(value, format, limits),
+        payload: createDumpPayload(value, format, now, limits),
       })
     }
     if (keys.length === 0) {

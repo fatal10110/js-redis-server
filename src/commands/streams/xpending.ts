@@ -127,7 +127,7 @@ export const xpendingCommand = defineCommand({
 
     if (command.count <= 0) return array([])
 
-    const now = Date.now()
+    const now = ctx.server.clock.now()
     const consumerId = command.consumer ? bufferId(command.consumer) : null
     const replies: RedisValue[] = []
     for (const pending of pendingEntriesSorted(group)) {

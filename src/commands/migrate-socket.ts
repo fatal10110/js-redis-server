@@ -1,3 +1,4 @@
+/* eslint-disable no-restricted-properties -- I/O with another server takes real time */
 import { connect, type Socket } from 'node:net'
 import type { RedisServerState } from '../state/server-state'
 

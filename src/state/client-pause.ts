@@ -1,3 +1,5 @@
+import { ServerClock } from '../core/clock'
+
 /** What a CLIENT PAUSE holds back: may-replicate commands, or every command. */
 export type ClientPauseMode = 'write' | 'all'
 
@@ -19,9 +21,15 @@ export class ClientPauseState {
   /** Postponed commands still waiting (their session not aborted). */
   private waiters = 0
 
+  constructor(private readonly clock = new ServerClock()) {
+    clock.onMove(() => {
+      if (this.mode !== null) this.armTimer()
+    })
+  }
+
   /** The active pause's mode, or `null` when nothing is paused. */
   get mode(): ClientPauseMode | null {
-    if (this.pausedMode !== null && Date.now() >= this.endMs) {
+    if (this.pausedMode !== null && this.clock.now() >= this.endMs) {
       this.unpause()
     }
     return this.pausedMode
@@ -90,7 +98,7 @@ export class ClientPauseState {
   private armTimer(): void {
     clearTimeout(this.timer)
     const delay = Math.min(
-      Math.max(this.endMs - Date.now(), 0),
+      Math.max(this.endMs - this.clock.now(), 0),
       MAX_TIMER_DELAY_MS,
     )
     this.timer = setTimeout(() => {

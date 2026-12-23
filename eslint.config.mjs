@@ -44,4 +44,18 @@ export default [
       'prefer-const': ['error', { ignoreReadBeforeAssign: true }],
     },
   },
+  {
+    files: ['src/**/*.ts'],
+    rules: {
+      'no-restricted-properties': [
+        'error',
+        {
+          object: 'Date',
+          property: 'now',
+          message:
+            "Read the server's clock (server.clock.now()): tests move it.",
+        },
+      ],
+    },
+  },
 ]

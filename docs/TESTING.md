@@ -20,7 +20,8 @@ use `seed()` and `flush()` explicitly when needed; data is not reset automatical
 | `addresses()`           | `{ host, port }[]` — one entry standalone, every node for cluster. Client-agnostic. |
 | `seed(entries)`         | Preload data (see [Seeding](#seeding)).                                             |
 | `flush()`               | Clear all keyspace data between tests.                                              |
-| `reset()`               | `flush()`, plus `CONFIG SET` values back to those at startup (a moved `port` included), the script cache emptied and the `ACL SETUSER` users removed. |
+| `reset()`               | `flush()`, plus `CONFIG SET` values back to those at startup (a moved `port` included), the script cache emptied, the `ACL SETUSER` users removed, a `CLIENT PAUSE` lifted and a moved clock back at the real time. |
+| `advanceTime(ms)`, `setTime(time)` | Move the clock of the mock: see [Moving time without waiting](#moving-time-without-waiting). |
 | `close()`               | Shut down the server / cluster, dropping clients still connected.                   |
 | `state` / `nodes`       | Escape hatches to the underlying `RedisServerState` / node handles.                 |
 
@@ -190,11 +191,49 @@ Valkey profiles model the Redis 7.0-era gates as enabled:
 | `valkey-8.0` | enabled                                   | cluster multi-DB disabled |
 | `valkey-9.0` | enabled                                   | cluster multi-DB enabled  |
 
-### Expiring keys without waiting
+### Moving time without waiting
 
-The mock runs in your test process and reads the time from `Date`, so
-[`mock.timers`](https://nodejs.org/api/test.html#class-mocktimers) from
-`node:test` can move TTLs forward instead of sleeping:
+`mock.advanceTime(ms)` moves the clock of a mock ahead, so a test does not
+sleep:
+
+```typescript
+const mock = await createRedisMock()
+const redis = new Redis(mock.addresses()[0])
+
+await redis.set('session', 'alice', 'EX', 3600)
+await mock.advanceTime(3_600_000)
+assert.strictEqual(await redis.get('session'), null)
+```
+
+`mock.setTime(time)` moves it to a Unix time in milliseconds or a `Date`. Both
+move one clock, shared by every node of a cluster, and it runs on from there:
+
+- keys and hash fields expire. The active sweep has run once the promise
+  resolves, so `expired` events are out;
+- blocking commands (`BLPOP`, `XREAD BLOCK`, `WAIT`, ...) and `CLIENT PAUSE` time
+  out;
+- idle times grow: `XPENDING`, `XCLAIM`, `XAUTOCLAIM`, `XINFO`, `CLIENT LIST`,
+  `OBJECT IDLETIME`;
+- `TIME`, `XADD *` ids, `LASTSAVE`, `ACL LOG` and `MONITOR` lines show it.
+
+To the mock it is a step of the system clock: deadlines keep their absolute
+time, so moving back puts them further away. `mock.reset()` returns to the real
+time, `mock.flush()` does not. What takes real time still does: `DEBUG SLEEP`,
+the connections of `MIGRATE` and a cluster's `replicaUpdateDelayMs`.
+
+A blocking command times out only if it has reached the mock before the move.
+Ask a second client whether it has:
+
+```typescript
+const pending = redis.blpop('jobs', 30)
+while (!(await other.info('clients')).includes('blocked_clients:1')) {}
+await mock.advanceTime(30_000)
+assert.strictEqual(await pending, null)
+```
+
+The socketless mocks below have no such method. All mocks read the time from
+`Date`, though, so [`mock.timers`](https://nodejs.org/api/test.html#class-mocktimers) from
+`node:test` can move TTLs forward there:
 
 ```typescript
 import { test } from 'node:test'

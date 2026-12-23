@@ -365,10 +365,11 @@ function formatClientLine(
   session: RedisClientSession,
   profile: CompatibilityProfile,
   tracking: ClientTrackingTable,
+  now: number,
 ): Buffer {
   // The user's name is bytes held as latin1; the rest is ASCII.
   return Buffer.from(
-    `${clientInfoLine(session, profile, tracking)}\n`,
+    `${clientInfoLine(session, profile, tracking, now)}\n`,
     'latin1',
   )
 }
@@ -627,7 +628,7 @@ function clientPause(
   // A timeout of 0 is an end time of 0: already over.
   let endMs = 0
   if (timeout > 0n) {
-    const now = BigInt(Date.now())
+    const now = BigInt(ctx.server.clock.now())
     if (timeout <= INT64_MAX - now) {
       endMs = Number(timeout + now)
     } else if (profile.has('timeout.ms-overflow-check')) {
@@ -866,15 +867,16 @@ function matchesClientFilter(
   if (filter.skipMe && session === ctx.session) {
     return false
   }
+  const now = ctx.server.clock.now()
   if (
     filter.maxAgeSeconds !== undefined &&
-    BigInt(clientAgeSeconds(session)) < filter.maxAgeSeconds
+    BigInt(clientAgeSeconds(session, now)) < filter.maxAgeSeconds
   ) {
     return false
   }
   if (
     filter.idleSeconds !== undefined &&
-    BigInt(clientIdleSeconds(session)) < filter.idleSeconds
+    BigInt(clientIdleSeconds(session, now)) < filter.idleSeconds
   ) {
     return false
   }
@@ -1476,21 +1478,25 @@ export const clientCommand = defineCommand({
         0,
         ctx.server.profile,
       )
+      const now = ctx.server.clock.now()
       return verbatimText(
         formatClientLine(
           ctx.session,
           ctx.server.profile,
           ctx.server.clientTracking,
+          now,
         ),
       )
     }
 
     if (subcommand === 'list') {
+      const now = ctx.server.clock.now()
       const lines = selectListedClients(args.args, ctx).map(session =>
         formatClientLine(
           session,
           ctx.server.profile,
           ctx.server.clientTracking,
+          now,
         ),
       )
       return verbatimText(Buffer.concat(lines))
@@ -1705,8 +1711,8 @@ export const timeCommand = defineCommand({
   schema: t.object({}),
   flags: ['readonly', 'random', 'fast'],
   keys: () => [],
-  execute: () => {
-    const now = Date.now()
+  execute: (_args, ctx) => {
+    const now = ctx.server.clock.now()
     const seconds = Math.floor(now / 1000)
     const microseconds = (now % 1000) * 1000
     return array([

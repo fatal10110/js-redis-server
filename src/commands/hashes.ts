@@ -253,6 +253,7 @@ function parseValkeyFields<TOptions>(
 function parseHgetexArgs(
   rawArgs: readonly Buffer[],
   profile: CompatibilityProfile,
+  now: number,
 ): HgetexArgs {
   const token = asciiUpperToken(rawArgs[0])
   if (token === 'PERSIST') {
@@ -271,6 +272,7 @@ function parseHgetexArgs(
     { mode, time: rawArgs[1] },
     'hgetex',
     profile,
+    now,
   )
   return {
     plan: { kind: 'expireAt', at },
@@ -453,11 +455,12 @@ function parseHsetexFieldCount(token: Buffer): bigint {
 function resolveHsetexPlan(
   expiration: HsetexExpiration,
   profile: CompatibilityProfile,
+  now: number,
 ): HsetexPlan {
   if (expiration.kind === 'set') {
     return {
       kind: 'expireAt',
-      at: resolveHashExpireTime(expiration, 'hsetex', profile),
+      at: resolveHashExpireTime(expiration, 'hsetex', profile, now),
     }
   }
   return expiration
@@ -474,8 +477,8 @@ function setexHashFields(
   // Resolve the target timestamp up front so an invalid expire time is
   // reported even when the condition would otherwise skip the write,
   // matching the HGETEX ordering.
-  const plan = resolveHsetexPlan(args.expiration, profile)
-  const now = Date.now()
+  const now = ctx.server.clock.now()
+  const plan = resolveHsetexPlan(args.expiration, profile, now)
   const rules = hashEncodingRules(ctx.server)
 
   // The condition check and the write share one updateHash call: TrackedHashData
@@ -631,7 +634,7 @@ function hashFieldTtls(
     // One clock snapshot, taken before getField's own expiry check: a field
     // still live at that later check has expiresAt > now, so its TTL can
     // never round down to 0 between the two clock reads.
-    const base = absolute ? 0 : Date.now()
+    const base = absolute ? 0 : ctx.server.clock.now()
     return array(
       fields.map(field => {
         const entry = hash.getField(field)
@@ -790,9 +793,15 @@ function expireHashFields(
   const { time, options, fields } = argsFirst
     ? parseValkeyHashExpireArgs(args.rawArgs)
     : parseHashExpireArgs(args.rawArgs, commandName)
-  const expiresAt = hashExpireTimeToTimestamp(time, mode, commandName, profile)
+  const now = ctx.server.clock.now()
+  const expiresAt = hashExpireTimeToTimestamp(
+    time,
+    mode,
+    commandName,
+    profile,
+    now,
+  )
   const existingHash = ctx.db.readHash(args.key)
-  const now = Date.now()
   // Valkey deletes for a time already past whatever the options say
   // (valkey@9.0.0 t_hash.c:1677).
   const conditions = argsFirst && expiresAt <= now ? [] : options
@@ -854,7 +863,12 @@ function readValkeyHgetexArgs(
   const { flag, expire } = options
   if (!expire) return { plan: { kind: flag ? 'persist' : 'keep' }, fields }
 
-  const at = resolveHashExpireTime(expire, 'hgetex', ctx.server.profile)
+  const at = resolveHashExpireTime(
+    expire,
+    'hgetex',
+    ctx.server.profile,
+    ctx.server.clock.now(),
+  )
   return { plan: { kind: 'expireAt', at }, fields }
 }
 
@@ -867,14 +881,14 @@ function getexHashFields(
   if (!argsFirst) ctx.db.readHash(args.key)
   const { plan, fields } = argsFirst
     ? readValkeyHgetexArgs(args, ctx)
-    : parseHgetexArgs(args.rawArgs, profile)
+    : parseHgetexArgs(args.rawArgs, profile, ctx.server.clock.now())
 
   const existingHash = ctx.db.readHash(args.key)
   if (!existingHash) {
     return array(fields.map(() => RedisValue.bulkString(null)))
   }
 
-  const now = Date.now()
+  const now = ctx.server.clock.now()
   const rules = hashEncodingRules(ctx.server)
   const values = ctx.db
     .withOrigin(hgetexEvent(plan, now))
@@ -922,12 +936,14 @@ function resolveHashExpireTime(
   { mode, time }: HashExpireTime,
   commandName: string,
   profile: CompatibilityProfile,
+  now: number,
 ): Int64 {
   return hashExpireTimeToTimestamp(
     parseInt64Token(time),
     mode,
     commandName,
     profile,
+    now,
   )
 }
 
@@ -936,6 +952,7 @@ function hashExpireTimeToTimestamp(
   mode: HashExpireMode,
   commandName: string,
   profile: CompatibilityProfile,
+  now: number,
 ): Int64 {
   const fullRange = profile.has('hash.field-expire-int64')
   if (value < 0n) {
@@ -953,7 +970,7 @@ function hashExpireTimeToTimestamp(
 
   const milliseconds = isSecondsMode ? value * 1000n : value
   const baseTime =
-    mode === 'seconds' || mode === 'milliseconds' ? BigInt(Date.now()) : 0n
+    mode === 'seconds' || mode === 'milliseconds' ? BigInt(now) : 0n
 
   if (milliseconds > max - baseTime) {
     throw errors.invalidExpireTime(commandName)

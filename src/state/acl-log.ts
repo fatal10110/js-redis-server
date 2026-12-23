@@ -49,7 +49,7 @@ export class AclLog {
   }
 
   /** Count the event on a recent entry like it, or add an entry. */
-  record(event: AclLogEvent, now = Date.now()): void {
+  record(event: AclLogEvent, now: number): void {
     if (this.maxLength === 0n && this.profile.has('acl.log-off-at-zero')) {
       this.entries = []
       return

@@ -18,13 +18,16 @@ export function logAclDenial(
   ctx: RedisExecutionContext,
   script?: AclLogScript,
 ): void {
-  ctx.server.aclLog.record({
-    reason: kind,
-    context: logContext(ctx, script),
-    object: target ?? Buffer.from(command),
-    username: Buffer.from(user, 'latin1'),
-    clientInfo: clientInfo(ctx),
-  })
+  ctx.server.aclLog.record(
+    {
+      reason: kind,
+      context: logContext(ctx, script),
+      object: target ?? Buffer.from(command),
+      username: Buffer.from(user, 'latin1'),
+      clientInfo: clientInfo(ctx),
+    },
+    ctx.server.clock.now(),
+  )
 }
 
 /**
@@ -35,17 +38,25 @@ export function logAuthFailure(
   username: Buffer,
   ctx: RedisExecutionContext,
 ): void {
-  ctx.server.aclLog.record({
-    reason: 'auth',
-    context: logContext(ctx),
-    object: Buffer.from(ctx.rawCommand ?? 'AUTH'),
-    username: Buffer.from(username),
-    clientInfo: clientInfo(ctx),
-  })
+  ctx.server.aclLog.record(
+    {
+      reason: 'auth',
+      context: logContext(ctx),
+      object: Buffer.from(ctx.rawCommand ?? 'AUTH'),
+      username: Buffer.from(username),
+      clientInfo: clientInfo(ctx),
+    },
+    ctx.server.clock.now(),
+  )
 }
 
 function clientInfo({ session, server }: RedisExecutionContext): string {
-  return clientInfoLine(session, server.profile, server.clientTracking)
+  return clientInfoLine(
+    session,
+    server.profile,
+    server.clientTracking,
+    server.clock.now(),
+  )
 }
 
 /**

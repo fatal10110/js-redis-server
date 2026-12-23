@@ -16,6 +16,7 @@ import {
   type ScriptCacheChange,
   type Unsubscribe,
 } from './state'
+import { ServerClock } from './core/clock'
 import type { CommandExecutor } from './core/command-executor'
 import type { Logger } from './logger'
 import {
@@ -256,6 +257,7 @@ function createClusterNodeStates(
 ): Map<string, RedisServerState> {
   const states = new Map<string, RedisServerState>()
   const followedMasters = new Set<RedisServerState>()
+  const clock = new ServerClock()
 
   for (const node of nodes) {
     states.set(
@@ -268,6 +270,7 @@ function createClusterNodeStates(
         availabilityZone,
         requirepass,
         luaInstructionLimit,
+        clock,
         activeExpiryIntervalMs: node.role === 'replica' ? false : undefined,
         replica: node.role === 'replica',
       }),

@@ -5,6 +5,7 @@ import {
   type RedisCluster,
   type RedisClusterNodeHandle,
 } from './cluster-server'
+import type { ServerClock } from './core/clock'
 import type { CommandExecutor } from './core/command-executor'
 import { connectableHost, formatHostPort } from './core/network-address'
 import { Resp2Server } from './core/transports/resp2/server'
@@ -268,10 +269,25 @@ export interface RedisMock {
   /**
    * {@link RedisMock.flush}, and also put the `CONFIG SET` parameters back to
    * their startup values (a moved `port` included), empty the script cache,
-   * forget the saved RDB file (`SAVE`, `BGSAVE`, `DEBUG RELOAD`) and remove the
-   * users `ACL SETUSER` made, closing their connections.
+   * forget the saved RDB file (`SAVE`, `BGSAVE`, `DEBUG RELOAD`), remove the
+   * users `ACL SETUSER` made, closing their connections, lift a `CLIENT PAUSE`
+   * and put a moved clock back to the real time.
    */
   reset(): Promise<void>
+  /**
+   * Move the mock's clock `ms` milliseconds ahead, on every node, without
+   * waiting: keys and hash fields expire, blocking commands and `CLIENT PAUSE`
+   * time out, idle times grow. The clock runs on from there. Resolves once the
+   * expired keys are removed. Only a command that has reached the mock is
+   * timed out.
+   */
+  advanceTime(ms: number): Promise<void>
+  /**
+   * Like {@link RedisMock.advanceTime}, to a Unix time in milliseconds or a
+   * `Date`. It may be in the past: deadlines keep their time, so they are
+   * further away then.
+   */
+  setTime(time: number | Date): Promise<void>
   close(): Promise<void>
   /** Escape hatch: the underlying state (standalone mocks only). */
   readonly state?: RedisServerState
@@ -328,6 +344,8 @@ async function createTcpStandaloneMock(
     seed: entries => seedStandalone(state, entries),
     flush: () => flushServers([state]),
     reset: () => resetServers([state]),
+    advanceTime: ms => moveTime([state], clock => clock.advance(ms)),
+    setTime: time => moveTime([state], clock => clock.setTime(time)),
     close: async () => {
       await server.close()
     },
@@ -355,6 +373,7 @@ async function createClusterMock(
   await built.listen()
 
   const first = built.nodes[0]
+  const servers = built.nodes.map(node => node.server)
 
   return {
     host: first.host,
@@ -363,8 +382,10 @@ async function createClusterMock(
     addresses: () =>
       built.nodes.map(node => ({ host: node.host, port: node.port })),
     seed: entries => seedCluster(built, entries),
-    flush: () => flushServers(built.nodes.map(node => node.server)),
-    reset: () => resetServers(built.nodes.map(node => node.server)),
+    flush: () => flushServers(servers),
+    reset: () => resetServers(servers),
+    advanceTime: ms => moveTime(servers, clock => clock.advance(ms)),
+    setTime: time => moveTime(servers, clock => clock.setTime(time)),
     close: () => built.close(),
     nodes: built.nodes,
   }
@@ -378,6 +399,17 @@ async function flushServers(
   )
 }
 
+/** Moves the clock the servers share, then expires what is due by it. */
+async function moveTime(
+  servers: readonly RedisServerState[],
+  move: (clock: ServerClock) => void,
+): Promise<void> {
+  move(servers[0].clock)
+  await Promise.all(
+    servers.map(server => server.runInTurn(() => server.sweepExpired())),
+  )
+}
+
 async function resetServers(
   servers: readonly RedisServerState[],
 ): Promise<void> {
@@ -387,6 +419,9 @@ async function resetServers(
         server.flushAllDatabases()
         server.scriptCache.flush()
         server.persistence.rdbFile = undefined
+        // A pause left over would end by the moved clock, maybe hours away.
+        server.clientPause.unpause()
+        server.clock.reset()
         await resetConfig(server)
       }),
     ),

@@ -1,3 +1,4 @@
+import type { ServerClock } from '../core/clock'
 import type { RdbFile } from './rdb/file'
 
 /**
@@ -8,7 +9,7 @@ import type { RdbFile } from './rdb/file'
  */
 export class PersistenceState {
   /** Unix time of the last save, in seconds; the start time before any. */
-  lastSave = unixTimeSeconds()
+  lastSave: number
   /** What the last save wrote; undefined before any. */
   rdbFile?: RdbFile
   /** The background child started earlier in the running EXEC (6.2). */
@@ -18,9 +19,13 @@ export class PersistenceState {
   /** Takes the file of a BGSAVE that waits for the running EXEC to end. */
   scheduledSave: (() => RdbFile) | null = null
 
+  constructor(private readonly clock: ServerClock) {
+    this.lastSave = this.unixTimeSeconds()
+  }
+
   saved(file: RdbFile): void {
     this.rdbFile = file
-    this.lastSave = unixTimeSeconds()
+    this.lastSave = this.unixTimeSeconds()
   }
 
   forkSave(file: RdbFile): void {
@@ -36,8 +41,8 @@ export class PersistenceState {
     this.childFile = undefined
     this.scheduledSave = null
   }
-}
 
-function unixTimeSeconds(): number {
-  return Math.floor(Date.now() / 1000)
+  private unixTimeSeconds(): number {
+    return Math.floor(this.clock.now() / 1000)
+  }
 }

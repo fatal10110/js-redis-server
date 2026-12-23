@@ -114,10 +114,11 @@ export const setCommand = defineCommand({
     // deletes the key if it exists and replies as if it had set it (#527).
     // Only EXAT / PXAT can be: EX / PX are at least 1, and Valkey resolves
     // them against the clock reading it compares with.
+    const now = ctx.server.clock.now()
     if (
       args.expire &&
       isAbsoluteExpire(args.expire) &&
-      resolveExpireAt(args.expire, ctx.server.profile) <= Date.now() &&
+      resolveExpireAt(args.expire, ctx.server.profile, now) <= now &&
       ctx.server.profile.has('set.past-deadline-deletes')
     ) {
       if (existingType !== null) {
@@ -128,7 +129,7 @@ export const setCommand = defineCommand({
 
     ctx.db.setString(args.key, args.value, {
       expiresAt: args.expire
-        ? resolveExpireAt(args.expire, ctx.server.profile)
+        ? resolveExpireAt(args.expire, ctx.server.profile, now)
         : undefined,
       keepTtl: args.keepTtl,
       expireEvent: true,
@@ -371,6 +372,7 @@ export const setexCommand = defineCommand({
         'EX',
         'setex',
         ctx.server.profile,
+        ctx.server.clock.now(),
       ),
       expireEvent: true,
     })
@@ -395,6 +397,7 @@ export const psetexCommand = defineCommand({
         'PX',
         'psetex',
         ctx.server.profile,
+        ctx.server.clock.now(),
       ),
       expireEvent: true,
     })
@@ -541,8 +544,9 @@ export const getexCommand = defineCommand({
     } else if (args.expire) {
       // Only now, past the key lookup and type check: GETEX on a missing key
       // answers nil whatever the time says (getexCommand, t_string.c).
-      const expiresAt = resolveExpireAt(args.expire, ctx.server.profile)
-      if (isAbsoluteExpire(args.expire) && expiresAt <= Date.now()) {
+      const now = ctx.server.clock.now()
+      const expiresAt = resolveExpireAt(args.expire, ctx.server.profile, now)
+      if (isAbsoluteExpire(args.expire) && expiresAt <= now) {
         deleteForPastDeadline(ctx.db, args.key, ctx.server.profile)
       } else {
         ctx.db.expire(args.key, expiresAt)
@@ -672,6 +676,9 @@ function createSetSchema(): CommandSchema<SetArgs> {
           args.expire.unit,
           'set',
           ctx.profile,
+          // Only for the overflow check, which no clock near today's changes.
+          // eslint-disable-next-line no-restricted-properties -- a parser has no server
+          Date.now(),
         )
       }
 
@@ -704,8 +711,9 @@ type ExpireOption = {
 function resolveExpireAt(
   { unit, token, command }: ExpireOption,
   profile: CompatibilityProfile,
+  now: number,
 ): Int64 {
-  return stringExpireDeadlineMs(token, unit, command, profile)
+  return stringExpireDeadlineMs(token, unit, command, profile, now)
 }
 
 /** Whether an expire option in another unit was already given. */
