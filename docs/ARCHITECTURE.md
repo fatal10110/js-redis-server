@@ -234,9 +234,9 @@ last; the [`createClusterPolicy`](../src/core/execution-policies/cluster-policy.
 inserted between them only for cluster nodes (see [`createRedisCluster`](../src/cluster-server.ts)).
 Order matters: `AuthPolicy` rejects unauthenticated clients with `NOAUTH`
 before any routing or queueing happens (only `AUTH`/`HELLO`/`RESET`/`QUIT` pass
-when `requirepass` is set and the session is unauthenticated; on Valkey 9.0 also
-ahead of the lookup's unknown-command and arity errors, through the policy's
-`onLookupError` hook), then
+when `requirepass` is set and the session is unauthenticated, `RESET` only from
+7.0; on Valkey 9.0 also ahead of the lookup's unknown-command and arity errors,
+through the policy's `onLookupError` hook), then
 [`NoMultiPolicy`](../src/core/execution-policies/no-multi-policy.ts) refuses,
 inside MULTI, a command the profile's command table flags `no_multi` (the
 entry it resolves to, `container|subcommand` from 7.0, such as Valkey 9.0's

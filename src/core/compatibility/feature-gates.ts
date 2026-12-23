@@ -997,4 +997,9 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // HDEL (valkey@9.0.0 t_hash.c:1258, 1424, 1669), not one per field
   // (redis@7.4.0 t_hash.c:2865).
   'hash.expired-fields-one-hdel': { valkey: '9.0.0' },
+  // RESET runs before AUTH: it got the `no-auth` flag in 7.0
+  // (redis@7.0.0 commands.c:7142; absent in redis@6.2.14 server.c:1105, where
+  // it is NOAUTH). Probed on redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0
+  // and valkey-server 8.0.0, 9.0.0 (#778).
+  'reset.no-auth': { redis: '7.0.0', valkey: '7.2.0' },
 }

@@ -11,7 +11,6 @@ import {
   NoAuthError,
   RedisCommandError,
   UnknownSubcommandError,
-  WrongNumberOfArgumentsError,
   errors,
 } from '../core/redis-error'
 import { RedisResult } from '../core/redis-result'
@@ -927,7 +926,7 @@ function parseHelloOptions(
 
     if (option === 'auth') {
       if (i + 2 >= args.length) {
-        throw errors.syntax()
+        throw errors.helloOptionSyntax(args[i])
       }
 
       const username = args[i + 1].toString()
@@ -943,7 +942,7 @@ function parseHelloOptions(
 
     if (option === 'setname') {
       if (i + 1 >= args.length) {
-        throw errors.syntax()
+        throw errors.helloOptionSyntax(args[i])
       }
 
       if (collect) {
@@ -956,7 +955,7 @@ function parseHelloOptions(
       continue
     }
 
-    throw errors.syntax()
+    throw errors.helloOptionSyntax(args[i])
   }
 
   if (credentials) {
@@ -1520,7 +1519,7 @@ export const authCommand = defineCommand({
   execute: (args, ctx) => {
     // The schema guarantees at least one argument.
     if (args.args.length > 2) {
-      throw new WrongNumberOfArgumentsError('auth')
+      throw errors.syntax()
     }
 
     // Single-arg AUTH targets the default user. When no password is configured
