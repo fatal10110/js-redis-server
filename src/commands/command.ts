@@ -14,6 +14,7 @@ import {
   lookupSubcommandEntry,
 } from '../core/command-arity'
 import { t, type CommandSchema } from '../core/command-schema'
+import { redisGlobMatch } from '../core/glob'
 import {
   keysFromKeySpecs,
   legacyKeyRange,
@@ -213,8 +214,11 @@ function commandList(
       const category = `@${asciiLowerCase(value.toString('latin1'))}`
       infos = infos.filter(info => info.categories.includes(category))
     } else if (equalsAscii(filter, 'pattern')) {
-      const pattern = value.toString()
-      infos = infos.filter(info => globMatches(pattern, info.name))
+      infos = infos.filter(info =>
+        redisGlobMatch(value, Buffer.from(info.name), ctx.server.profile, {
+          nocase: true,
+        }),
+      )
     } else {
       throw errors.syntax()
     }
@@ -820,24 +824,4 @@ function simpleString(value: string): RedisValue {
 
 function bulk(value: Buffer | null): RedisValue {
   return RedisValue.bulkString(value)
-}
-
-function globMatches(pattern: string, value: string): boolean {
-  let source = '^'
-  for (let i = 0; i < pattern.length; i++) {
-    const char = pattern[i]
-    if (char === '*') {
-      source += '.*'
-    } else if (char === '?') {
-      source += '.'
-    } else {
-      source += escapeRegExp(char)
-    }
-  }
-  source += '$'
-  return new RegExp(source, 'i').test(value)
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')
 }
