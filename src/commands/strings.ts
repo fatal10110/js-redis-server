@@ -237,10 +237,14 @@ export const decrbyCommand = defineCommand({
   keys: args => [args.key],
   execute: (args, ctx) => {
     // Negating INT64_MIN overflows int64, so Redis rejects it before the op.
-    if (args.amount === INT64_MIN) {
+    // 6.2 has no such check: it wraps back to INT64_MIN, which is added (#872).
+    if (
+      args.amount === INT64_MIN &&
+      ctx.server.profile.has('decrby.min-refused')
+    ) {
       throw errors.decrOverflow()
     }
-    return incrementBy(ctx.db, args.key, -args.amount)
+    return incrementBy(ctx.db, args.key, BigInt.asIntN(64, -args.amount))
   },
 })
 

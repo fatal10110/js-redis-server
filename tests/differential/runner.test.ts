@@ -229,9 +229,17 @@ describe('differential run: known differences', () => {
     })?.issue
 
   test('matches the difference of its issue, and no other', () => {
-    assert.strictEqual(issue('redis-7.2', {}), 870)
-    assert.strictEqual(issue('redis-7.0', {}), undefined)
-    assert.strictEqual(issue('redis-7.2', { mock: ':1' }), undefined)
+    const changes = {
+      real: '-ERR @err_handler_def:9: attempt to concatenate',
+      mock: '-ERR @user_script:1: nil',
+    }
+    assert.strictEqual(issue('redis-6.2', changes), 540)
+    assert.strictEqual(issue('redis-7.0', changes), undefined)
+    assert.strictEqual(
+      issue('redis-6.2', { ...changes, mock: ':1' }),
+      undefined,
+    )
+    assert.strictEqual(issue('redis-7.2', {}), undefined)
   })
 
   test('keymiss is known only when the command was refused', () => {

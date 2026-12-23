@@ -55,6 +55,13 @@ function rankResponse(rank: number, score: number, withScore: boolean) {
   return array([RedisValue.integer(rank), scoreValue(score)])
 }
 
+/** With WITHSCORE the null stands for the pair, so it is an array (#870). */
+function missResponse(withScore: boolean): RedisResult {
+  return withScore
+    ? RedisResult.create(RedisValue.nullArray())
+    : RedisResult.nil()
+}
+
 export const zrankCommand = defineCommand({
   name: 'zrank',
   schema: zrankSchema,
@@ -63,9 +70,9 @@ export const zrankCommand = defineCommand({
   keys: args => [args.key],
   execute: (args, ctx) => {
     const zset = ctx.db.readSortedSet(args.key)
-    if (!zset) return RedisResult.nil()
+    if (!zset) return missResponse(args.withScore)
     const entry = zset.members.get(args.member.toString('hex'))
-    if (!entry) return RedisResult.nil()
+    if (!entry) return missResponse(args.withScore)
     const rank = getMemberRank(zset, entry)
     return rankResponse(rank, entry.score, args.withScore)
   },
@@ -79,9 +86,9 @@ export const zrevrankCommand = defineCommand({
   keys: args => [args.key],
   execute: (args, ctx) => {
     const zset = ctx.db.readSortedSet(args.key)
-    if (!zset) return RedisResult.nil()
+    if (!zset) return missResponse(args.withScore)
     const entry = zset.members.get(args.member.toString('hex'))
-    if (!entry) return RedisResult.nil()
+    if (!entry) return missResponse(args.withScore)
     const rank = zset.members.size - 1 - getMemberRank(zset, entry)
     return rankResponse(rank, entry.score, args.withScore)
   },

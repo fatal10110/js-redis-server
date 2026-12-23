@@ -209,6 +209,7 @@ One row per `FeatureId`. A gate that is `-` everywhere is met only by a custom
 | `config.set.multi-pair` | - | yes | yes | yes | yes | yes | yes | [#419](https://github.com/fatal10110/js-redis-server/issues/419) |
 | `debug.object-fast` | - | - | - | - | - | yes | yes | [#119](https://github.com/fatal10110/js-redis-server/issues/119) |
 | `debug.reload-error-check-logs` | - | - | yes | yes | yes | yes | yes | [#119](https://github.com/fatal10110/js-redis-server/issues/119) |
+| `decrby.min-refused` | - | yes | yes | yes | yes | yes | yes | [#872](https://github.com/fatal10110/js-redis-server/issues/872) |
 | `docs.argument-display-text` | - | - | yes | yes | yes | yes | yes | [#520](https://github.com/fatal10110/js-redis-server/issues/520) |
 | `double.fast-float` | - | - | - | - | yes | - | yes | [#534](https://github.com/fatal10110/js-redis-server/issues/534) |
 | `double.valkey-strtod` | - | - | - | - | - | - | yes | [#534](https://github.com/fatal10110/js-redis-server/issues/534) |
@@ -315,6 +316,7 @@ One row per `FeatureId`. A gate that is `-` everywhere is met only by a custom
 | `reply.double-fpconv` | - | - | yes | yes | yes | yes | yes | [#451](https://github.com/fatal10110/js-redis-server/issues/451) |
 | `reply.help-print-wording` | - | - | yes | yes | yes | yes | yes | [#491](https://github.com/fatal10110/js-redis-server/issues/491) |
 | `reset.no-auth` | - | yes | yes | yes | yes | yes | yes | [#778](https://github.com/fatal10110/js-redis-server/issues/778) |
+| `scan.cursor-string2ull` | - | - | - | yes | yes | yes | yes | [#869](https://github.com/fatal10110/js-redis-server/issues/869) |
 | `scan.type-unknown-error` | - | - | - | - | - | yes | yes | [#642](https://github.com/fatal10110/js-redis-server/issues/642) |
 | `scan.type-without-lookup` | - | - | - | - | - | yes | yes | [#725](https://github.com/fatal10110/js-redis-server/issues/725) |
 | `script.abort-error-suffix` | - | yes | yes | yes | yes | yes | yes | [#442](https://github.com/fatal10110/js-redis-server/issues/442) |

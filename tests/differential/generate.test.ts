@@ -130,4 +130,21 @@ describe('differential run: exclusions', () => {
       assert.strictEqual(exclusionFor(args, redis80), undefined, line)
     }
   })
+
+  test('a scan from -1 is not sent where it is a cursor', () => {
+    const redis72 = resolveCompatibilityProfile('redis-7.2')
+    for (const [line, excluded] of [
+      ['SCAN -1 COUNT 1000', true],
+      ['SSCAN set -1 COUNT 1000', true],
+      ['HSCAN hash -1', false],
+      ['SSCAN set abc COUNT 1000', false],
+    ] as const) {
+      const args = line.split(' ')
+      assert.strictEqual(!!exclusionFor(args, redis72), excluded, line)
+      assert.strictEqual(exclusionFor(args, redis80), undefined, line)
+    }
+    // An empty cursor is 0.
+    const empty = ['SSCAN', 'set', '', 'COUNT', '1000']
+    assert.strictEqual(exclusionFor(empty, redis72), undefined)
+  })
 })
