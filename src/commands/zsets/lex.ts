@@ -2,11 +2,17 @@ import { asciiUpperCase } from '../../core/ascii-case'
 import { t } from '../../core/command-schema'
 import { WrongNumberOfArgumentsError, errors } from '../../core/redis-error'
 import { parseClampedInt64Token } from '../helpers'
-import type { RedisSortedSetMember } from '../../state/data-types'
+import type {
+  RedisSortedSetData,
+  RedisSortedSetMember,
+  StoredView,
+} from '../../state/data-types'
+import { zsetEncoding } from '../../state/zset-encoding'
+import { getSortedMembers } from '../../state/zset-order'
 
 // Lexicographic range bounds — used by ZRANGEBYLEX/ZREVRANGEBYLEX/ZLEXCOUNT/
-// ZREMRANGEBYLEX. All members are assumed to share the same score, so ordering
-// is by raw byte comparison (not localeCompare — see #41).
+// ZREMRANGEBYLEX and ZRANGE/ZRANGESTORE BYLEX. Members compare as raw bytes
+// (not localeCompare — see #41).
 export type LexBound =
   | { kind: 'min' } // `-` negative infinity
   | { kind: 'max' } // `+` positive infinity
@@ -29,24 +35,16 @@ export function parseLexBoundArg(token: Buffer): LexBound {
   throw errors.invalidLexRange()
 }
 
-export function lexMemberWithinBounds(
-  member: Buffer,
-  min: LexBound,
-  max: LexBound,
-): boolean {
-  if (min.kind === 'max') return false
-  if (min.kind === 'value') {
-    const cmp = Buffer.compare(member, min.value)
-    if (min.exclusive ? cmp <= 0 : cmp < 0) return false
-  }
+function reachesMin(member: Buffer, min: LexBound): boolean {
+  if (min.kind !== 'value') return min.kind === 'min'
+  const cmp = Buffer.compare(member, min.value)
+  return min.exclusive ? cmp > 0 : cmp >= 0
+}
 
-  if (max.kind === 'min') return false
-  if (max.kind === 'value') {
-    const cmp = Buffer.compare(member, max.value)
-    if (max.exclusive ? cmp >= 0 : cmp > 0) return false
-  }
-
-  return true
+function withinMax(member: Buffer, max: LexBound): boolean {
+  if (max.kind !== 'value') return max.kind === 'max'
+  const cmp = Buffer.compare(member, max.value)
+  return max.exclusive ? cmp < 0 : cmp <= 0
 }
 
 /**
@@ -109,4 +107,54 @@ export function applyLexLimit(
   if (limit.offset < 0) return []
   const end = limit.count < 0 ? members.length : limit.offset + limit.count
   return members.slice(limit.offset, end)
+}
+
+/**
+ * The members a lex range command answers, in reply order.
+ *
+ * Every member normally has the same score, so rank order is lex order. With
+ * different scores a real listpack still searches as if it were (#790): it
+ * finds the first member, from the end the range starts at, within the near
+ * bound, and walks on until one is past the far bound (redis@7.2.4
+ * t_zset.c:931-1005, 3483-3545). LIMIT's offset skips members of that walk
+ * without testing them, one past the far bound included.
+ *
+ * A skiplist searches through randomly chosen levels, so its reply for
+ * different scores changes from run to run: there is none to match, and each
+ * member is tested against both bounds.
+ */
+export function membersInLexRange(
+  zset: StoredView<RedisSortedSetData>,
+  min: LexBound,
+  max: LexBound,
+  options: { rev?: boolean; limit?: LexLimit } = {},
+): RedisSortedSetMember[] {
+  const { rev = false, limit } = options
+  const ranked = getSortedMembers(zset).slice()
+  const first = ranked[0]
+  const last = ranked[ranked.length - 1]
+  if (rev) ranked.reverse()
+
+  if (zsetEncoding(zset) === 'skiplist') {
+    const matched = ranked.filter(
+      ({ member }) => reachesMin(member, min) && withinMax(member, max),
+    )
+    return applyLexLimit(matched, limit)
+  }
+
+  // zzlIsInLexRange(): decided by the two ends alone.
+  if (!first || !last) return []
+  if (!reachesMin(last.member, min) || !withinMax(first.member, max)) return []
+
+  const inNearBound = (entry: RedisSortedSetMember) =>
+    rev ? withinMax(entry.member, max) : reachesMin(entry.member, min)
+  const pastFarBound = (entry: RedisSortedSetMember) =>
+    rev ? !reachesMin(entry.member, min) : !withinMax(entry.member, max)
+
+  const start = ranked.findIndex(inNearBound)
+  if (start === -1 || pastFarBound(ranked[start]!)) return []
+
+  const candidates = applyLexLimit(ranked.slice(start), limit)
+  const end = candidates.findIndex(pastFarBound)
+  return end === -1 ? candidates : candidates.slice(0, end)
 }
