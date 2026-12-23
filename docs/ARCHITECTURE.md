@@ -726,9 +726,9 @@ command handler sees it, exactly as Redis does. While a command is parked
 buffers what arrives without parsing it, as Redis keeps reading a blocked
 client, so a client that hangs up while blocked is seen at once:
 `ClientSession.endInput()` aborts the park and the session closes. After a
-`QUIT` whose reply `CLIENT REPLY` dropped (`ClientSession.closePending`) it
-reads on in the same way, only to see the hang-up, and drops the input. A
-`CLIENT KILL` by another client goes through `ClientSession.kill()`, which ends
+`QUIT` or a protocol error whose reply `CLIENT REPLY` dropped
+(`ClientSession.closePending`) it reads on in the same way, only to see the
+hang-up, and drops the input. A `CLIENT KILL` by another client goes through `ClientSession.kill()`, which ends
 the session at once and drops the output not written yet. The adapter also hands the
 decoder the server's compatibility profile, which picks the multibulk
 element-count bound (`1024*1024` on 6.2, `INT_MAX` on 7.0+) and the few other
