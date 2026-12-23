@@ -111,6 +111,27 @@ What to do:
 - The lock is client connection state, not a key, so the suites' own `FLUSHALL`/`FLUSHDB` do not drop it. It has no TTL either: when a run dies, even by `kill -9`, the kernel closes its connections and the next run can start at once. The exception is a run whose `flush-redis.ts` process is killed while the suite it started keeps running: that suite is no longer covered. SIGTERM is passed on to the suite; Ctrl-C reaches it from the terminal.
 - In CI each job has its own stack and takes the lock unopposed, so nothing changes there. The lock connections are idle and send nothing, so `MONITOR` tests do not see them, but they do appear in `CLIENT LIST`.
 
+## The Differential Run
+
+`npm run test:differential` sends the same commands to a real server and to the mock and prints only the replies that differ (#726). It is not a test suite with expectations: the real server is the expectation. The code is in [scripts/differential/](../scripts/differential/).
+
+```bash
+docker run -d --rm --name differential -p 6399:6379 redis:7.2.4   # the version the profile pins
+npm run test:differential -- --profile redis-7.2 --port 6399
+docker rm -f differential
+```
+
+Give it a server of its own, never the shared stack: every case runs `FLUSHALL` and `FUNCTION FLUSH`, and some set `notify-keyspace-events`. `--image <profile>` prints the image to start; a server of another version is refused.
+
+- **Generated cases** (`generate.ts`): random options, option combinations and edge values from the argument grammar `COMMAND DOCS` gives for each command, in RESP2 or RESP3, plain, inside `MULTI` or from a script. Each compares every reply, the keyspace events, and the whole keyspace at the end. A seed always gives the same cases. CI runs seed 726; look for new differences with `--seed <n>` and `--cases <n>`.
+- **Scenarios** (`scenarios.ts`): several connections (`WATCH`, blocked commands, pub/sub, tracking), scripts, functions, arity.
+- **Keyspace events** (`keyspace-events.ts`): the inputs that show which events each write command publishes. A new write command needs a row; `tests/differential/generate.test.ts` fails without one.
+- **Noise masks** (`masks.ts`) hide what differs between two equal servers: ids, addresses, the clock, random picks, the order of sets.
+- **Exclusions** (`exclusions.ts`) are inputs that are never generated. Those marked `unsafe` hang or crash a real server, and the run refuses to send them.
+- **Known differences** (`known-differences.ts`): each names the open issue that tracks it. The run stays green on them and fails once a listed one no longer shows, so remove the entry with the fix.
+
+It prints the commands of a differing case up to the step that differs; `--only <case name>` runs that case alone. A case stops at a difference that may leave the two servers in different states.
+
 ## How It Works
 
 ### Test Configuration System
@@ -297,6 +318,9 @@ Either compose spelling works for the commands in this document: the `docker com
   real server of that version (#522). Cluster rows skip there
   (`REDIS_STANDALONE_ONLY=1`) and run against the redis 8.0 cluster in
   `raw-real`.
+- `differential`: one matrix entry per profile, the
+  [differential run](#the-differential-run) against a real server of its
+  pinned version.
 
 For your own pipeline, you can run both test suites:
 

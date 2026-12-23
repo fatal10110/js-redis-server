@@ -48,6 +48,13 @@ describe('profile lists', () => {
     )
   })
 
+  test('the differential CI job runs every preset', () => {
+    const job = /^ {2}differential:\n([\s\S]*?)\n {4}steps:/m.exec(
+      read('.github/workflows/ci.yml'),
+    )?.[1]
+    assert.deepStrictEqual(matches(job ?? '', /^ {10}- (\S+)$/gm), presets)
+  })
+
   test('the probe tool pins every preset at its version', () => {
     const table = /^PROFILES = \{\n([\s\S]*?)^\}/m.exec(
       read('scripts/agent-tools/probe.py'),
