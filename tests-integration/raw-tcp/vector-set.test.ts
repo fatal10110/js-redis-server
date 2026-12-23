@@ -6,7 +6,7 @@ import { activeProfile, commandFrame, randomKey } from '../utils'
 import { RawRedisConnection } from './raw-connection'
 
 /**
- * The vector set commands without VSIM and VLINKS (#347), captured from
+ * The vector set commands but VSIM (vsim.test.ts) and VLINKS (#347), captured from
  * redis-server 8.0.0, the only profile that has them. VINFO's max-level is
  * random on a real server and its uids depend on what ran before, so those are
  * not compared. A count of INT64_MIN for VRANDMEMBER crashes a real 8.0.0:
@@ -589,6 +589,8 @@ describe(
           ['VEMB', missing, 'a', 'bad'],
           ['VEMB', missing, 'a'],
           ['VRANDMEMBER', missing, '1'],
+          ['VSIM', missing, 'ELE'],
+          ['VSIM', missing, 'bad', 'x'],
         ]) {
           await reply(...args)
         }
@@ -606,6 +608,7 @@ describe(
         assert.deepStrictEqual(events, [
           'key new',
           'key expire',
+          'missing keymiss',
           'missing keymiss',
           'missing keymiss',
           'missing done',

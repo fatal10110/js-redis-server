@@ -1,4 +1,5 @@
 import type {
+  RedisVectorSetData,
   RedisVectorSetElement,
   StoredView,
   VectorQuantization,
@@ -170,4 +171,92 @@ export function decodeVector(
     }
   }
   return Array.from({ length: dim }, (_, i) => component(i))
+}
+
+/** `hnsw_distance()`: from 0, the same direction, to 2, the opposite one. */
+function vectorDistance(
+  a: StoredView<EncodedVector>,
+  b: StoredView<EncodedVector>,
+  dim: number,
+  quantization: VectorQuantization,
+): number {
+  switch (quantization) {
+    case 'f32':
+      return fround(1 - floatDotProduct(a.vector, b.vector, dim))
+    case 'int8': {
+      if (a.range === 0 || b.range === 0) return 1
+      let dot = 0
+      for (let i = 0; i < dim; i++) {
+        dot += a.vector.readInt8(i) * b.vector.readInt8(i)
+      }
+      const scale = fround(fround(a.range / 127) * fround(b.range / 127))
+      const distance = fround(1 - fround(fround(dot) * scale))
+      return distance < 0 ? 0 : distance > 2 ? 2 : distance
+    }
+    case 'bin': {
+      let opposite = 0
+      for (const [i, byte] of a.vector.entries()) {
+        for (let bits = byte ^ b.vector[i]; bits !== 0; bits &= bits - 1) {
+          opposite++
+        }
+      }
+      return fround((opposite * 2) / dim)
+    }
+  }
+}
+
+/** The dot product as `vectors_distance_float()` adds it up. */
+function floatDotProduct(a: Buffer, b: Buffer, dim: number): number {
+  const product = (i: number) =>
+    fround(a.readFloatLE(i * 4) * b.readFloatLE(i * 4))
+  const four = (i: number) => {
+    const two = fround(product(i) + product(i + 1))
+    return fround(fround(two + product(i + 2)) + product(i + 3))
+  }
+  // Two sums, of four products at a time: the order decides the rounding.
+  let dot0 = 0
+  let dot1 = 0
+  let i = 0
+  for (; i + 7 < dim; i += 8) {
+    dot0 = fround(dot0 + four(i))
+    dot1 = fround(dot1 + four(i + 4))
+  }
+  for (; i < dim; i++) dot0 = fround(dot0 + product(i))
+  return fround(dot0 + dot1)
+}
+
+export type VectorNeighbor = {
+  element: Buffer
+  distance: number
+}
+
+/**
+ * `hnsw_ground_truth_with_filter()`: the `limit` elements nearest to `query`,
+ * nearest first, found by comparing it with every element.
+ */
+export function nearestElements(
+  set: StoredView<RedisVectorSetData>,
+  query: Float32Array,
+  limit: number,
+): VectorNeighbor[] {
+  const encoded = encodeVector(query, set.quantization)
+  // `pq_push()`: the farthest first. Which of two equal distances is ahead, and
+  // where a NaN goes, follows from the comparisons and from the order of the
+  // scan, the newest element first.
+  const queue: VectorNeighbor[] = []
+  for (const stored of Array.from(set.elements.values()).reverse()) {
+    const distance = vectorDistance(encoded, stored, set.dim, set.quantization)
+    const neighbor = { element: stored.element, distance }
+    if (queue.length < limit) {
+      let i = queue.length
+      while (i > 0 && queue[i - 1].distance < distance) i--
+      queue.splice(i, 0, neighbor)
+    } else if (!(distance >= queue[0].distance)) {
+      let i = 0
+      while (i + 1 < queue.length && queue[i + 1].distance > distance) i++
+      queue.splice(i + 1, 0, neighbor)
+      queue.shift()
+    }
+  }
+  return queue.reverse()
 }
