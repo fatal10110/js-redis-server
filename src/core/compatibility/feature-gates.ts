@@ -994,9 +994,10 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // (redis@7.2.0 t_set.c:811); before, as one per member (redis@7.0.15
   // t_set.c:504-581).
   'spop.srem-batches': { redis: '7.2.0', valkey: '7.2.0' },
-  // Every XREADGROUP that delivers propagates the group's last id, as XGROUP
-  // SETID (redis@7.4.0 t_stream.c:1701, valkey@8.0.0 t_stream.c:1694); before,
-  // only with NOACK (redis@7.2.11 t_stream.c:1730, valkey@7.2.11 :1718).
+  // Every XREADGROUP that delivers propagates the group's last id and
+  // entries-read, as XGROUP SETID (redis@7.4.0 t_stream.c:1701, valkey@8.0.0
+  // t_stream.c:1694); before, only with NOACK (redis@7.2.11 t_stream.c:1730,
+  // valkey@7.2.11 :1718).
   'xreadgroup.propagates-group-id': { redis: '7.4.0', valkey: '8.0.0' },
   // Hash fields that expire, or get a time already past, are propagated as one
   // HDEL (valkey@9.0.0 t_hash.c:1258, 1424, 1669), not one per field
