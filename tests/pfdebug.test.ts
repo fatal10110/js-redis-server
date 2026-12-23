@@ -1,6 +1,8 @@
 import { describe, test } from 'node:test'
 import assert from 'node:assert'
 import {
+  ClientSession,
+  createRedisCommandExecutor,
   encodeRedisValue,
   type RedisMutationEvent,
   RedisServerState,
@@ -60,6 +62,47 @@ describe('PFDEBUG', () => {
     await first.session.execute('pfdebug', args('simd', 'off'))
     assert.strictEqual(await state(first), '+disabled\r\n')
     assert.strictEqual(await state(second), '+enabled\r\n')
+  })
+
+  /** Probed on redis-server 7.0.0 and 7.0.1; no preset is that old. */
+  test('takes a fixed number of arguments since Redis 7.0.1', async t => {
+    const replies = async (version: string) => {
+      const server = new RedisServerState({
+        compatibility: { version },
+        activeExpiryIntervalMs: false,
+      })
+      t.after(() => server.close())
+      const session = new ClientSession({
+        server,
+        executor: createRedisCommandExecutor({ compatibility: server.profile }),
+      })
+      const reply = async (command: string, ...values: string[]) => {
+        const { value } = await session.execute(command, args(...values))
+        return encodeRedisValue(value, {
+          version: 2,
+          profile: server.profile,
+        }).toString()
+      }
+      await reply('pfadd', 'hll', 'a')
+      return {
+        extra: await reply('pfdebug', 'ENCODING', 'hll', 'x'),
+        arity: (await reply('command', 'info', 'pfdebug')).split('\r\n')[4],
+        documented: (await reply('command', 'docs', 'pfdebug')).includes(
+          '\r\narguments\r\n',
+        ),
+      }
+    }
+
+    assert.deepStrictEqual(await replies('7.0.0'), {
+      extra: "-ERR Wrong number of arguments for the 'ENCODING' subcommand\r\n",
+      arity: ':-3',
+      documented: false,
+    })
+    assert.deepStrictEqual(await replies('7.0.1'), {
+      extra: "-ERR wrong number of arguments for 'pfdebug' command\r\n",
+      arity: ':3',
+      documented: true,
+    })
   })
 })
 

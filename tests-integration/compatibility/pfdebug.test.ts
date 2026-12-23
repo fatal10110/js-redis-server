@@ -154,6 +154,28 @@ describe(`PFDEBUG and PFSELFTEST (${testRunner.getBackendName()}, ${profile})`, 
     )
   })
 
+  test('the subcommand ends at its first NUL', async () => {
+    const key = await added('a')
+    await expectReply(conn, ['PFDEBUG', 'encoding\0z', key], '+sparse\r\n')
+    for (const [subcommand, echoed] of [
+      ['enc\0oding', 'enc'],
+      ['\0encoding', ''],
+    ]) {
+      await expectReply(
+        conn,
+        ['PFDEBUG', subcommand, key],
+        `-ERR Unknown PFDEBUG subcommand '${echoed}'\r\n`,
+      )
+    }
+    await expectReply(
+      conn,
+      ['PFDEBUG', 'encoding\0z', key, 'x'],
+      legacy
+        ? "-ERR Wrong number of arguments for the 'encoding' subcommand\r\n"
+        : ARITY,
+    )
+  })
+
   test('argument counts', async () => {
     const key = await added('a')
     for (const args of [[], ['ENCODING'], ['HELP'], ['SIMD']]) {
@@ -227,6 +249,10 @@ describe(`PFDEBUG and PFSELFTEST (${testRunner.getBackendName()}, ${profile})`, 
     await neither(enabled)
     await expectReply(conn, ['PFDEBUG', 'simd', 'off'], '+disabled\r\n')
     await neither('+disabled\r\n')
+
+    // Both words end at their first NUL.
+    await expectReply(conn, ['PFDEBUG', 'SIMD', 'on\0x'], enabled)
+    await expectReply(conn, ['PFDEBUG', 'simd\0z', 'off\0x'], '+disabled\r\n')
 
     await expectReply(conn, ['MULTI'], OK)
     await expectReply(conn, ['PFDEBUG', 'SIMD', 'x'], '+QUEUED\r\n')

@@ -16,6 +16,7 @@ import { errors, RedisCommandError } from '../core/redis-error'
 import { RedisResult } from '../core/redis-result'
 import { RedisValue } from '../core/redis-value'
 import { encodeRedisValue } from '../core/resp-encoder'
+import { asCString } from '../core/subcommand-errors'
 import type { RedisServerState } from '../state'
 import { configuredHllSparseMaxBytes } from './config'
 import {
@@ -220,7 +221,7 @@ const simdDisabled = new WeakSet<RedisServerState>()
  * then the state as well, two replies to one command, as on a real server.
  */
 function switchSimd(value: Buffer, ctx: RedisExecutionContext): RedisResult {
-  const name = asciiLowerCase(value.toString('latin1'))
+  const name = asciiLowerCase(asCString(value).toString('latin1'))
   if (name === 'on') {
     simdDisabled.delete(ctx.server)
   } else if (name === 'off') {
@@ -261,8 +262,8 @@ export const pfdebugCommand = defineCommand({
   }),
   flags: ['write', 'denyoom', 'admin'],
   introspection: {
-    // Redis 6.2 leaves extra arguments to the subcommand.
-    arity: profile => (profile.has('command.info-extended-fields') ? 3 : -3),
+    // Before Redis 7.0.1 extra arguments are left to the subcommand.
+    arity: profile => (profile.has('pfdebug.fixed-arity') ? 3 : -3),
     docs: internalDocs(
       `${PFDEBUG_SUMMARY}.`,
       PFDEBUG_ARGUMENTS.map(arg => ({ ...arg, displayText: arg.name })),
@@ -270,11 +271,19 @@ export const pfdebugCommand = defineCommand({
     forProfile: profile =>
       profile.has('docs.summary-7.2-wording')
         ? undefined
-        : { docs: internalDocs(PFDEBUG_SUMMARY, PFDEBUG_ARGUMENTS) },
+        : {
+            docs: internalDocs(
+              PFDEBUG_SUMMARY,
+              profile.has('pfdebug.fixed-arity')
+                ? PFDEBUG_ARGUMENTS
+                : undefined,
+            ),
+          },
   },
   keys: args => [args.key],
   execute: ({ subcommand, key, extra }, ctx) => {
-    const typed = subcommand.toString('latin1')
+    // A C string on the real servers, compared and echoed up to its first NUL.
+    const typed = asCString(subcommand).toString('latin1')
     const name = asciiLowerCase(typed)
     if (name === 'simd' && ctx.server.profile.has('pfdebug.simd')) {
       return switchSimd(key, ctx)

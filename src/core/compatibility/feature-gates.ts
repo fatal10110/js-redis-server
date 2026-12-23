@@ -1136,4 +1136,7 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // redis@7.4.4 and valkey@8.0.0 take SIMD for an unknown subcommand and its
   // argument for the key) (#345).
   'pfdebug.simd': { redis: '8.0.0', valkey: '8.1.0' },
+  // PFDEBUG has arity 3 and documented arguments (redis@7.0.1
+  // commands/pfdebug.json; redis@7.0.0 has -3 and none) (#345).
+  'pfdebug.fixed-arity': { redis: '7.0.1', valkey: '7.2.0' },
 }
