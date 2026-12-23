@@ -390,6 +390,13 @@ command unless that leaves the client in MULTI) or for an `asking`-flagged
 command (RESTORE-ASKING). EXEC routes its whole queue again before running
 it; the queued commands themselves are not routed a second time.
 
+`SETSLOT NODE` also settles the slot's clients: its shard subscribers are
+unsubscribed (`RedisServerState.dropShardSubscribers`), and clients blocked on
+its keys are answered `MOVED` (`redirectBlockedClients`,
+[`src/commands/blocking.ts`](../src/commands/blocking.ts)). Each node does so in
+a turn of its own (`runInTurn`), after the command, as a real one does from its
+cron or once gossip tells it; only the node asked unsubscribes at once.
+
 While `cluster-slot-stats-enabled` is on (Valkey 8.0+), the policy also tells
 the executor the slot a command counts for (`CommandDispatch.slot`), and
 [`accountSlotStats`](../src/core/slot-stats-accounting.ts) adds its time and

@@ -1,12 +1,17 @@
-import { ClientSession, encodeRedisResult } from '../src/internal'
+import {
+  ClientSession,
+  encodeRedisResult,
+  type RedisResult,
+} from '../src/internal'
 import { buildClusterNodes } from '../src/cluster'
+import type { CompatibilitySpec } from '../src/core/compatibility/profile'
 
 /**
  * An in-process cluster whose connections answer the reply's bytes, for
  * comparing them with a real one's.
  */
 export function createByteCluster(
-  compatibility: 'redis-7.2' | 'redis-8.0' | 'valkey-8.0' | 'valkey-9.0',
+  compatibility: CompatibilitySpec,
   options: {
     masters?: number
     replicasPerMaster?: number
@@ -30,24 +35,23 @@ export function createByteCluster(
         executor: node.executor,
         nodeRole: node.role,
       })
+      const encode = (result: RedisResult) =>
+        encodeRedisResult(result, {
+          version: session.protocolVersion,
+          profile: node.state.profile,
+        }).toString()
       const run = async (command: string | string[]): Promise<string> => {
         const words = Array.isArray(command) ? command : command.split(' ')
         const [name, ...args] = words.map(word => Buffer.from(word))
         const result = await session.execute(name, args)
-        const reply = encodeRedisResult(result, {
-          version: session.protocolVersion,
-          profile: node.state.profile,
-        }).toString()
+        const reply = encode(result)
         result.options?.afterReply?.()
         return reply
       }
       return Object.assign(run, {
+        session,
         /** The pushes sent since the last call. */
-        pushes: () =>
-          session
-            .takePushes()
-            .map(({ encoded }) => encoded?.toString())
-            .join(''),
+        pushes: () => session.takePushes().map(encode).join(''),
       })
     },
     close() {

@@ -2405,6 +2405,18 @@ export class NodeRedisMockClient extends CommandRunner {
     if (value.name === 'smessage') {
       const [channel, message] = items
       notify(this.shardListeners.get(String(channel)), message, channel)
+      return
+    }
+
+    // Only the server's own: the channel's slot left this node. Its listeners
+    // go to whoever follows the slot, as in node-redis.
+    if (value.name === 'sunsubscribe') {
+      const channel = String(items[0])
+      const listeners = this.shardListeners.get(channel)
+      if (listeners) {
+        this.shardListeners.delete(channel)
+        this.emit('sharded-channel-moved', channel, listeners)
+      }
     }
   }
 }
@@ -3433,6 +3445,15 @@ export class NodeRedisMockCluster extends CommandRunner {
       client.on('__MOVED', (moved: Map<string, PubSubListeners>) =>
         this.resubscribeMoved(moved),
       )
+      // Followed by node-redis 6.0.1+: before, its cluster client listens for
+      // another event than its clients emit, and loses the listeners.
+      client.on(
+        'sharded-channel-moved',
+        (channel: string, listeners: PubSubListeners) =>
+          this.resubscribeMoved(new Map([[channel, listeners]]), err =>
+            this.emit('sharded-channel-moved-error', err, channel, listeners),
+          ),
+      )
       this.shardPubSubClients.set(id, client)
     }
     await client.sSubscribe(channels, listener, bufferMode)
@@ -3485,9 +3506,11 @@ export class NodeRedisMockCluster extends CommandRunner {
     return this.slotOwner(keyHashSlot(toBuffer(first)))
   }
 
-  /** Shard channels a reconnecting client found on another node by now. */
-  private resubscribeMoved(moved: Map<string, PubSubListeners>): void {
-    const report = (err: unknown) => this.emitError('error', err)
+  /** Shard channels a client found, or was told, to be on another node by now. */
+  private resubscribeMoved(
+    moved: Map<string, PubSubListeners>,
+    report = (err: unknown): void => this.emitError('error', err),
+  ): void {
     for (const [channel, { strings, buffers }] of moved) {
       for (const listener of buffers) {
         this.sSubscribe(channel, listener, true).catch(report)
