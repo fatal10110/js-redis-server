@@ -297,15 +297,6 @@ describe('differential run: known differences', () => {
     assert.strictEqual(at('EXAT 1', ['del hash'], mock), undefined)
   })
 
-  test('OBJECT REFCOUNT: only inside a transaction', () => {
-    const args = ['OBJECT', 'REFCOUNT', 'k']
-    const at = (changes: Partial<Difference>) =>
-      issue('redis-7.2', { args, commands: [args], real: ':2', ...changes })
-    assert.strictEqual(at({ queued: true, mock: ':1' }), 875)
-    assert.strictEqual(at({ mock: ':1' }), undefined)
-    assert.strictEqual(at({ queued: true, mock: '$-1' }), undefined)
-  })
-
   test('error() with a table: only another error text', () => {
     const at = (mock: string) =>
       issue('redis-6.2', {

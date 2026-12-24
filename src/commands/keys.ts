@@ -658,10 +658,12 @@ export const copyCommand = defineCommand({
 
     // REPLACE deletes an existing destination and adds it again, so the
     // destination is announced `new` either way. The copy of a small integer
-    // is no shared object (`dupStringObject()`).
+    // is no shared object (`dupStringObject()`), nor one a queue holds.
     targetDb.set(
       destination,
-      value.type === 'string' ? { ...value, unshared: true } : value,
+      value.type === 'string'
+        ? { ...value, unshared: true, heldBy: undefined }
+        : value,
       { expiresAt, announceNew: true },
     )
 

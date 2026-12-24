@@ -201,6 +201,8 @@ export interface RedisClientSession {
    * (`multi=`; `-1` outside a transaction).
    */
   readonly queuedCommandCount: number
+  /** Identifies the EXEC that runs its queue; undefined outside one. */
+  readonly runningTransaction?: symbol
   /**
    * CLIENT INFO's `multi=`: {@link queuedCommandCount}, except `0` on Valkey
    * 8.1+ for a client whose MULTI or WATCH allocated the multi state

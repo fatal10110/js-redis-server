@@ -128,16 +128,6 @@ export const KNOWN_DIFFERENCES: readonly KnownDifference[] = [
     },
   },
   {
-    issue: 875,
-    what: 'OBJECT REFCOUNT of a value set in the same transaction',
-    sameState: true,
-    matches: it =>
-      it.queued === true &&
-      runs(it, /^OBJECT REFCOUNT$/) &&
-      it.real === ':2' &&
-      it.mock === ':1',
-  },
-  {
     issue: 540,
     what: 'error() with a table in a script',
     profiles: ['redis-6.2'],

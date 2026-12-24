@@ -271,6 +271,8 @@ export class ClientSession implements RedisClientSession {
    * queued CLIENT INFO / LIST sees `flags=x multi=<count>`; -1 otherwise.
    */
   private execQueuedCount = -1
+  /** Identifies the EXEC that runs its queue, while it does. */
+  runningTransaction: symbol | undefined
   /**
    * Whether MULTI or WATCH ever ran: Valkey 8.1+ allocates the client's multi
    * state then and keeps it, so CLIENT INFO shows `multi=0` from then on
@@ -554,10 +556,12 @@ export class ClientSession implements RedisClientSession {
       true,
     )
     this.execQueuedCount = plans.length
+    this.runningTransaction = Symbol('exec')
     try {
       return await this.runTransactionPlans(plans, noBlockCtx)
     } finally {
       this.execQueuedCount = -1
+      this.runningTransaction = undefined
       this.server.persistence.finishBackgroundJobs()
     }
   }
