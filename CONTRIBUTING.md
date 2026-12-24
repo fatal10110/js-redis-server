@@ -1,42 +1,52 @@
 # Contributing to js-redis-server
 
-Thank you for your interest in contributing to js-redis-server!
+Thank you for your interest in contributing!
 
 ## Development Setup
 
-1. Fork and clone the repository
-2. Install dependencies:
+Use Node.js 24, as CI does. The published package supports Node.js 22.6 and
+later, but the build tools need a newer version.
+
+1. Fork and clone the repository.
+2. Install the dependencies:
    ```bash
-   npm install
+   npm ci
    ```
 3. Build the project:
    ```bash
    npm run build
    ```
-4. Run tests:
+4. Run the unit tests:
    ```bash
    npm test
    ```
 
 ## Making Changes
 
-1. Create a new branch for your feature or fix:
+1. Create a branch for your feature or fix:
    ```bash
    git checkout -b feature/your-feature-name
    ```
+2. Make your changes, with tests.
+3. Check them:
+   ```bash
+   npm test          # type check and unit tests
+   npm run lint      # ESLint
+   npm run format    # Prettier, for .js, .ts and .json files
+   ```
+4. Commit with a clear message.
+5. Push to your fork and open a pull request.
 
-2. Make your changes and ensure:
-   - All tests pass: `npm test`
-   - Code is properly formatted: `npm run format`
-   - Linting passes: `npm run lint -- .`
+`npm test` also type-checks `scripts/` and `tests/`, and it checks some of the
+docs: the tables of the compatibility matrix and the lists of supported presets.
 
-3. Commit your changes with a clear commit message
-
-4. Push to your fork and submit a pull request
+Two Git hooks run on their own. The pre-commit hook formats staged `.ts` files.
+The pre-push hook runs `npm test`.
 
 ## Testing
 
-We use Node.js built-in test runner with `node:test` and `node:assert`:
+Tests use the Node.js test runner (`node:test`) and `node:assert`. Do not add
+Jest, Mocha or Chai.
 
 ```typescript
 import { test, describe } from 'node:test'
@@ -49,157 +59,181 @@ describe('MyFeature', () => {
 })
 ```
 
+Unit tests are in `tests/`. Integration tests are in `tests-integration/`. They
+run the same cases against this server and against real Redis.
+
 ### Running Tests
 
 ```bash
 # Unit tests
 npm test
 
-# Integration tests with mock backend
+# One unit test file
+node --import tsx --test ./tests/cli.test.ts
+
+# Integration tests against this server, no setup needed
 npm run test:integration:mock
 
-# Integration tests with real Redis (requires Redis cluster)
-npm run test:integration:real
-
-# All tests
-npm run test:all
-```
-
-The real backend is a shared Redis cluster that is **not** flushed between test
-files, so every integration test must namespace the keys it touches with
-`randomKey()` (see `tests-integration/utils.ts`) — no fixed literal key names,
-no assertions that depend on a key being absent at start, and no assertions on
-total `DBSIZE`. The suite has to pass twice in a row without a flush in between.
-
-`npm run test:integration:real` flushes first via `npm run clean:redis`, which
-uses `scripts/flush-redis.ts` (no `redis-cli` required) and exits non-zero
-unless every endpoint is verifiably empty and the cluster reports
-`cluster_state:ok`. Its error output says what to do about each failure; start
-the backends with `docker compose -f docker-compose.test.yml up -d --wait`
-beforehand.
-
-Because of that flush, two real-backend runs must never share one stack — a
-second worktree or checkout would wipe the first one's keys mid-test (#497).
-`clean:redis` takes a run lock on the stack first, so a second run exits
-non-zero before it flushes anything (#542; see
-[The run lock](docs/TEST-INTEGRATION.md#the-run-lock)).
-The harness, that script and `docker-compose.test.yml` all read the same env
-vars, so a concurrent run starts its own stack on other ports:
-
-```bash
-export COMPOSE_PROJECT_NAME=redis-test-2
-export REDIS_CLUSTER_PORT_RANGE=31000-31005
-export REDIS_STANDALONE_PORT=31006
-export REDIS_STANDALONE_AUTH_PORT=31007
-docker compose -f docker-compose.test.yml up -d --wait
+# Integration tests against real Redis, needs Docker
 npm run test:integration:real
 ```
 
-See [Running a private stack](docs/TEST-INTEGRATION.md#running-a-private-stack)
-for the rules. The same variables also point the suite at a cluster you started
-some other way:
+Before you run or write tests for the real backend, read
+[Integration tests](docs/TEST-INTEGRATION.md). It explains how to start the
+servers, how to
+[run a private stack](docs/TEST-INTEGRATION.md#running-a-private-stack) on other
+ports, and what every script and environment variable does.
 
-```bash
-REDIS_CLUSTER_PORTS=31100 \
-REDIS_STANDALONE_PORT=7811 \
-REDIS_STANDALONE_AUTH_PORT=7812 \
-  npm run test:integration:real
-```
-
-`REDIS_CLUSTER_PORTS` is a comma-separated list of **seed** ports, defaulting
-to `30000,30001,30002,30003,30004,30005`. One reachable node is enough: the
-harness's cluster clients discover the rest from it, and `clean:redis` flushes
-the whole topology it finds, failing if any node in it is unreachable. Ranges
-like `30000-30005` are rejected there (use `REDIS_CLUSTER_PORT_RANGE` for a
-range), and any malformed entry — in this, the range or either standalone
-port — is an error instead of being skipped.
+One rule matters for every integration test: the real servers are **not** emptied
+between test files. Give each key a unique name with `randomKey()`. See
+[Writing an integration test](docs/TEST-INTEGRATION.md#writing-an-integration-test).
 
 ## Adding New Redis Commands
 
-1. Create the command file in the appropriate directory:
-   - Strings: `src/commanders/custom/commands/redis/data/strings/`
-   - Hashes: `src/commanders/custom/commands/redis/data/hashes/`
-   - Lists: `src/commanders/custom/commands/redis/data/lists/`
-   - Sets: `src/commanders/custom/commands/redis/data/sets/`
-   - Sorted Sets: `src/commanders/custom/commands/redis/data/zsets/`
-   - Keys: `src/commanders/custom/commands/redis/data/keys/`
+Look at a small existing command first. This is `GETDEL`, from
+`src/commands/strings.ts`:
 
-2. Implement the `Command` interface:
-   ```typescript
-   interface Command {
-     readonly metadata: CommandMetadata
-     getKeys(rawCmd: Buffer, args: Buffer[]): Buffer[]
-     run(rawCmd: Buffer, args: Buffer[], signal: AbortSignal, transport: Transport): CommandResult | void
-   }
-   ```
+```typescript
+export const getdelCommand = defineCommand({
+  name: 'getdel',
+  since: { redis: '6.2.0', valkey: '7.2.0' },
+  schema: t.object({ key: t.key() }),
+  flags: ['write', 'fast'],
+  keys: args => [args.key],
+  execute: (args, ctx) => {
+    const existing = ensureStringOrMissing(ctx.db, args.key)
+    if (existing === null) {
+      return bulk(null)
+    }
+    ctx.db.delete(args.key)
+    return bulk(existing)
+  },
+})
+```
 
-3. Register the command in `src/commanders/custom/commands/redis/index.ts`
+1. **Define** the command with `defineCommand` in the matching file or folder
+   under `src/commands/`. Use `t.key()` only for real keys.
+2. **Register** it: add it to its group's list, such as `stringsCommands`, and to
+   the exports of `src/commands/index.ts`.
+3. **Gate** it by version when some profiles do not have it. See the table below.
+4. **Refresh** the captured command table with
+   `scripts/capture-command-table.ts`. The unit tests fail for a command that is
+   not in it. The comment at the top of the script says how to run it.
+5. **Test** it: unit tests in `tests/`, and integration tests in
+   `tests-integration/` for what a client can see. A write command also needs a
+   row in `scripts/differential/keyspace-events.ts`.
+6. **Document** it in [docs/COMMANDS.md](docs/COMMANDS.md). A gated command also
+   needs a row in the
+   [compatibility matrix](docs/COMPATIBILITY-MATRIX.md), which says how to
+   update itself.
 
-4. Add tests for your command
+| What depends on the version | Where the gate goes |
+| --- | --- |
+| A whole command | `since` and `until` on its definition |
+| A subcommand | `src/core/compatibility/subcommand-gates.ts` |
+| An option, a reply or an error text | `src/core/compatibility/feature-gates.ts` |
+
+Check the behavior against a real server of each version, not only against the
+Redis documentation. The [differential run](docs/TEST-INTEGRATION.md#the-differential-run)
+helps with that.
+
+For the details of each step, see
+[Adding a command](docs/ARCHITECTURE.md#adding-a-command).
 
 ## Code Style
 
-- Use TypeScript
-- Follow existing code patterns
-- Use early returns to avoid nested conditions
-- Prefer `for...of` with `Object.entries()` over `for...in`
-- Minimize object allocations in hot paths
+- Use TypeScript and follow the existing patterns.
+- Use early returns instead of nested conditions.
+- Prefer `for...of` with `Object.entries()` over `for...in`.
+- Prefer correctness, Redis compatibility and clear code over speed. This is a
+  library for tests, not a production datastore.
 
 ## Pull Request Guidelines
 
-- Keep changes focused and atomic
-- Include tests for new functionality
-- Update documentation if needed
-- Do not edit `CHANGELOG.md` (see [Changelog](#changelog))
-- Ensure CI passes before requesting review
+- Keep each pull request focused on one change.
+- Include tests for new functionality.
+- Update the documentation if behavior changes.
+- Describe the changes users will notice in the pull request description. The
+  changelog is written from it.
+- Do not edit `CHANGELOG.md` (see [Changelog](#changelog)).
+- Make sure CI passes before you ask for a review.
 
 ## Changing the published API surface
 
-The package publishes two entry points: the curated root (`src/index.ts`) and
-the `/core` hand-wiring subpath (`src/internal.ts`). Both are public API.
+The package has two entry points, and both are public API:
 
-Removing or renaming anything exported from either is a breaking change. Mark it
-**BREAKING** in the PR description, or **BREAKING (`/core`)** when only the
-subpath is affected, and say what to use instead: the release PR takes its
-changelog entry from there.
+- The root, `js-redis-server`, exported from `src/index.ts`.
+- The `/core` subpath, for wiring a server by hand, exported from
+  `src/internal.ts`.
+
+Removing or renaming an export of either is a breaking change. Say so in the pull
+request description, and say what to use instead. The release pull request copies
+its changelog entry from there. Mark the change as:
+
+- **BREAKING** when it affects the root.
+- **BREAKING (`/core`)** when it affects only the subpath.
 
 ## Changelog
 
-Only the release PR edits [CHANGELOG.md](CHANGELOG.md). Every other PR leaves it
-alone and describes its user-visible changes in its own description, so that
-PRs do not conflict on one shared file.
+Only the release pull request edits [CHANGELOG.md](CHANGELOG.md). Every other pull
+request leaves it alone and describes its user-visible changes in its own
+description. This way pull requests do not conflict on one shared file.
 
-The release PR writes the entries from the PRs merged since the last release.
-`main` is squash-merged, so each commit names its PR:
+To write the entries for a release:
 
-```bash
-git fetch origin main --tags
-git log --first-parent --format='%s' v<last version>..origin/main
-```
-
-Go through every PR in that list, skip the ones users cannot notice (tests, CI,
-tooling), and skip the ones `Unreleased` already covers.
+1. List the pull requests merged since the last release. `main` is squash-merged,
+   so each commit names its pull request:
+   ```bash
+   git fetch origin main --tags
+   git log --first-parent --format='%s' v<last version>..origin/main
+   ```
+2. Go through every pull request in the list.
+3. Skip the ones users cannot notice, such as tests, CI and tooling.
+4. Skip the ones the `Unreleased` section already covers.
+5. Add an entry for each of the others.
 
 ## Releasing both npm packages
 
-`js-redis-server` and `js-valkey-server` share this repository, version, source,
-and API. Neither name replaces the other. Keep the checked-in package name
-`js-redis-server`; the release workflow selects the other name and its matching
-CLI in a separate job, after installing dependencies from the shared lockfile.
+`js-redis-server` and `js-valkey-server` are the same package under two names.
+They share this repository, the version, the source and the API. Neither name
+replaces the other.
 
-In the release PR, update the version in `package.json` and `package-lock.json`
-together, complete the `Unreleased` section of [CHANGELOG.md](CHANGELOG.md) as
-described under [Changelog](#changelog), and rename it to the new version with
-its date. After CI passes, a `v<version>` tag runs both publish
-jobs. The tag must match the package
-version. The `NPM_TOKEN` secret needs permission to publish **both** names;
-verify access to `js-valkey-server` before the first release.
+Keep `js-redis-server` as the name in the checked-in `package.json`. The release
+workflow sets the other name and its command-line name in a separate job.
 
-Each job builds and tests its selected identity, including CommonJS, ESM, and
-`/core`. npm cannot publish two packages atomically: if one job publishes and
-the other fails, rerun only the failed job after resolving the failure. Do not
-deprecate either package or change the GitHub repository/demo URLs.
+The workflow publishes with the `NPM_TOKEN` secret. The token needs permission to
+publish **both** names.
+
+To release:
+
+1. Create a branch for the release pull request.
+2. Set the new version in `package.json` and `package-lock.json` together:
+   ```bash
+   npm version <version> --no-git-tag-version
+   ```
+3. Complete the `Unreleased` section of [CHANGELOG.md](CHANGELOG.md), as described
+   under [Changelog](#changelog).
+4. Rename that section to the new version with its date. Update the version links
+   at the end of the file.
+5. Open the pull request, wait for CI to pass, and merge it.
+6. Tag the merge commit on `main` and push the tag. The tag must be `v` followed
+   by the version in `package.json`, or the workflow stops:
+   ```bash
+   git fetch origin main
+   git tag v<version> origin/main
+   git push origin v<version>
+   ```
+7. Watch the two jobs of the
+   [release workflow](.github/workflows/release.yml), one per package name. Each
+   job builds and tests its package, with CommonJS, ESM and `/core` imports, and
+   then publishes it.
+
+npm cannot publish two packages at once. If one job publishes and the other fails,
+fix the cause and rerun only the failed job.
+
+Do not deprecate either package, and do not change the GitHub repository or demo
+URLs.
 
 ## Questions?
 
-Feel free to open an issue for any questions or discussions.
+Open an issue for any question or discussion.

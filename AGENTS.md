@@ -72,7 +72,7 @@ Redis-compatible server (standalone + cluster modes) built as a layered pipeline
 
 - `RedisServerState` owns one or more `RedisDatabase` instances plus server-wide state: cluster topology, Lua script cache, pub/sub broker
 - Each `RedisDatabase` owns its keyspace directly: a `Map<keyId, KeyspaceEntry>` of byte-safe `Buffer` keys → typed `RedisDataValue`s with an optional `expiresAt`. [src/state/keyspace.ts](src/state/keyspace.ts) holds only the data-model types (`KeyspaceEntry`, `SetOptions`, `ExpirationState`, `KeyspaceMutationTracker`)
-- Expiration is lazy — `getLiveEntry` evicts expired keys on read and emits an `evict` mutation event so `WATCH` sees expiry like a real delete
+- Expired keys are evicted on read (`getLiveEntry`) and by an active sweep on a timer (`sweepExpired`). Both emit an `evict` mutation event, so `WATCH` sees expiry like a real delete
 - Reads come in two forms (#690). `read*()` (`read`, `readString`, `readHash`, ..., `readEntries`) hands out the stored value itself, typed read-only (`StoredView`): commands use it, and must finish with it before they write to the key or `await`. `get*()` and `entriesSnapshot()` return a private deep copy. A stored `Buffer` is never changed in place, because a queued reply may still hold it: a command that edits bytes (SETBIT, SETRANGE, PFADD, ...) edits a copy and stores that
 - A stored sorted set's `members` Map is written only through `setZsetMember()` / `deleteZsetMember()` ([src/state/zset-order.ts](src/state/zset-order.ts)), which keep the rank order `getSortedMembers()` returns in step (#690). That array is the kept one: copy what you need before writing to the set
 - Every mutation flows through `RedisMutationBus` ([src/state/mutation-events.ts](src/state/mutation-events.ts)), which gives each subscriber its own copy of the event (a write's value is cloned lazily, on the subscriber's first read). Global listeners (`KeyspaceNotifier`, wired in `RedisServerState` and a no-op until `notify-keyspace-events` is set) see every event; per-key listeners (`WATCH`, blocked clients) see only modified-key events, never a `notify`-only one — matching real Redis, which keeps `signalModifiedKey` and `notifyKeyspaceEvent` independent (#379)
@@ -82,13 +82,13 @@ Redis-compatible server (standalone + cluster modes) built as a layered pipeline
 
 - `CommandExecutor.plan()` resolves a `CommandDefinition` from the `CommandRegistry`, parses raw `Buffer` args through the command's `schema`, and extracts routing keys via `definition.keys(args)` — producing a shared `CommandPlan`
 - `executePlan` is the normal async path (supports async commands); `executePlanSync` is a synchronous path used only by the Lua runtime for `redis.call`/`redis.pcall` — same registry/policies, and rejects anything that tries to go async
-- An `ExecutionPolicy` guards every command with a single optional `beforeExecute` hook, which can short-circuit execution (queue/redirect/reject)
-- `TransactionPolicy` ([src/core/execution-policies/transaction-policy.ts](src/core/execution-policies/transaction-policy.ts)) is always appended last; `ClusterPolicy` ([src/core/execution-policies/cluster-policy.ts](src/core/execution-policies/cluster-policy.ts)) runs ahead of the subscribed-context check, and does nothing on a standalone server — order matters because cluster routing must validate (and possibly redirect/reject) **before** a command is queued into a transaction
-- There is no separate "cluster commander" type — cluster mode is the same `Resp2Server` + `CommandExecutor`, one executor for all nodes ([src/cluster.ts](src/cluster.ts)). A node's id and role are on its `RedisServerState` (`clusterNode`, `nodeRole`), where the `CLUSTER` command and `ClusterPolicy` read them through `ctx.server`
+- An `ExecutionPolicy` guards every command with optional hooks: `beforeExecute` can answer in place of the command (queue/redirect/reject), and `refuseRerun` / `onRerunRefused` apply when a blocked or postponed command runs again. The policies are factory functions (`createAuthPolicy()`, ...)
+- The transaction policy, `createTransactionPolicy()` ([src/core/execution-policies/transaction-policy.ts](src/core/execution-policies/transaction-policy.ts)) is always appended last; the cluster policy, `createClusterPolicy()` ([src/core/execution-policies/cluster-policy.ts](src/core/execution-policies/cluster-policy.ts)), runs ahead of the subscribed-context check, and does nothing on a standalone server — order matters because cluster routing must validate (and possibly redirect/reject) **before** a command is queued into a transaction
+- There is no separate "cluster commander" type — cluster mode is the same `Resp2Server` + `CommandExecutor`, one executor for all nodes ([src/cluster.ts](src/cluster.ts)). A node's id and role are on its `RedisServerState` (`clusterNode`, `nodeRole`), where the `CLUSTER` command and the cluster policy read them through `ctx.server`
 
 #### 3. Command Architecture ([src/commands/](src/commands/))
 
-Commands are grouped by Redis data type/concern: `strings`, `hashes`, `lists`, `sets`, `zsets`, `keys`, `scan`, `scripts`, `transactions`, `connection`, `cluster`, `introspection`. Each is a `CommandDefinition` ([src/core/command-definition.ts](src/core/command-definition.ts)) built via `defineCommand`:
+Commands are grouped by Redis data type or concern, one file or directory each (`strings`, `hashes`, `streams`, `geo`, `vectors`, `scripts`, `cluster`, ...). Each is a `CommandDefinition` ([src/core/command-definition.ts](src/core/command-definition.ts)) built via `defineCommand`:
 
 ```typescript
 interface CommandDefinition<TArgs> {
@@ -112,9 +112,9 @@ Commands are pure `(args, ctx) → RedisResult` — they never touch the transpo
 #### 5. Transaction Support (MULTI/EXEC/WATCH)
 
 - `ClientSession` ([src/core/client-session.ts](src/core/client-session.ts)) tracks transaction mode, queues already-parsed `CommandPlan`s, and replays them through the normal `executePlan` path on `EXEC`
-- `TransactionPolicy` intercepts queued commands in `beforeExecute` and replies `+QUEUED` — parsing and key-extraction (and therefore early `CROSSSLOT`/`MOVED` errors) happen at **queue time**, not at `EXEC` time
+- The transaction policy intercepts queued commands in `beforeExecute` and replies `+QUEUED` — parsing and key-extraction (and therefore early `CROSSSLOT`/`MOVED` errors) happen at **queue time**, not at `EXEC` time
 - `WATCH` subscribes to per-key mutation events on the database; any write/delete/evict on a watched key marks the session dirty, checked via `isWatchDirty()` before `EXEC` runs the queue
-- In cluster mode, the slot of the _first_ keyed command queued is pinned per-session so every subsequent queued command must hash to the same slot
+- In cluster mode, each queued command is routed on its own; commands whose keys are in different slots are all `QUEUED`, and `EXEC` refuses the queue with `-CROSSSLOT`
 - `DISCARD` cancels a transaction; `EXECABORT` is returned if the queue itself is dirty. Only what Redis's `processCommand` refuses dirties it: an unknown command or subcommand, or an argument count the command table rejects, from 7.0 the real `container|subcommand` entry's (`CommandExecutor.planForQueue`, `containerSubcommandArity`). Any other error the parser raises is the command's own argument check, so the command is queued as a plan carrying `deferredError` (raised after the policy chain at EXEC) and routed by the keys Redis's `getKeysFromCommand` finds in the raw arguments — the command's getkeys procedure (`CommandDefinition.rawKeys`) else the legacy key range (`src/core/key-specs.ts`)
 
 #### 6. Integration Test Backends
@@ -277,7 +277,7 @@ Because commands are pure `(args, ctx) → RedisResult` functions that never tou
 When implementing commands that operate on keys:
 
 1. Implement `keys(args)` to extract all routing keys from the parsed arguments
-2. `ClusterPolicy` computes a slot for those keys via `RedisClusterTopology.calculateSlotForKeys` ([src/state/cluster-topology.ts](src/state/cluster-topology.ts))
+2. The cluster policy computes a slot for those keys via `RedisClusterTopology.calculateSlotForKeys` ([src/state/cluster-topology.ts](src/state/cluster-topology.ts))
 3. If the keys span ≥2 slots, it throws `RedisCrossSlotError` (`-CROSSSLOT`)
 4. If the slot is owned by another master, it throws `RedisMovedError` (`-MOVED (slot) (host):(port)`); if the slot is unassigned, `RedisClusterDownError` (`-CLUSTERDOWN`)
 5. Replicas never "own" a slot for routing — a keyed command sent directly to a replica is redirected to its master, except a non-write from a `READONLY` client and shard pub/sub. A keyless write, or a script's write, on a replica is `-READONLY` (`isWriteCommand`, [src/core/write-command.ts](src/core/write-command.ts))

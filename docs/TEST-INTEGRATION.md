@@ -1,102 +1,203 @@
-# Integration Testing with Mock and Real Redis Clusters
+# Integration tests
 
-This project includes a comprehensive integration testing system that can run tests against both our mock Redis cluster implementation and real Redis cluster instances. This dual-backend approach ensures our mock server behaves identically to the real Redis.
+The integration tests run the same cases against several backends. A test that
+passes on this server and on a real Redis proves that the two behave the same.
 
-## Quick Start
+| Backend | What the tests talk to | Needs |
+| --- | --- | --- |
+| `mock` (default) | This server, started inside the test process | Nothing |
+| `real` | Real Redis servers in Docker | Docker |
+| `socketless` | The client mocks that open no TCP port | Nothing |
 
-### Run All Tests (Recommended)
+**Contents**
 
-```bash
-npm run test:all
-```
+- [Quick start](#quick-start)
+- [The npm scripts](#the-npm-scripts)
+- [Environment variable control](#environment-variable-control)
+- [The real servers](#the-real-servers): the stack,
+  [private stacks](#running-a-private-stack), [the run lock](#the-run-lock)
+- [Testing one compatibility profile](#testing-one-compatibility-profile)
+- [The differential run](#the-differential-run)
+- [Socketless backend](#socketless-backend)
+- [Writing an integration test](#writing-an-integration-test)
+- [CI](#ci)
+- [Troubleshooting](#troubleshooting)
+- [How the cluster container starts](#how-the-cluster-container-starts)
 
-This will run the unit tests, followed by the complete integration test suite against both the mock and real Redis cluster backends.
+## Quick start
 
-### Run Tests Against Mock Cluster Only
+**Against this server.** No setup is needed:
 
 ```bash
 npm run test:integration:mock
 ```
 
-### Run Tests Against Real Redis Cluster Only
+**Against real Redis.** Start the servers, tell the tests where the standalone
+ones are, and run:
 
 ```bash
+docker compose -f docker-compose.test.yml up -d --wait
+
+export REDIS_STANDALONE_PORT=6399
+export REDIS_STANDALONE_AUTH_PORT=6400
 npm run test:integration:real
+
+docker compose -f docker-compose.test.yml down
 ```
 
-### Run a Single Suite / Backend
+The two `export` lines matter. Without them the tests ignore the standalone
+containers and try to start a `redis-server` from your `PATH`.
 
-The integration suite is split by client and by transport so CI (and you) can run a slice:
+**One test file**, on the mock:
 
 ```bash
-npm run test:integration:mock:ioredis      # ioredis client, mock backend
-npm run test:integration:mock:node-redis   # node-redis client, mock backend
-npm run test:integration:raw:mock          # raw-tcp wire tests, mock backend
-# ...and the matching :real:ioredis / :real:node-redis / raw:real variants
+node --import tsx --test ./tests-integration/ioredis/multi.test.ts
 ```
 
-### Run the Suites Against the Socketless Client Mocks
+Put `TEST_BACKEND=real` in front to run the file against the real servers. A
+single file run this way does not flush the servers and does not take the
+[run lock](#the-run-lock).
+
+## The npm scripts
+
+Every script of the `test:integration` family runs the TypeScript type check
+first. The scripts marked "yes" under **Flushes** empty the real servers before
+they start, and hold the [run lock](#the-run-lock) until they end.
+
+| Script | What it runs | Backend | Flushes |
+| --- | --- | --- | --- |
+| `test:integration:mock` | All integration tests | mock | - |
+| `test:integration:mock:ioredis` | The ioredis tests | mock | - |
+| `test:integration:mock:node-redis` | The node-redis tests | mock | - |
+| `test:integration:raw:mock` | The raw TCP tests | mock | - |
+| `test:integration:compatibility:mock` | The compatibility tests, once per profile | mock | - |
+| `test:integration:profiles:mock` | Script, `COMMAND`, `MONITOR` and geo tests, once per profile | mock | - |
+| `test:integration:real` | All integration tests | real | yes |
+| `test:integration:real:ioredis` | The ioredis tests | real | yes |
+| `test:integration:real:node-redis` | The node-redis tests | real | yes |
+| `test:integration:raw:real` | The raw TCP tests | real | yes |
+| `test:integration:compatibility:real` | The compatibility and raw TCP tests, for [one profile](#testing-one-compatibility-profile) | real | no |
+| `test:integration:socketless` | The ioredis and node-redis tests | socketless | - |
+| `test:integration:socketless:ioredis` | The ioredis tests | socketless | - |
+| `test:integration:socketless:node-redis` | The node-redis tests | socketless | - |
+
+These scripts are related:
+
+| Script | What it does |
+| --- | --- |
+| `test:all` | Unit, package, browser demo, mock and real tests, in this order |
+| `test:differential` | Compares replies with a real server, see [below](#the-differential-run) |
+| `clean:redis` | Empties the real servers and checks that they are empty |
+
+`test:all` needs the real servers and the dependencies of the browser demo.
+Install those once with `npm ci --prefix examples/browser-demo`.
+
+## Environment variable control
+
+**Which backend and which profile**
+
+| Variable | Meaning | Default |
+| --- | --- | --- |
+| `TEST_BACKEND` | `mock`, `real` or `socketless` | `mock` |
+| `REDIS_COMPAT` | The [compatibility profile](API.md#compatibility-profiles) to test, such as `redis-6.2` | `redis-8.0` |
+
+The npm scripts set `TEST_BACKEND` themselves, so your own value has no effect on
+them. Set it only when you start `node --test` yourself.
+
+On the mock, `REDIS_COMPAT` selects the behavior of the server and the replies the
+tests expect. On `real` it selects only the expected replies, so it must match the
+version of the server. The `socketless` backend ignores it. The two scripts that
+run once per profile set it themselves.
+
+**Where the real servers are**
+
+| Variable | Meaning | Default |
+| --- | --- | --- |
+| `REDIS_CLUSTER_PORT_RANGE` | Six consecutive cluster ports, written `first-last` | `30000-30005` |
+| `REDIS_CLUSTER_PORTS` | Comma-separated ports of one or more cluster nodes | The range above |
+| `REDIS_STANDALONE_PORT` | Port of the standalone server | Not set |
+| `REDIS_STANDALONE_AUTH_PORT` | Port of the server with the password `testpass` | Not set |
+| `REDIS_STANDALONE_ONLY` | `1` means there is no cluster | `0` |
+| `MIGRATE_TARGET_ADDRESS` | Address of the password server as the standalone server sees it | `redis-standalone-auth:6379` |
+
+- **Not set** means different things to the two readers. The tests start their own
+  `redis-server`. `docker-compose.test.yml` uses ports 6399 and 6400.
+- **`REDIS_CLUSTER_PORTS`** needs only one reachable node. The clients and
+  `clean:redis` find the others from it. It does not accept a range such as
+  `30000-30005`. When both cluster variables are set, every port must be inside
+  the range.
+- **`REDIS_STANDALONE_ONLY=1`** skips the tests marked `needsCluster`. Any other
+  test that asks for the cluster fails at once.
+- **`MIGRATE_TARGET_ADDRESS`** is used by `raw-tcp/migrate.test.ts`. The tests that
+  need a target are skipped when the server cannot reach it. The target must run
+  the same version as the source, or a newer one.
+
+A malformed port or range is an error. It is never skipped or replaced by the
+default.
+
+To use a cluster you started some other way, point the variables at it. **The run
+deletes all data on these servers:**
 
 ```bash
-npm run test:integration:socketless              # ioredis + node-redis suites
-npm run test:integration:socketless:ioredis      # createIoredisMock only
-npm run test:integration:socketless:node-redis   # createNodeRedisMock only
+REDIS_CLUSTER_PORTS=31100 \
+REDIS_STANDALONE_PORT=7811 \
+REDIS_STANDALONE_AUTH_PORT=7812 \
+  npm run test:integration:real
 ```
 
-See [Socketless backend](#socketless-backend) below.
+## The real servers
 
-## Prerequisites
+`docker-compose.test.yml` starts three services from the official `redis:8.0`
+image:
 
-For testing against real Redis, you need:
+| Service | What it is | Port |
+| --- | --- | --- |
+| `redis-cluster` | A cluster of 3 masters and 3 replicas in one container | 30000-30005 |
+| `redis-standalone` | One server with 16 databases, for `SELECT` tests | 6399 |
+| `redis-standalone-auth` | One server with the password `testpass`, for `AUTH` tests | 6400 |
 
-- Docker and Docker Compose installed
-- Ports available: **30000-30005** (cluster), **6399** (standalone), **6400** (password-protected standalone) — or any other free ports, see [Running a private stack](#running-a-private-stack)
+The cluster nodes announce themselves as `127.0.0.1`, so `MOVED` and `ASK`
+redirects work from the host, on macOS too.
 
-## Test Infrastructure Management
+The commands on this page need Docker Compose 2.17 or later. `docker compose` and
+the standalone `docker-compose` v2 command both work.
 
-### Start Real Redis Infrastructure
-
-```bash
-docker-compose -f docker-compose.test.yml up -d
-```
-
-This starts three services from the official `redis:8.0` image:
-
-- **redis-cluster** — a 6-node cluster (3 masters + 3 replicas) on ports 30000-30005, all six `redis-server` processes in one container so MOVED/ASK redirects resolve from a Mac host.
-- **redis-standalone** — a single non-cluster server on port 6399 (host) for SELECT / multi-database tests the cluster can't run.
-- **redis-standalone-auth** — a `requirepass` server on port 6400 (password `testpass`) for AUTH/NOAUTH/WRONGPASS tests.
-
-### Stop Real Redis Infrastructure
-
-```bash
-docker-compose -f docker-compose.test.yml down
-```
-
-Do **not** pass `-v` — the cluster's `nodes-*.conf` topology lives in the container and a volume wipe forces a slow re-form on next boot.
+The real servers are shared by everything on your machine that uses these ports.
+Every flushing script starts with `clean:redis`, which deletes all their data. It
+exits with an error unless it can prove that every server is empty and that the
+cluster is healthy. The error text says what to do.
 
 ### Running a private stack
 
-The default stack is one shared set of servers per machine, and `npm run test:integration:real*` starts by flushing it with `clean:redis`. Two runs against it at once — two worktrees, two checkouts, two agents — would wipe each other's keys mid-test (#497), so a run takes a lock on the stack first and a second run refuses to start (see [The run lock](#the-run-lock)). Give each concurrent run its own stack instead: every published port in `docker-compose.test.yml` can be moved, and the variables that move them are the ones the harness and `clean:redis` read, so exporting them once points the stack and the suite at the same servers.
+Two runs on the same servers would delete each other's keys. To run a second one at
+the same time, from another worktree for example, give it its own servers on other
+ports:
 
 ```bash
-export COMPOSE_PROJECT_NAME=redis-test-2           # separate containers and volumes
-export REDIS_CLUSTER_PORT_RANGE=31000-31005        # six consecutive ports, first-last
+export COMPOSE_PROJECT_NAME=redis-test-2
+export REDIS_CLUSTER_PORT_RANGE=31000-31005
 export REDIS_STANDALONE_PORT=31006
 export REDIS_STANDALONE_AUTH_PORT=31007
 
 docker compose -f docker-compose.test.yml up -d --wait
-npm run test:integration:real                       # flushes and tests this stack only
+npm run test:integration:real
 docker compose -f docker-compose.test.yml down
 ```
 
-- `REDIS_CLUSTER_PORT_RANGE` must be six consecutive ports written `first-last`, ending at or below 55535 (each node's cluster bus is its client port + 10000, container-internal). `docker/redis-cluster-init.sh` binds the nodes to exactly those ports inside the container, so the host port map stays 1:1 and `MOVED` redirects still resolve from the host. The value is used verbatim — no surrounding whitespace. The init script and the harness accept exactly the same ranges (`tests/redis-endpoints.test.ts` runs the script against the harness to keep it that way), and both refuse a malformed one rather than falling back to the default; only an unset or empty variable means the default.
-- When `REDIS_CLUSTER_PORTS` is also set it wins as the seed list, but every seed must lie inside the range: seeds pointing at a different cluster than the one the range describes are an error.
-- `COMPOSE_PROJECT_NAME` keeps the second stack's containers and volumes apart from the first. Compose derives the default name from the checkout's directory, so separate worktrees already differ — what they shared was the ports. Set it explicitly when a second stack runs from the same directory, or `up` recreates the first one on the new ports.
-- Unset, everything stays on the defaults (30000-30005, 6399, 6400), which is what CI uses.
+Docker Compose, the tests and `clean:redis` read the same variables. Keep them
+exported in the shell for all three commands.
+
+- **`COMPOSE_PROJECT_NAME`** keeps the containers apart. Compose uses the directory
+  name when it is not set. Two stacks started from one directory need different
+  names, or the second replaces the first.
+- **`REDIS_CLUSTER_PORT_RANGE`** must be exactly six consecutive ports, without
+  spaces. The last one must be 55535 or lower, because each node also uses its port
+  plus 10000 inside the container.
 
 ### The run lock
 
-`clean:redis` ([scripts/flush-redis.ts](../scripts/flush-redis.ts)) takes a run lock on the stack before it flushes anything (#542). When another run holds it, `clean:redis` flushes nothing, exits non-zero, and names the run that holds it:
+A run that flushes the servers takes a lock on them first. If another run holds
+the lock, the new one deletes nothing, exits with an error, and names the holder:
 
 ```text
 clean:redis refused to flush — another real-backend run holds this stack:
@@ -106,277 +207,291 @@ What to do:
   - Another real-backend run holds this stack. Wait for it to finish, or start a private stack: see docs/TEST-INTEGRATION.md#running-a-private-stack
 ```
 
-- The lock is a connection named `js-redis-server-test-run:<host>:<pid>:<nonce>` on every endpoint the run flushes: the configured cluster seeds, every node discovered from them, and the standalone servers. A run refuses if it sees another run's name on any of them. A run names all its connections before it lists any server's clients, so of two runs started at the same moment at most one goes on. Rarely, both refuse; start one again.
-- The `test:integration:real*` scripts run the suite as a child of `flush-redis.ts -- <command>`. The lock stays held until the suite exits, and the script exits with the suite's status. A plain `npm run clean:redis` releases the lock as soon as the flush is verified.
-- The lock is client connection state, not a key, so the suites' own `FLUSHALL`/`FLUSHDB` do not drop it. It has no TTL either: when a run dies, even by `kill -9`, the kernel closes its connections and the next run can start at once. The exception is a run whose `flush-redis.ts` process is killed while the suite it started keeps running: that suite is no longer covered. SIGTERM is passed on to the suite; Ctrl-C reaches it from the terminal.
-- In CI each job has its own stack and takes the lock unopposed, so nothing changes there. The lock connections are idle and send nothing, so `MONITOR` tests do not see them, but they do appear in `CLIENT LIST`.
+What you may need to know about it:
 
-## The Differential Run
+- The test scripts hold the lock until the tests end. A plain
+  `npm run clean:redis` releases it as soon as the servers are empty.
+- When two runs start at the same moment, both may refuse. Start one of them again.
+- The lock is a named client connection on every server, not a key. `FLUSHALL` does
+  not remove it, and it shows up in `CLIENT LIST`.
+- A run that dies releases the lock at once, even after `kill -9`. There is no
+  timeout to wait for.
+- **One gap:** if you kill only the `flush-redis.ts` process, the tests it started
+  can go on without the lock.
 
-`npm run test:differential` sends the same commands to a real server and to the mock and prints only the replies that differ (#726). It is not a test suite with expectations: the real server is the expectation. The code is in [scripts/differential/](../scripts/differential/).
+The code is in [scripts/flush-redis.ts](../scripts/flush-redis.ts) and
+[scripts/flush-redis-lock.ts](../scripts/flush-redis-lock.ts).
 
-```bash
-docker run -d --rm --name differential -p 6399:6379 redis:7.2.4   # the version the profile pins
-npm run test:differential -- --profile redis-7.2 --port 6399
-docker rm -f differential
-```
+## Testing one compatibility profile
 
-Give it a server of its own, never the shared stack: every case runs `FLUSHALL` and `FUNCTION FLUSH`, and some set `notify-keyspace-events`. `--image <profile>` prints the image to start; a server of another version is refused.
-
-- **Generated cases** (`generate.ts`): random options, option combinations and edge values from the argument grammar `COMMAND DOCS` gives for each command, in RESP2 or RESP3, plain, inside `MULTI` or from a script. Each compares every reply, the keyspace events, and the whole keyspace of every database at the end. A seed always gives the same cases. CI runs seed 726; look for new differences with `--seed <n>` and `--cases <n>`.
-- **Scenarios** (`scenarios.ts`): several connections (`WATCH`, blocked commands, pub/sub, tracking), scripts, functions, arity.
-- **Keyspace events** (`keyspace-events.ts`): the inputs that show which events each write command publishes. A new write command needs a row; `tests/differential/generate.test.ts` fails without one.
-- **Noise masks** (`masks.ts`) hide what differs between two equal servers: ids, addresses, the clock, random picks, the order of sets. `PTTL` and `HPTTL` replies count as equal when less than a second apart. A key `SET` wrote with a past deadline is read right after it, so both servers publish `expired` before events are compared.
-- **Exclusions** (`exclusions.ts`) are inputs that are never generated. Those marked `unsafe` hang or crash a real server, and the run refuses to send them.
-- **Known differences** (`known-differences.ts`): each names the open issue that tracks it. The run stays green on them and fails once a listed one no longer shows, so remove the entry with the fix.
-
-A step that neither server answers fails the run too: nothing after it on that connection could be compared.
-
-It prints the commands of a differing case up to the step that differs; `--only <case name>` runs that case alone. A case stops at a difference that may leave the two servers in different states.
-
-## How It Works
-
-### Test Configuration System
-
-The `tests-integration/test-config.ts` file provides a `TestRunner` class that abstracts the backend differences:
-
-```typescript
-import { testRunner } from '../test-config'
-
-// The test runner automatically uses the correct backend
-const cluster = await testRunner.setupIoredisCluster()
-const backendName = testRunner.getBackendName() // "Mock Redis Server" or "Real Redis Server"
-```
-
-`TestRunner` exposes one setup method per (client × topology); each returns a connected client (or a port, for raw-tcp) and resolves `mock` to an in-process server, `real` to the docker-compose service:
-
-| Method | Topology | Notes |
-| --- | --- | --- |
-| `setupIoredisCluster()` / `setupNodeRedisCluster()` | cluster | default 3 masters / 0 replicas; override via options |
-| `setupIoredisStandalone()` / `setupNodeRedisStandalone()` | standalone (16 DBs) | for SELECT / multi-database tests |
-| `setupIoredisStandaloneAuth()` / `setupNodeRedisStandaloneAuth()` | standalone + `requirepass` | client connects **without** a password; test drives AUTH |
-| `setupRawCluster()` / `setupRawStandalone()` / `setupRawStandaloneAuth()` | returns port(s) only | raw-tcp tests open their own `RawRedisConnection` |
-
-`mock` standalone servers spin up in-process via `Resp2Server`; `real` standalone connects to `REDIS_STANDALONE_PORT` / `REDIS_STANDALONE_AUTH_PORT` (set by docker-compose / CI), falling back to spawning a local `redis-server` child for dev.
-
-### Environment Variable Control
-
-Set the `TEST_BACKEND` environment variable to control which backend to use:
-
-```bash
-TEST_BACKEND=mock npm run test:integration:mock # Use mock cluster (default for this script)
-TEST_BACKEND=real npm run test:integration:real # Use real Redis cluster
-```
-
-For the `real` backend, the standalone services are located via:
-
-- `REDIS_STANDALONE_PORT` — host port of `redis-standalone` (6399 in docker-compose)
-- `REDIS_STANDALONE_AUTH_PORT` — host port of `redis-standalone-auth` (6400 in docker-compose)
-- `MIGRATE_TARGET_ADDRESS` — `host:port` at which the `redis-standalone` server reaches the `REDIS_STANDALONE_AUTH_PORT` one, for `raw-tcp/migrate.test.ts` (default `redis-standalone-auth:6379`, the docker-compose service; with probe containers, the target's bridge IP and 6379). A source that cannot reach it skips the tests that need a target. The target must run the source's version or a newer one, or it refuses the payload.
-
-and the cluster via `REDIS_CLUSTER_PORTS` (comma-separated seed ports) or `REDIS_CLUSTER_PORT_RANGE` (`first-last`, the range a [private stack](#running-a-private-stack) was started on), defaulting to 30000-30005. docker-compose publishes its services on these same variables.
-
-If unset, the harness spawns a local `redis-server` child as a dev fallback.
-
-`REDIS_STANDALONE_ONLY=1` declares a real run with standalone servers and no
-cluster: suites and tests marked `needsCluster` (`tests-integration/test-config.ts`)
-skip, and anything else that reaches for the cluster throws instead of hanging on
-the default cluster ports. `npm run test:integration:compatibility:real` sets it
-and runs `tests-integration/compatibility/**` and `tests-integration/raw-tcp/**`
-against the server on `REDIS_STANDALONE_PORT` (plus `REDIS_STANDALONE_AUTH_PORT`,
-a `--requirepass testpass` server, for the AUTH suites) under the `REDIS_COMPAT`
-you give it:
+`test:integration:compatibility:real` checks the expectations of one profile
+against a real server of that version. It needs two standalone servers and no
+cluster:
 
 ```bash
 docker run -d --rm --name compat-6.2 -p 6501:6379 redis:6.2.14
 docker run -d --rm --name compat-6.2-auth -p 6502:6379 redis:6.2.14 --requirepass testpass
+
 REDIS_COMPAT=redis-6.2 REDIS_STANDALONE_PORT=6501 REDIS_STANDALONE_AUTH_PORT=6502 \
   npm run test:integration:compatibility:real
+
+docker rm -f compat-6.2 compat-6.2-auth
 ```
 
-It does not flush: point it at fresh servers, not at the shared docker-compose
-stack.
+This script does not flush. Give it fresh servers, not the shared stack. The
+[compatibility matrix](COMPATIBILITY-MATRIX.md#profiles) lists the server version
+of each profile.
 
-### Socketless backend
+To check all profiles on the mock instead, run
+`npm run test:integration:compatibility:mock`.
 
-`TEST_BACKEND=socketless` runs the same `ioredis/**` and `node-redis/**` suites against the packaged socketless client mocks instead of a TCP server (#412), so a reply-shape divergence in those clients fails an integration test rather than surviving to review:
+## The differential run
 
-- `setupIoredisCluster()` / `setupIoredisStandalone()` return clients from `createIoredisMock()` — the real ioredis client over a virtual socket. Repeated cluster setups in one file are `duplicate()`s of one root, so they share its keyspace like the mock backend's shared cluster. Direct node connections (`connectToEndpoint()`, `RawRedisConnection.connect()`) resolve the mock's synthetic `host:port`s over the same virtual transport, and `getClusterPorts()` returns those synthetic ports.
-- `setupNodeRedisCluster()` / `setupNodeRedisStandalone()` return `createNodeRedisMock()` facades (`NodeRedisMockCluster` / `NodeRedisMockClient`), cast to node-redis' types — a method the facade lacks fails the test that calls it. Repeated cluster setups in one file are `duplicate()`s of one root `NodeRedisMockCluster`, so they share its keyspace; a direct node-redis connection (`connectToNodeRedisEndpoint()` and its callers) is a `duplicate()` of the facade's `nodeClient()` for the node at that synthetic `host:port`. They are created with no `RESP` option, so like a default node-redis 6 client they run at RESP3, the protocol the node-redis suites run at against `mock`/`real`.
-- Anything that needs a real port — `setupRawStandalone()`, `setupRawCluster()`, the requirepass setups — throws `SocketlessUnsupportedError`. A direct node connection made before any socketless cluster exists, or while two are open (their synthetic ports overlap), throws too instead of dialling TCP. `REDIS_COMPAT` is ignored.
+`npm run test:differential` sends the same commands to a real server and to this
+server, and prints only the replies that differ. It has no written expectations:
+the real server is the expectation.
 
-The cases the socketless clients cannot pass yet are listed in [`tests-integration/socketless/known-gaps.ts`](../tests-integration/socketless/known-gaps.ts), not in the test files. The `socketless` scripts preload [`tests-integration/socketless/register.ts`](../tests-integration/socketless/register.ts), which marks each listed test `todo` (it still runs; its failure is reported but not fatal) or skips a file (or test) whose setup the backend cannot provide.
+```bash
+docker run -d --rm --name differential -p 6399:6379 redis:7.2.4
+npm run test:differential -- --profile redis-7.2 --port 6399
+docker rm -f differential
+```
 
-The list is strict:
+**Give it a server of its own.** Every case empties the server, and some change its
+configuration. The server must have exactly the version of the profile, or the run
+refuses to start.
 
-- Every `todo` entry names its tests and the error they must fail with. Only `skip` entries may cover a whole file, so a test added to a listed file still has to pass or be listed.
-- A test file fails if a listed title matches no test (or matches tests in more than one suite, when it must be given as its full `Suite > … > title` path), if a listed test passes, or if it fails with an error the entry does not expect — so a different failure cannot hide behind the todo.
-- It also fails if a listed test's body never ran because a hook failed first. That is not the recorded cause, so the file needs a `skip` entry.
-- Likewise, it fails if a listed test's body ran but never finished: node:test timed it out or cancelled it. A hang is a different failure too. `tests/socketless-register.test.ts` runs the preload against fixtures to pin each of these rules.
-- Every entry's `file` must exist.
+| Option | Meaning |
+| --- | --- |
+| `--profile <preset>` | The compatibility profile to compare. Required |
+| `--port <port>` | The port of the real server. Required |
+| `--seed <n>` | Generate other cases. Default 726, which CI uses |
+| `--cases <n>` | How many cases to generate. Default 1000 |
+| `--only <text>` | Run only the cases whose name contains the text |
+| `--image <preset>` | Print the Docker image for a profile and exit |
 
-Fixing a divergence in `src/` therefore means deleting its entry. `skip` entries are not checked by a normal run; `SOCKETLESS_AUDIT_SKIPS=1` runs their files anyway and fails a file whose skipped tests now pass.
+For a difference, the run prints the commands of the case up to the step that
+differs, and both replies. It fails on any difference, and on a step that neither
+server answers.
 
-`tests-integration/node-redis/socketless-parity.test.ts` complements this from the other side. It runs on the TCP backends (`mock`, `real`) and compares the socketless clients' decoded replies with real node-redis's, for `createNodeRedisMock()` (standalone and `NodeRedisMockCluster`) and `createInMemoryRedis()`, at RESP2 and RESP3. On `real`, real Redis plus real node-redis is the oracle. `socketless-parity-multi.test.ts` next to it does the same for the facade's `multi()` pipelines and RESP3 doubles. `socketless-parity-cluster-multi.test.ts` does it for the node a cluster's `multi()` runs on.
+The code is in [scripts/differential/](../scripts/differential/):
 
-It also compares the defaults: a `createNodeRedisMock()` with no `RESP` option against a `createClient()` with none, which both negotiate RESP3, and the `resp=` that `CLIENT LIST` reports for each one's subscriber connection. The facade runs pub/sub on a dedicated session that takes the client's protocol. Its `(message, channel)` listener API hides the frame shape, so that `resp=` is how the suite observes it.
+- `generate.ts` builds random commands from the argument descriptions of
+  `COMMAND DOCS`. They run in RESP2 or RESP3, plain, inside `MULTI` or from a
+  script. Replies, keyspace events and the final data are compared. A seed always
+  gives the same cases.
+- `scenarios.ts` holds hand-written cases, such as several connections, blocked
+  commands, pub/sub, scripts and functions.
+- `keyspace-events.ts` lists inputs that show which events each write command
+  publishes. **A new write command needs a row here**, or a unit test fails.
+- `masks.ts` hides what differs between two equal servers, such as ids, addresses,
+  times, random picks and the order of sets.
+- `exclusions.ts` lists inputs that are never generated. Some of them hang or crash
+  a real server, and the run refuses to send those at all.
+- `known-differences.ts` lists accepted differences, each with its open issue. The
+  list is empty today. A default run fails when a listed difference no longer
+  shows, so remove the entry together with the fix.
 
-### Test Structure
+## Socketless backend
 
-Tests are structured to work with both backends seamlessly:
+`npm run test:integration:socketless` runs the ioredis and node-redis tests against
+`createIoredisMock()` and `createNodeRedisMock()`. These clients open no TCP port.
+[Socketless client mocks](SOCKETLESS-MOCKS.md) says how to use them.
+
+- Two cluster setups of the same shape in one test file share their data, as on
+  the other backends.
+- The cluster ports are not real. Connect to a node only through the helpers of
+  `test-config.ts` and `utils.ts`, or with `RawRedisConnection.connect()`.
+- Setups that need a real port throw `SocketlessUnsupportedError`. These are the raw
+  TCP setups and the ones with a password.
+- A direct connection to a node needs exactly one open cluster. With none or with
+  two, it throws.
+- The node-redis mock runs at RESP3, the default of node-redis 6.
+
+### Known gaps
+
+[tests-integration/socketless/known-gaps.ts](../tests-integration/socketless/known-gaps.ts)
+lists the tests that this backend cannot pass. Today it lists two files, both
+skipped because they need a TCP port of their own.
+
+The npm scripts apply the list by loading
+[register.ts](../tests-integration/socketless/register.ts) with `--import`. Do the
+same when you start `node --test` yourself.
+
+An entry is either `skip`, for a setup the backend cannot provide, or `todo`, for a
+test that runs and fails. The list is strict. A test file fails when:
+
+- a listed test passes. Delete its entry;
+- a listed test fails with an error the entry does not name;
+- a listed test never ran, or never finished;
+- a listed title matches no test, or tests in more than one suite. In the second
+  case give the full `Suite > … > title` path.
+
+A `todo` entry must name its tests and the expected error. Only a `skip` entry may
+cover a whole file. An entry for a file that does not exist fails every test file.
+
+A normal run does not check `skip` entries. To check them, set
+`SOCKETLESS_AUDIT_SKIPS=1`. The run then fails for a skipped test that passes now.
+
+### Comparing the mocks with real clients
+
+The `tests-integration/node-redis/socketless-parity*.test.ts` files check the
+socketless clients from the other side. They run on `mock` and `real`, and compare
+what the socketless clients return with what the real node-redis client returns.
+This covers RESP2 and RESP3, `multi()`, and clusters.
+
+## Writing an integration test
+
+Tests are grouped by how they talk to the server:
+
+| Directory | What belongs there |
+| --- | --- |
+| `tests-integration/ioredis/` | Tests that use the ioredis client |
+| `tests-integration/node-redis/` | Tests that use the node-redis client |
+| `tests-integration/raw-tcp/` | Exact request and reply bytes, without a client |
+| `tests-integration/compatibility/` | What differs between compatibility profiles |
+
+A test asks a `TestRunner` for a connected client. The backend decides what is
+behind it:
 
 ```typescript
-describe(`String Commands Integration (${testRunner.getBackendName()})`, () => {
-  let redisClient: Cluster | undefined
+import { after, before, describe, test } from 'node:test'
+import assert from 'node:assert'
+import type { Cluster } from 'ioredis'
+import { TestRunner } from '../test-config'
+import { randomKey } from '../utils'
+
+const testRunner = new TestRunner()
+
+describe(`INCR (${testRunner.getBackendName()})`, () => {
+  let redis: Cluster
 
   before(async () => {
-    redisClient = await testRunner.setupIoredisCluster()
+    redis = await testRunner.setupIoredisCluster()
   })
 
   after(async () => {
     await testRunner.cleanup()
   })
 
-  // Tests work identically on both backends
-  test('INCR command', async () => {
-    const result = await redisClient?.incr('counter')
-    assert.strictEqual(result, 1)
+  test('starts a missing key at 1', async () => {
+    assert.strictEqual(await redis.incr(`counter:${randomKey()}`), 1)
   })
 })
 ```
 
-## Test Organization
+`TestRunner` in
+[tests-integration/test-config.ts](../tests-integration/test-config.ts) has a setup
+method for each client and kind of server:
 
-```
-tests-integration/
-  ioredis/      # tests driving the ioredis client
-  node-redis/   # tests driving the node-redis client
-  raw-tcp/      # bytes-in/bytes-out wire tests over a bare RawRedisConnection
-```
+| Kind of server | ioredis | node-redis | Raw TCP (returns ports) |
+| --- | --- | --- | --- |
+| Cluster | `setupIoredisCluster()` | `setupNodeRedisCluster()` | `setupRawCluster()` |
+| Standalone, 16 databases | `setupIoredisStandalone()` | `setupNodeRedisStandalone()` | `setupRawStandalone()` |
+| Standalone with a password | `setupIoredisStandaloneAuth()` | `setupNodeRedisStandaloneAuth()` | `setupRawStandaloneAuth()` |
 
-## Supported Client Libraries
+- A mock cluster has 3 masters and no replicas unless you pass `masters` or
+  `replicasPerMaster`. The real cluster always has 3 masters and 3 replicas.
+- The password setups return a client that has not logged in. The test sends `AUTH`
+  itself.
+- Mark a suite that needs a cluster with `needsCluster` in `raw-tcp/` and
+  `compatibility/`, because CI also runs those without one.
 
-The integration tests support both major Node.js Redis client libraries, against cluster and standalone:
+- When the expected text differs between versions, take it from
+  [profile-wording.ts](../tests-integration/profile-wording.ts), which follows
+  `REDIS_COMPAT`. Do not write one version's text into the test.
 
-### IORedis
+**The real servers keep their data between test files.** Follow these rules, so that
+the tests pass twice in a row without a flush in between:
 
-- Cluster: `testRunner.setupIoredisCluster()`
-- Standalone: `testRunner.setupIoredisStandalone()` / `setupIoredisStandaloneAuth()`
+- Build every key from `randomKey()`. Do not use fixed key names.
+- Do not assume that a key is missing at the start.
+- Do not check the total `DBSIZE`. Count your own keys with `assertKeyCount()` or
+  `assertNodeRedisKeyCount()`.
+- When a test needs two keys in different slots, get the second one from
+  `keyInAnotherSlot()`. Two random keys sometimes share a slot.
 
-### node-redis
+## CI
 
-- Cluster: `testRunner.setupNodeRedisCluster()`
-- Standalone: `testRunner.setupNodeRedisStandalone()` / `setupNodeRedisStandaloneAuth()`
+[.github/workflows/ci.yml](../.github/workflows/ci.yml) runs these jobs on every pull
+request:
 
-## Docker Configuration
+| Job | What it checks |
+| --- | --- |
+| `*-mock` and `socketless` | The ioredis, node-redis, raw TCP and socketless scripts |
+| `compatibility-profiles-mock`, `profile-suites-mock` | The two scripts that run once per profile |
+| `ioredis-real`, `node-redis-real`, `raw-real` | The same tests on the Docker Compose servers |
+| `compatibility-real` | The compatibility and raw TCP tests on a real server of each profile |
+| `differential` | The differential run, on a real server of each profile |
 
-The `docker-compose.test.yml` file defines three services, all on the official `redis:8.0` image:
-
-- **redis-cluster** — 6-node cluster on ports 30000-30005
-- **redis-standalone** — single non-cluster server, host port 6399
-- **redis-standalone-auth** — `requirepass` server (password `testpass`), host port 6400
-
-### Cluster Configuration
-
-- 3 master nodes + 3 replica nodes (6 total), formed with `--cluster-replicas 1`.
-- Ports: 30000-30005 by default, or the six given by `REDIS_CLUSTER_PORT_RANGE` (bus ports, client port + 10000, stay container-internal). The compose service sets the container's ephemeral port range to 1024-9999 and reserves the client ports, so the kernel cannot give one of the node ports to another socket before its node binds it.
-- All six `redis-server` processes run in **one** container so they reach each other over 127.0.0.1 and the host port map is 1:1.
-- Mac-compatible networking via `--cluster-announce-ip 127.0.0.1`, so MOVED/ASK redirects resolve from the host.
-- Startup is driven by [`docker/redis-cluster-init.sh`](../docker/redis-cluster-init.sh), mounted read-only into the container. It wipes each node's data directory (below), waits for **all six** nodes to answer `INFO cluster` and report `cluster_enabled:1`, then retries `redis-cli --cluster create` (up to 3 times, resetting the nodes between attempts) until the readiness gate below passes.
-- The readiness gate requires, **on every node**: `cluster_state:ok`, all 16384 slots assigned, `cluster_known_nodes:6`, and exactly 3 masters + 3 replicas with no `fail`/`fail?`/`handshake`/`noaddr` flags. Each condition catches something the others miss — in particular a dead *replica* leaves `cluster_state` at `ok`, because the surviving masters still cover every slot.
-- Each `redis-server` logs to `/var/log/redis-cluster/<port>.log` inside the container; those logs plus every node's `CLUSTER INFO` and `CLUSTER NODES` are dumped to stdout if formation fails, so `docker compose logs redis-cluster` explains the failure.
-- The healthcheck runs the same script in `check` mode, so the liveness probe applies exactly the gate above plus the ready marker. `docker compose up --wait` therefore cannot return while the cluster is still forming, and a node dying mid-run marks the container unhealthy.
-
-- Each node runs in its own directory, `/data/<port>`, wiped on every boot. `/data` is a volume that survives `docker restart`, and a replica writes the RDB it receives during full sync there even with `--save ''`; with a shared directory all six nodes would reload that one file on the next boot and fail the create as "not empty".
-
-**Timeout budget.** The init script is the authoritative budget: worst case 294s (35s node gate + 3 attempts x (45s create + 35s settle) + 2 x (5s reset + 2s backoff) + 5s diagnostics), after which it exits non-zero having dumped diagnostics. That bound holds even with a *hung* node, because every `redis-cli` call is capped at 5s and whenever all six nodes are queried they are queried in parallel, so a round costs one 5s cap at most. The healthcheck's `start_period` (330s) covers the whole script budget so a slow-but-healthy boot can never exhaust its retries, and the workflow's `--wait-timeout` (420s) is only an outer backstop. Keep that ordering if you change any of them — inverting it is how a failure ends up with no diagnostics at all.
-
-Tunables (env vars on the `redis-cluster` service): `NODE_READY_TIMEOUT`, `CLUSTER_READY_TIMEOUT`, `CREATE_TIMEOUT`, `CREATE_ATTEMPTS`, `CLI_TIMEOUT`, `CLUSTER_NODE_TIMEOUT`, `DATA_DIR`, and `CLUSTER_PORT_RANGE` (set from `REDIS_CLUSTER_PORT_RANGE` by the compose file).
-
-Either compose spelling works for the commands in this document: the `docker compose` v2 plugin and the standalone `docker-compose` v2 binary are the same implementation, and everything used here (`--wait`, `--wait-timeout`) needs only v2.17+.
-
-## Benefits
-
-1. **Confidence**: Tests pass on both mock and real Redis clusters.
-2. **Compatibility**: Ensures mock cluster behavior matches real Redis.
-3. **Speed**: Mock tests run faster for development.
-4. **Isolation**: Each test run uses fresh Redis instances.
-5. **CI/CD Ready**: Easy integration in continuous integration.
-
-## CI/CD Integration
-
-`.github/workflows/ci.yml` runs, on every pull request:
-
-- `integration`: each client suite against the mock and against the
-  docker-compose stack (redis 8.0 cluster + standalone), the compatibility
-  suites on the mock once per profile (`compatibility-profiles-mock`), the
-  profile-aware client and raw-tcp suites once per profile on the mock
-  (`profile-suites-mock`), and the socketless suites.
-- `compatibility-real`: one matrix entry per profile (redis 6.2.14, 7.0.15,
-  7.2.4, 7.4.4, 8.0.0; valkey 8.0.0, 9.0.0). Each starts a plain and a
-  `--requirepass` container of that exact version and runs
-  `npm run test:integration:compatibility:real` with the matching
-  `REDIS_COMPAT`, so every profile's expectations are checked against the
-  real server of that version (#522). Cluster rows skip there
-  (`REDIS_STANDALONE_ONLY=1`) and run against the redis 8.0 cluster in
-  `raw-real`.
-- `differential`: one matrix entry per profile, the
-  [differential run](#the-differential-run) against a real server of its
-  pinned version.
-
-For your own pipeline, you can run both test suites:
-
-```yaml
-# Example GitHub Actions
-- name: Test against Mock Redis
-  run: npm run test:integration:mock
-
-- name: Test against Real Redis
-  run: npm run test:integration:real
-```
-
-Or run the complete suite:
-
-```yaml
-- name: Run All Integration Tests
-  run: npm run test:all
-```
+`compatibility-real` has no cluster. The cluster tests of the `raw-tcp/` directory
+run on the Redis 8.0 cluster in `raw-real`.
 
 ## Troubleshooting
 
-### Port Conflicts
-
-If you get port binding errors, ensure the cluster (30000-30005) and standalone (6399, 6400) ports are free:
-
-```bash
-# Check for any process using the cluster port range
-lsof -i :30000-30005
-
-# Standalone + auth ports
-lsof -i :6399 -i :6400
-```
-
-### Docker Issues
-
-Reset Docker state if needed:
+**A port is already in use.** Find the process, or move the servers with a
+[private stack](#running-a-private-stack):
 
 ```bash
-docker-compose -f docker-compose.test.yml down
-docker system prune -f
+lsof -i :30000-30005 -i :6399 -i :6400
 ```
 
-### Test Failures
+**`standalone redis-server on <port> did not become ready`, or
+`spawn redis-server ENOENT`.** The tests tried to start their own `redis-server`.
+Export `REDIS_STANDALONE_PORT` and `REDIS_STANDALONE_AUTH_PORT`, as in the
+[quick start](#quick-start).
 
-When tests fail on real Redis but pass on mock:
+**`clean:redis refused to flush`.** Another run uses these servers. See
+[the run lock](#the-run-lock).
 
-1. Check Redis version compatibility.
-2. Verify command implementation in the mock server.
-3. Review timing-sensitive operations.
-
-### Memory Issues
-
-For large test suites, you might need to increase Node.js memory:
+**The cluster does not start.** Read its log, which says what went wrong on which
+node. Then start it again from scratch:
 
 ```bash
-NODE_OPTIONS="--max-old-space-size=4096" npm run test:all
+docker compose -f docker-compose.test.yml logs redis-cluster
+docker compose -f docker-compose.test.yml down -v
+docker compose -f docker-compose.test.yml up -d --wait
 ```
+
+**A test passes on the mock and fails on real Redis.** The real server is right by
+definition. Check these in order:
+
+1. The server has the version of the profile under test.
+2. The test does not depend on fixed keys or on exact timing.
+3. The command behaves the same in `src/`. If it does not, that is a bug to fix.
+
+## How the cluster container starts
+
+You need this section only when you change the Docker setup.
+
+[docker/redis-cluster-init.sh](../docker/redis-cluster-init.sh) starts all six
+`redis-server` processes in one container. They reach each other over `127.0.0.1`,
+and each host port maps to the same port inside.
+
+1. It empties the data directory of each node, `/data/<port>`. The cluster is
+   therefore created again on every start.
+2. It waits until all six nodes answer.
+3. It runs `redis-cli --cluster create`, up to three times.
+4. It waits until **every** node reports a healthy cluster: state `ok`, all 16384
+   slots assigned, 6 known nodes, 3 masters and 3 replicas.
+
+The health check of the container applies the same test as step 4. So
+`docker compose up --wait` returns only when the cluster is ready, and a node that
+dies later marks the container as unhealthy. When the start fails, the script prints
+the state and the log of every node.
+
+**Keep the timeouts in this order when you change one of them:**
+
+| Timeout | Where | Value |
+| --- | --- | --- |
+| Longest possible run of the script | `docker/redis-cluster-init.sh` | 294 s |
+| `start_period` of the health check | `docker-compose.test.yml` | 330 s |
+| `--wait-timeout` | `.github/workflows/ci.yml` | 420 s |
+
+The script must give up first, or its error report is lost. Its header explains how
+the 294 seconds add up.
+
+You can tune the script with environment variables on the `redis-cluster` service:
+`NODE_READY_TIMEOUT`, `CLUSTER_READY_TIMEOUT`, `CREATE_TIMEOUT`, `CREATE_ATTEMPTS`,
+`CLI_TIMEOUT`, `CLUSTER_NODE_TIMEOUT` and `DATA_DIR`. The compose file sets only
+`CLUSTER_PORT_RANGE`, from `REDIS_CLUSTER_PORT_RANGE`.

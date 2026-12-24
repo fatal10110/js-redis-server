@@ -1,5 +1,17 @@
 # Lua Debugger Plan — step-debug Lua scripts in VS Code while running the JS Redis mock
 
+> **Status in December 2026: not started.** No part of this debugger exists. This
+> page is a design proposal. The options, functions, files and package builds it
+> describes, such as `luaDebug`, `REDIS_LUA_DEBUG`, `createLuaDebugServer()` and
+> `src/debug/`, are not in this package or in the `lua-redis-wasm` package it uses. The plan calls that package
+> `redis-lua-wasm`.
+>
+> `SCRIPT DEBUG YES|SYNC|NO` is accepted and answers `OK`, but it does not start a
+> debugger.
+>
+> For how Lua scripts run today, see
+> [Lua scripting](ARCHITECTURE.md#lua-scripting).
+
 ## Context
 
 Today a developer points `ioredis` at the js-redis-server mock, loads a Lua script, runs `EVAL`, and has **no way to step through the Lua** — only `print`/log. We own the Lua interpreter as a WASM package (`redis-lua-wasm`, Lua 5.1 via Emscripten; source in the sibling internal repo `../redis-lua-wasm`) *and* the mock that drives it, so we can wire a real VS Code debugging experience end-to-end: gutter breakpoints, step in/over/out, call stack, a Variables panel (KEYS/ARGV/locals/upvalues/nested tables), and watch/evaluate — all while the script executes inside the normal mock `EVAL` pipeline (`redis.call` still hits the live keyspace).

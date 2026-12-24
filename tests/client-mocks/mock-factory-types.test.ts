@@ -10,7 +10,7 @@ import {
 } from '../../src/index'
 
 // #712: the factories return the client their options ask for, so the examples
-// in docs/TESTING.md (copied below, with the option forms around them) need no
+// in docs/SOCKETLESS-MOCKS.md (copied below, with the option forms around them) need no
 // cast. `tsc -p tsconfig.check.json` is the check; the run is a smoke test.
 
 /** Compiles only when `T` is exactly `U`. */
@@ -19,7 +19,7 @@ type Exactly<T, U> =
     ? T
     : never
 
-test('docs/TESTING.md: createNodeRedisMock()', async () => {
+test('docs/SOCKETLESS-MOCKS.md: createNodeRedisMock()', async () => {
   const client = await createNodeRedisMock()
   await client.set('k', 'v')
   await client.get('k')
@@ -34,7 +34,7 @@ test('docs/TESTING.md: createNodeRedisMock()', async () => {
   await resp2.quit()
 })
 
-test('docs/TESTING.md: createNodeRedisMock({ cluster })', async () => {
+test('docs/SOCKETLESS-MOCKS.md: createNodeRedisMock({ cluster })', async () => {
   const cluster = await createNodeRedisMock({
     cluster: { masters: 3, replicas: 1 },
   })
@@ -50,7 +50,7 @@ test('docs/TESTING.md: createNodeRedisMock({ cluster })', async () => {
   await cluster.quit()
 })
 
-test('docs/TESTING.md: createIoredisMock()', async () => {
+test('docs/SOCKETLESS-MOCKS.md: createIoredisMock()', async () => {
   const redis = await createIoredisMock()
   await redis.hset('h', 'f1', 'a', 'f2', 'b')
   await redis.quit()
