@@ -394,9 +394,13 @@ it; the queued commands themselves are not routed a second time.
 `SETSLOT NODE` also settles the slot's clients: its shard subscribers are
 unsubscribed (`RedisServerState.dropShardSubscribers`), and clients blocked on
 its keys are answered `MOVED` (`redirectBlockedClients`,
-[`src/commands/blocking.ts`](../src/commands/blocking.ts)). Each node does so in
-a turn of its own (`runInTurn`), after the command, as a real one does from its
-cron or once gossip tells it; only the node asked unsubscribes at once.
+[`src/commands/blocking.ts`](../src/commands/blocking.ts)). An old owner that was
+not the node asked deletes the keys it still holds
+(`dropLostKeysAfterThisCommand`,
+[`src/commands/cluster-slot-owner.ts`](../src/commands/cluster-slot-owner.ts)).
+Each node does so in a turn of its own (`runInTurn`), after the command, as a
+real one does from its cron or once gossip tells it; only the node asked
+unsubscribes at once.
 
 `MIGRATESLOTS` (Valkey 9.0,
 [`src/commands/cluster-slot-migration.ts`](../src/commands/cluster-slot-migration.ts))

@@ -529,6 +529,15 @@ export class RedisDatabase {
   }
 
   /**
+   * {@link handOver} before 7.2: the key goes without counting as modified, and
+   * the replicas keep it (a bare `dbDelete`, redis@7.0.15 cluster.c:7061). Only
+   * a client blocked on it may notice.
+   */
+  dropUnsignalled(key: Buffer): void {
+    if (this.entries.delete(keyId(key))) this.signalKeyReady(key)
+  }
+
+  /**
    * Store a key that comes from another cluster node as the commands named by
    * `events` would, one event each.
    */
