@@ -5,7 +5,6 @@ import {
   encodeRedisValue,
   t,
   type CommandDefinition,
-  createClusterCommands,
   type CompatibilitySpec,
 } from '../src/internal'
 import type { CommandIntrospection } from '../src/core/command-definition'
@@ -138,14 +137,13 @@ describe('COMMAND DOCS of a command added with extraCommands', () => {
 
 describe('COMMAND DOCS of the cluster commands', () => {
   test('CLUSTER and its subcommands have the real documentation', async () => {
-    const extra = createClusterCommands('node-1')
     for (const compatibility of [
       'redis-7.0',
       'redis-8.0',
       'valkey-8.0',
       'valkey-9.0',
     ] as const) {
-      const reply = await docs('cluster', { extra, compatibility })
+      const reply = await docs('cluster', { compatibility })
       assert.match(reply, / group cluster /)
       assert.match(reply, / subcommands %\d+ cluster\|info %\d summary /)
       // The placeholder of an undocumented command.

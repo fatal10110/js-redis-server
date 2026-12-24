@@ -650,7 +650,6 @@ function createLuaCallContext(
     ...(ctx.transactionReplay
       ? { transactionReplay: ctx.transactionReplay }
       : {}),
-    ...(ctx.nodeRole ? { nodeRole: ctx.nodeRole } : {}),
     ...(scriptSlot ? { scriptSlot } : {}),
     monitor: {
       ...ctx.monitor,

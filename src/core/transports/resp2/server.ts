@@ -2,7 +2,7 @@ import { Server, Socket, createServer } from 'net'
 import { inspect } from 'util'
 import type { CommandExecutor } from '../../command-executor'
 import type { Logger } from '../../../logger'
-import type { RedisClusterNodeRole, RedisServerState } from '../../../state'
+import type { RedisServerState } from '../../../state'
 import {
   DEFAULT_HOST,
   formatHostPort,
@@ -15,7 +15,6 @@ export type Resp2ServerOptions = {
   server: RedisServerState
   executor: CommandExecutor
   logger?: Pick<Logger, 'error'>
-  nodeRole?: RedisClusterNodeRole
   /** Address or host name to bind. Defaults to `127.0.0.1` (loopback only). */
   host?: string
   /** Called with the port (0: none) CONFIG SET port moved the listener to. */
@@ -29,7 +28,6 @@ export class Resp2Server {
   private readonly state: RedisServerState
   private readonly executor: CommandExecutor
   private readonly logger?: Pick<Logger, 'error'>
-  private readonly nodeRole?: RedisClusterNodeRole
   private readonly onPortChange?: (port: number) => void
   private current: Server
   /** Those {@link movePort} closed whose connections are still open. */
@@ -43,7 +41,6 @@ export class Resp2Server {
     this.state = options.server
     this.executor = options.executor
     this.logger = options.logger
-    this.nodeRole = options.nodeRole
     this.onPortChange = options.onPortChange
     // `||`: Node binds every interface for an empty host.
     this.host = options.host || DEFAULT_HOST
@@ -219,7 +216,6 @@ export class Resp2Server {
     attachSession(transport, {
       state: this.state,
       executor: this.executor,
-      nodeRole: this.nodeRole,
       logger: this.logger,
       clientAddress: formatSocketAddressParts(
         socket.remoteAddress,

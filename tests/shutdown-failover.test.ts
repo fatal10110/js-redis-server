@@ -7,8 +7,6 @@ import {
   RedisClusterTopology,
   RedisResult,
   RedisServerState,
-  createClusterCommands,
-  createClusterPolicy,
   createRedisCommandExecutor,
   type RedisClusterNode,
 } from '../src/internal'
@@ -43,19 +41,20 @@ function createNodeSession(
   const states = new Map(
     nodes.map(({ id }) => [
       id,
-      new RedisServerState({ compatibility, clusterTopology: topology }),
+      new RedisServerState({
+        compatibility,
+        clusterTopology: topology,
+        clusterNodeId: id,
+      }),
     ]),
   )
   RedisServerState.connectClusterNodes(states)
 
   const server = states.get(nodeId)!
-  const nodeRole = nodeId === 'replica' ? 'replica' : 'master'
   const executor = createRedisCommandExecutor({
     compatibility: server.profile,
-    extraCommands: createClusterCommands(nodeId),
-    policies: [createClusterPolicy({ localNodeId: nodeId, topology })],
   })
-  return new ClientSession({ server, executor, nodeRole })
+  return new ClientSession({ server, executor })
 }
 
 async function shutdown(

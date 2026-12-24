@@ -331,7 +331,6 @@ describe('MIGRATE wire traffic (#205)', () => {
     const session = new ClientSession({
       server: a.state,
       executor: a.executor,
-      nodeRole: a.role,
     })
     const run = async (...args: string[]) => {
       const [name, ...rest] = args.map(arg => Buffer.from(arg))

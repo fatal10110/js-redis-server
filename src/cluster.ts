@@ -1,6 +1,4 @@
 import { createRedisCommandExecutor } from './commands'
-import { createClusterCommands } from './commands/cluster'
-import { createClusterPolicy } from './core/execution-policies'
 import {
   REDIS_CLUSTER_SLOT_COUNT,
   RedisDatabase,
@@ -61,7 +59,7 @@ export type RedisClusterOptions = {
 
 /**
  * A single cluster node assembled without any TCP socket: its synthetic
- * `host:port`, replicated state, and the cluster-aware executor bound to it.
+ * `host:port`, replicated state, and the executor all nodes share.
  */
 export type ClusterNodePipeline = {
   id: string
@@ -148,17 +146,13 @@ export function buildClusterNodes(options: RedisClusterOptions): ClusterNodes {
     options,
   )
 
+  // One for every node: it goes by the state a command runs on.
+  const executor = createRedisCommandExecutor({ compatibility: profile })
   const nodes = topologyNodes.map<ClusterNodePipeline>(node => {
     const state = nodeStates.get(node.id)
     if (!state) {
       throw new Error(`Missing state for cluster node ${node.id}`)
     }
-
-    const executor = createRedisCommandExecutor({
-      extraCommands: createClusterCommands(node.id),
-      compatibility: profile,
-      policies: [createClusterPolicy({ localNodeId: node.id, topology })],
-    })
 
     return {
       id: node.id,
@@ -274,6 +268,7 @@ function createClusterNodeStates(
       new RedisServerState({
         databaseCount,
         clusterTopology: topology,
+        clusterNodeId: node.id,
         enableDebugCommand,
         compatibility: profile,
         availabilityZone,

@@ -6,8 +6,6 @@ import {
   RedisResult,
   RedisServerState,
   RedisValue,
-  createClusterPolicy,
-  createClusterCommands,
   createRedisCommandExecutor,
 } from '../src/internal'
 
@@ -379,11 +377,11 @@ function createClusterHarness() {
       slots: [[8192, 16383]],
     },
   ])
-  const server = new RedisServerState({ clusterTopology: topology })
-  const executor = createRedisCommandExecutor({
-    extraCommands: createClusterCommands('local'),
-    policies: [createClusterPolicy({ localNodeId: 'local' })],
+  const server = new RedisServerState({
+    clusterTopology: topology,
+    clusterNodeId: 'local',
   })
+  const executor = createRedisCommandExecutor()
   const session = new ClientSession({ server, executor })
 
   return { executor, server, session, topology }
@@ -407,11 +405,11 @@ function createClusterHarnessWithUnassignedSlot() {
       slots: [[8193, 16383]],
     },
   ])
-  const server = new RedisServerState({ clusterTopology: topology })
-  const executor = createRedisCommandExecutor({
-    extraCommands: createClusterCommands('local'),
-    policies: [createClusterPolicy({ localNodeId: 'local' })],
+  const server = new RedisServerState({
+    clusterTopology: topology,
+    clusterNodeId: 'local',
   })
+  const executor = createRedisCommandExecutor()
   const session = new ClientSession({ server, executor })
 
   return { executor, server, session, topology }

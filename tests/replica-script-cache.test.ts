@@ -28,7 +28,6 @@ function createShard(compatibility: CompatibilitySpec, delayMs = 0) {
     const session = new ClientSession({
       server: node.state,
       executor: node.executor,
-      nodeRole: node.role,
     })
     return async (...args: string[]) => {
       const [name, ...rest] = args.map(arg => Buffer.from(arg))

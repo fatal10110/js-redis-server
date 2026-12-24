@@ -1,7 +1,7 @@
 import { duplexPair, type Duplex } from 'node:stream'
 import type { CommandExecutor } from '../command-executor'
 import type { Logger } from '../../logger'
-import type { RedisClusterNodeRole, RedisServerState } from '../../state'
+import type { RedisServerState } from '../../state'
 import { formatSocketAddressParts } from '../network-address'
 import { attachSession } from './attach-session'
 import { SocketConnectionTransport } from './socket-connection-transport'
@@ -9,7 +9,6 @@ import { SocketConnectionTransport } from './socket-connection-transport'
 export type CreateVirtualConnectionOptions = {
   state: RedisServerState
   executor: CommandExecutor
-  nodeRole?: RedisClusterNodeRole
   logger?: Pick<Logger, 'error'>
   /** Synthetic remote address reported to the client lib. Default 127.0.0.1. */
   remoteAddress?: string
@@ -119,7 +118,6 @@ export function createVirtualConnection(
   const attached = attachSession(transport, {
     state: opts.state,
     executor: opts.executor,
-    nodeRole: opts.nodeRole,
     logger: opts.logger,
     clientAddress: formatSocketAddressParts(remoteAddress, remotePort),
     // The client's remote end is the server's end: the node it dialled.

@@ -70,7 +70,6 @@ function createCluster(compatibility: Profile) {
     const session = new ClientSession({
       server: node.state,
       executor: node.executor,
-      nodeRole: node.role,
     })
     return async (command: string): Promise<string> => {
       const [first, ...rest] = command.split(' ').map(arg => Buffer.from(arg))

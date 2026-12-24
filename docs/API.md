@@ -500,7 +500,6 @@ new Resp2Server(options: Resp2ServerOptions)
 | `server`   | `RedisServerState`      | Yes      | The database server state containing database instances.       |
 | `executor` | `CommandExecutor`       | Yes      | The command executor handling pipeline and execution policies. |
 | `logger`   | `Pick<Logger, 'error'>` | No       | Internal errors; else `console.error`.                         |
-| `nodeRole` | `RedisClusterNodeRole`  | No       | Role `HELLO` reports; the executor's cluster policy routes.    |
 | `host`     | `string`                | No       | Address `listen()` binds. Defaults to `127.0.0.1`.             |
 | `onPortChange` | `(port: number) => void` | No | Called with the port `CONFIG SET port` moved the listener to. |
 
@@ -528,7 +527,8 @@ new RedisServerState(options?: RedisServerStateOptions)
 | `requirepass` | `string` | `undefined` | Password clients must `AUTH` with; `CONFIG SET requirepass` changes it. |
 | `luaInstructionLimit` | `number` | `50000000` | Lua instructions a script may run before it is ended with an error. |
 | `randomSeed` | `number` | `undefined` | Makes random answers repeatable ([details](#random-seed)). |
-| `clusterTopology` | `RedisClusterTopology` | `undefined`   | Optional cluster topology for slot routing. |
+| `clusterTopology` | `RedisClusterTopology` | `undefined`   | This node's cluster; needs `clusterNodeId`. |
+| `clusterNodeId`   | `string`               | `undefined`   | Its node there; needs `clusterTopology`.    |
 | `pubsubBroker`    | `RedisPubSubBroker`    | `undefined`   | Optional broker for pub/sub operations.     |
 | `scriptCache`     | `RedisScriptCache`     | `undefined`   | Optional cache for Lua scripts.             |
 
@@ -549,9 +549,9 @@ const { clientSocket, done, close } = createVirtualConnection(options)
 ```
 
 `options` takes the `state` (`RedisServerState`) and `executor`
-(`CommandExecutor`), and optionally `nodeRole`, `logger`, `remoteAddress` and
-`remotePort`. `done` resolves once the server-side session has ended, and
-`close()` ends it and half-closes the wire.
+(`CommandExecutor`), and optionally `logger`, `remoteAddress` and `remotePort`.
+`done` resolves once the server-side session has ended, and `close()` ends it and
+half-closes the wire.
 
 **Known limits.** The in-process transport (`SocketConnectionTransport`, which
 also serves TCP sockets) differs from a real TCP connection in three ways. None

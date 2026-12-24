@@ -7,7 +7,6 @@ import {
   createRedisCommandRegistry,
   redisCommandDefinitions,
 } from '../../src/commands'
-import { standaloneClusterCommands } from '../../src/commands/cluster'
 import {
   FEATURE_GATES,
   gateSatisfied,
@@ -39,10 +38,7 @@ function sections(): Section[] {
   const registries = profiles.map(profile =>
     createRedisCommandRegistry([], profile),
   )
-  const commands = [
-    ...redisCommandDefinitions,
-    ...standaloneClusterCommands,
-  ].map(definition => [
+  const commands = redisCommandDefinitions.map(definition => [
     definition.name,
     registries.map(registry => registry.get(definition.name) !== undefined),
     definition.since ?? definition.until,

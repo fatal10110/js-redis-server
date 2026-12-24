@@ -26,6 +26,7 @@ describe('maxclients', () => {
     options: {
       compatibility?: CompatibilitySpec
       clusterTopology?: RedisClusterTopology
+      clusterNodeId?: string
     } = {},
   ) {
     const state = new RedisServerState(options)
@@ -104,16 +105,17 @@ describe('maxclients', () => {
   })
 
   test('a cluster node words it for its bus connections too', async () => {
+    const clusterNodeId = 'a'.repeat(40)
     const clusterTopology = new RedisClusterTopology([
       {
-        id: 'a'.repeat(40),
+        id: clusterNodeId,
         host: '127.0.0.1',
         port: 7000,
         role: 'master',
         slots: [[0, 16383]],
       },
     ])
-    const { state, port } = await start({ clusterTopology })
+    const { state, port } = await start({ clusterTopology, clusterNodeId })
     state.maxClients = 0
     assert.strictEqual(
       await readToClose(await open(port)),

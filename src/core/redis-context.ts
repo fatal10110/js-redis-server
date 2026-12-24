@@ -1,5 +1,4 @@
 import type { AclUser } from '../state/acl-users'
-import type { RedisClusterNodeRole } from '../state/cluster-topology'
 import type { RedisDatabase } from '../state/database'
 import type { RedisMonitorCommandEvent } from '../state/monitor-feed'
 import type { RedisServerState } from '../state/server-state'
@@ -272,7 +271,6 @@ export interface RedisExecutionContext {
    * client remembers these, not the inner command's keys (#252).
    */
   readonly scriptKeys?: readonly Buffer[]
-  readonly nodeRole?: RedisClusterNodeRole
   readonly monitor?: RedisMonitorContext
   readonly signal: AbortSignal
   park: ParkHandler

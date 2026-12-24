@@ -17,11 +17,6 @@ import type { CompatibilityProfile } from '../compatibility'
 import { commandTableFlags, isWriteCommand } from '../write-command'
 import type { RedisClusterTopology, RedisDatabase } from '../../state'
 
-export type ClusterPolicyOptions = {
-  localNodeId: string
-  topology?: RedisClusterTopology
-}
-
 /** The queue of a transaction touches more than one slot. */
 const CROSS_SLOT = -1
 
@@ -101,27 +96,21 @@ function reachesOtherDatabase(
  * Cluster routing, and a replica's refusal of writes: what `processCommand`
  * checks before it looks at the subscribed context. A command's own refusal of
  * cluster mode is {@link createClusterCommandPolicy}'s.
+ *
+ * It routes for the node the command runs on (`ctx.server`), so one policy
+ * serves every node; on a standalone server it does nothing.
  */
-export function createClusterPolicy(
-  options: ClusterPolicyOptions,
-): ExecutionPolicy {
+export function createClusterPolicy(): ExecutionPolicy {
   const transactionSlots = new WeakMap<RedisClientSession, number>()
   const transactionKeys = new WeakMap<RedisClientSession, QueuedRouting>()
-  let localNodeChecked = false
 
   return {
     name: 'cluster',
     rejectsBeforeCall: true,
     beforeExecute(plan, ctx, dispatch) {
-      const topology = options.topology ?? ctx.server.clusterTopology
-
-      if (!localNodeChecked) {
-        if (!topology.getNode(options.localNodeId)) {
-          throw new Error(
-            `ClusterPolicy localNodeId ${options.localNodeId} is not present in topology`,
-          )
-        }
-        localNodeChecked = true
+      const { clusterNode: localNode, clusterTopology: topology } = ctx.server
+      if (!localNode) {
+        return
       }
 
       const capabilities = plan.definition.capabilities
@@ -131,8 +120,7 @@ export function createClusterPolicy(
       // A replica takes no writes. A script's command is refused before its
       // keys are routed (`scriptVerifyWriteCommandAllow`), a client's after
       // (processCommand), so a client's keyed write is MOVED to the master.
-      const refusedWrite =
-        write && topology.getNode(options.localNodeId)?.role === 'replica'
+      const refusedWrite = write && localNode.role === 'replica'
       if (refusedWrite && ctx.inScript) {
         throw errors.readOnlyReplica()
       }
@@ -204,7 +192,7 @@ export function createClusterPolicy(
             ? queued.keysBeforePubSub
             : 0
           try {
-            validateClusterSlot(topology, options.localNodeId, queued.keys, {
+            validateClusterSlot(topology, localNode.id, queued.keys, {
               db: ctx.db,
               keyDatabases: queued.keyDatabases,
               asking: ctx.session.clusterAsking,
@@ -246,7 +234,7 @@ export function createClusterPolicy(
 
       let slot: number | null
       try {
-        slot = validateClusterSlot(topology, options.localNodeId, plan.keys, {
+        slot = validateClusterSlot(topology, localNode.id, plan.keys, {
           db: ctx.db,
           asking:
             ctx.session.clusterAsking ||

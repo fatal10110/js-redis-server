@@ -4,8 +4,6 @@ import {
   ClientSession,
   RedisClusterTopology,
   RedisServerState,
-  createClusterCommands,
-  createClusterPolicy,
   createRedisCommandExecutor,
 } from '../src/internal'
 
@@ -55,11 +53,11 @@ async function clusterNodes(): Promise<string> {
       slots: [[8192, 16383]],
     },
   ])
-  const server = new RedisServerState({ clusterTopology: topology })
-  const executor = createRedisCommandExecutor({
-    extraCommands: createClusterCommands('local'),
-    policies: [createClusterPolicy({ localNodeId: 'local' })],
+  const server = new RedisServerState({
+    clusterTopology: topology,
+    clusterNodeId: 'local',
   })
+  const executor = createRedisCommandExecutor()
   const session = new ClientSession({ server, executor })
 
   const result = await session.execute('cluster', [Buffer.from('nodes')])

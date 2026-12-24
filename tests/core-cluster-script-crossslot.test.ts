@@ -5,8 +5,6 @@ import {
   ClientSession,
   RedisClusterTopology,
   RedisServerState,
-  createClusterPolicy,
-  createClusterCommands,
   createRedisCommandExecutor,
 } from '../src/internal'
 import { encodeRedisResult } from '../src/core/resp-encoder'
@@ -194,11 +192,10 @@ function createHarness(compatibility: ProfileName) {
   ])
   const server = new RedisServerState({
     clusterTopology: topology,
+    clusterNodeId: 'local',
     compatibility,
   })
   const executor = createRedisCommandExecutor({
-    extraCommands: createClusterCommands('local'),
-    policies: [createClusterPolicy({ localNodeId: 'local' })],
     compatibility,
   })
   const session = new ClientSession({ server, executor })

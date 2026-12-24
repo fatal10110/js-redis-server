@@ -126,7 +126,6 @@ class VirtualConnectionTracker {
     const connection = createVirtualConnection({
       state: pipeline.state,
       executor: pipeline.executor,
-      nodeRole: pipeline.nodeRole,
       remoteAddress: address.host,
       remotePort: address.port,
     })
@@ -276,7 +275,6 @@ async function createClusterMock(
     registry.register(node.host, node.port, {
       state: node.state,
       executor: node.executor,
-      nodeRole: node.role,
     })
   }
 

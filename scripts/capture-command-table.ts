@@ -31,10 +31,7 @@ import { resolve } from 'node:path'
 import Redis from 'ioredis'
 import type { CommandKeySpec } from '../src/core/command-definition'
 import type { CommandTableEntry } from '../src/core/compatibility/command-table'
-import {
-  createClusterCommands,
-  createRedisCommandExecutor,
-} from '../src/internal'
+import { createRedisCommandExecutor } from '../src/internal'
 import type { CompatibilitySpec } from '../src/core/compatibility'
 
 const OUTPUT = resolve(
@@ -92,16 +89,10 @@ const PRESETS: Array<{
 type Table = Map<string, CommandTableEntry>
 type Reply = string | number | null | Reply[]
 
-// Every command and subcommand this server registers on `preset`, in
-// standalone and in cluster mode: cluster nodes add CLUSTER, READONLY and
-// READWRITE through `extraCommands`, and real standalone servers answer
-// COMMAND INFO for those too.
+// Every command and subcommand this server registers on `preset`.
 function registeredNames(preset: CompatibilitySpec): string[] {
   const names: string[] = []
-  const executor = createRedisCommandExecutor({
-    compatibility: preset,
-    extraCommands: createClusterCommands('capture'),
-  })
+  const executor = createRedisCommandExecutor({ compatibility: preset })
   for (const definition of executor.getCommandDefinitions()) {
     names.push(definition.name)
     for (const subcommand of definition.introspection?.subcommands ?? []) {

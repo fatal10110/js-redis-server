@@ -46,7 +46,6 @@ function createCluster(compatibility: CompatibilitySpec = 'redis-8.0') {
     const session = new ClientSession({
       server: node.state,
       executor: node.executor,
-      nodeRole: node.role,
     })
     return async (...args: Array<string | Buffer>): Promise<string> => {
       const [name, ...rest] = args.map(arg => Buffer.from(arg))
@@ -64,7 +63,6 @@ async function dumpOn(
   const session = new ClientSession({
     server: node.state,
     executor: node.executor,
-    nodeRole: node.role,
   })
   const { value } = await session.execute(Buffer.from('DUMP'), [
     Buffer.from(key),
@@ -202,7 +200,6 @@ describe('cluster slot migration: the MIGRATING source (#85)', () => {
     const session = new ClientSession({
       server: replica.state,
       executor: replica.executor,
-      nodeRole: replica.role,
     })
     const run = async (...args: string[]) => {
       const [name, ...rest] = args.map(arg => Buffer.from(arg))
@@ -413,7 +410,6 @@ describe('CLUSTER SETSLOT / KEYSLOT / COUNTKEYSINSLOT / GETKEYSINSLOT (#85)', ()
     const session = new ClientSession({
       server: replica.state,
       executor: replica.executor,
-      nodeRole: replica.role,
     })
     const result = await session.execute(
       Buffer.from('CLUSTER'),
