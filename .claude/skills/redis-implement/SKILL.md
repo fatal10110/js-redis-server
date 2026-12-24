@@ -15,7 +15,8 @@ server, never by memory of Redis or by what the issue text says.
 
 Tools (`scripts/agent-tools/`; a lanewright lane calls them by the absolute path its prompt gives):
 `probe.py` (exact replies of real servers), `look.py` (batched code and server-source lookups),
-`heavy.sh` (one heavy local command at a time).
+`heavy.sh` (at most two heavy local commands at a time), `profile_tests.py` (test files once per
+profile, on the mock or, with `--real`, on real servers).
 
 Priorities: the library stands in for Redis/Valkey in CI and tests. Functional parity and
 per-version compatibility come first. Memory use, buffer retention, throughput and other
@@ -86,12 +87,12 @@ or blow up, and never trade parity for them.
 
 ## 4. Verify (scoped; CI runs everything)
 
-All through `heavy.sh` (it serializes heavy runs on this box):
+All through `heavy.sh` (it runs at most two heavy commands at once; waiting for a slot is normal):
 - `npx tsc --noEmit`, `npx eslint <changed files>`, `npx prettier --check <changed files>`;
 - the unit suite (`node --import tsx --no-warnings --test-timeout 60000 --test "./tests/**/*.test.ts"`, about 20 s);
 - the integration files you added or changed, plus the files covering the code you touched,
-  with `TEST_BACKEND=mock`, and under each `REDIS_COMPAT` profile you gated
-  (the compatibility profile loop is `for p in redis-6.2 ... valkey-9.0`);
+  with `TEST_BACKEND=mock`, and under each profile you gated with
+  `python3 scripts/agent-tools/profile_tests.py [-p <profiles>] <files>` (never a loop over the profiles);
 - the real-server runs above for your new integration tests.
 Never run the whole `test:integration:*` suites or anything against the shared docker-compose
 stack (`clean:redis`, `test:integration:real*`): CI does that, and the stack is shared. CI's
