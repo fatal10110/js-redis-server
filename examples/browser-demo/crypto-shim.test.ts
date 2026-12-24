@@ -84,10 +84,10 @@ describe('crypto shim sha256', () => {
   })
 
   test('hashes strings as UTF-8 and concatenates updates, like Node', () => {
-    const password = 'pässwörd ✓'
+    const text = 'héllo wörld ✓'
     assert.strictEqual(
-      shim.createHash('sha256').update(password).digest('hex'),
-      nodeSha256(password),
+      shim.createHash('sha256').update(text).digest('hex'),
+      nodeSha256(text),
     )
     assert.strictEqual(
       createHash('sha256').update('ab').update(Buffer.from('c')).digest('hex'),
