@@ -1,4 +1,5 @@
 import type { Int64 } from '../../core/int64'
+import { isEmptyCollection } from '../database'
 import type { RedisFunctionLibrary } from '../function-registry'
 import { accessFrequency, idleSeconds, newKeyAccess } from '../key-access'
 import type { RedisServerState } from '../server-state'
@@ -30,7 +31,10 @@ export type RdbFile = {
   readonly functions: readonly RedisFunctionLibrary[]
 }
 
-/** `rdbSave()`: the contents of `server`, expired keys included. */
+/**
+ * `rdbSave()`: the contents of `server`, expired keys included. An empty hash
+ * (Valkey's HSETEX can leave one) is left out: loading the file skips it.
+ */
 export function saveRdbFile(
   server: RedisServerState,
   limits: EncodingLimits,
@@ -40,17 +44,20 @@ export function saveRdbFile(
   const now = server.clock.now()
   return {
     databases: server.databases.map(database =>
-      database.storedEntries().map(({ key, value, expiresAt, access }) => ({
-        key: Buffer.from(key),
-        value: serializeValue(value, format, now, limits),
-        expiresAt,
-        ...(maxMemoryPolicy.endsWith('-lru') && {
-          idle: idleSeconds(access, now),
-        }),
-        ...(maxMemoryPolicy.endsWith('-lfu') && {
-          frequency: accessFrequency(access, now),
-        }),
-      })),
+      database
+        .storedEntries()
+        .filter(({ value }) => !isEmptyCollection(value))
+        .map(({ key, value, expiresAt, access }) => ({
+          key: Buffer.from(key),
+          value: serializeValue(value, format, now, limits),
+          expiresAt,
+          ...(maxMemoryPolicy.endsWith('-lru') && {
+            idle: idleSeconds(access, now),
+          }),
+          ...(maxMemoryPolicy.endsWith('-lfu') && {
+            frequency: accessFrequency(access, now),
+          }),
+        })),
     ),
     functions: server.functionRegistry.list(),
   }

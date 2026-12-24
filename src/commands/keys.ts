@@ -23,7 +23,13 @@ import {
 import { aclReadsEveryKey } from '../core/acl-check'
 import { sortGetKeys, sortRoGetKeys } from '../core/key-specs'
 import { assertSortPatternAllowed } from '../core/sort-cluster-guard'
-import type { ExpirationState, RedisDatabase } from '../state'
+import type {
+  ExpirationState,
+  RedisDatabase,
+  RedisDataValue,
+  StoredView,
+} from '../state'
+import { isEmptyCollection } from '../state/database'
 import { builtList } from '../state/list-encoding'
 import { listEncodingRules } from './lists/helpers'
 import {
@@ -444,6 +450,17 @@ export const pexpireatCommand = defineCommand({
   },
 })
 
+/**
+ * `db` for writing `value` to another key. The replicas do not have an empty
+ * hash (`RedisDatabase.addEmptyHash`), so there the command does nothing.
+ */
+function carrying(
+  db: RedisDatabase,
+  value: StoredView<RedisDataValue>,
+): RedisDatabase {
+  return isEmptyCollection(value) ? db.unpropagated() : db
+}
+
 export const renameCommand = defineCommand({
   name: 'rename',
   notifyEvent: 'rename_to',
@@ -469,9 +486,10 @@ export const renameCommand = defineCommand({
     // deleting the source (`rename_from`), then announces `rename_to`; an
     // existing destination is deleted and added again, so it is `new` too.
     ctx.db.getType(args.newKey)
-    ctx.db.announceNew(args.newKey)
-    ctx.db.delete(args.key)
-    ctx.db.set(args.newKey, value, { expiresAt, announceNew: false })
+    const db = carrying(ctx.db, value)
+    db.announceNew(args.newKey)
+    db.delete(args.key)
+    db.set(args.newKey, value, { expiresAt, announceNew: false })
 
     return ok()
   },
@@ -498,9 +516,10 @@ export const renamenxCommand = defineCommand({
     // Real Redis adds the destination (`new`) before deleting the source
     // (`rename_from`), then announces `rename_to`; an existing destination
     // is deleted and added again, so it is `new` too.
-    ctx.db.announceNew(args.newKey)
-    ctx.db.delete(args.key)
-    ctx.db.set(args.newKey, value, { expiresAt, announceNew: false })
+    const db = carrying(ctx.db, value)
+    db.announceNew(args.newKey)
+    db.delete(args.key)
+    db.set(args.newKey, value, { expiresAt, announceNew: false })
 
     return integer(1)
   },
@@ -554,9 +573,12 @@ export const moveCommand = defineCommand({
 
     // `new` on the target, move_from on the source, then move_to on the
     // target (#445).
-    const target = targetDb.withOrigin(moveCommand, ctx.session)
+    const target = carrying(
+      targetDb.withOrigin(moveCommand, ctx.session),
+      value,
+    )
     target.announceNew(args.key)
-    ctx.db.delete(args.key)
+    carrying(ctx.db, value).delete(args.key)
     target.set(args.key, value, { expiresAt, announceNew: false })
 
     return integer(1)
@@ -659,7 +681,7 @@ export const copyCommand = defineCommand({
     // REPLACE deletes an existing destination and adds it again, so the
     // destination is announced `new` either way. The copy of a small integer
     // is no shared object (`dupStringObject()`).
-    targetDb.set(
+    carrying(targetDb, value).set(
       destination,
       value.type === 'string' ? { ...value, unshared: true } : value,
       { expiresAt, announceNew: true },

@@ -1014,9 +1014,6 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // t_hash.c:2788, 3883). Probed on redis-server 7.4.4, 8.0.0 and valkey-server
   // 9.0.0, like the next one (#780).
   'hash.field-args-first': { valkey: '9.0.0' },
-  // HSETEX with a time already past replies 1 only when it deleted as many
-  // fields as it was given (valkey@9.0.0 t_hash.c:1320); Redis replies 1.
-  'hsetex.reply-counts-deletions': { valkey: '9.0.0' },
   // MONITOR never shows a command CLIENT PAUSE postponed, once it runs
   // (`CMD_CALL_REPROCESSING`, redis@7.2.0 server.c:3837, 4159, 3580; absent in
   // 7.0.15), until `call()` checks `CLIENT_REEXECUTING_COMMAND` instead, set
@@ -1289,4 +1286,10 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   'info.acl-access-denied-tls-cert': { valkey: '9.0.0' },
   // `redis.acl_check_cmd` in scripts (redis@7.0.15 script_lua.c:1127).
   'acl.check-cmd': { redis: '7.0.0', valkey: '7.2.0' },
+  // Hash fields given a time already past are expired, not deleted: one
+  // `hexpired`, not an `hdel` (valkey@9.0.0 t_hash.c:1287, 1478, 1701), and
+  // HSETEX sets nothing first (:1256). Redis announces `hdel`, HSETEX `hset`
+  // before it. Probed on redis-server 7.4.4, 8.0.0 and valkey-server 9.0.0
+  // (#780, #808).
+  'hash.past-time-expires': { valkey: '9.0.0' },
 }

@@ -214,7 +214,6 @@ export type FeatureId =
   | 'client.pending-close-ignores-pushes'
   | 'reset.no-auth'
   | 'hash.field-args-first'
-  | 'hsetex.reply-counts-deletions'
   | 'monitor.skips-postponed'
   | 'monitor.skips-postponed-fixed'
   | 'object.embedded-key'
@@ -283,6 +282,7 @@ export type FeatureId =
   | 'help.debug-drop-all-packets'
   | 'help.debug-enforce-reply-list'
   | 'help.debug-enforce-reply-list-unindented'
+  | 'hash.past-time-expires'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor
