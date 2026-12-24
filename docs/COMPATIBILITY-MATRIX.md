@@ -129,6 +129,7 @@ One row per `FeatureId`. A gate that is `-` everywhere is met only by a custom
 | Feature id | redis-6.2 | redis-7.0 | redis-7.2 | redis-7.4 | redis-8.0 | valkey-8.0 | valkey-9.0 | Issue |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `acl.cat-name-limit` | - | yes | yes | yes | yes | yes | yes | [#343](https://github.com/fatal10110/js-redis-server/issues/343) |
+| `acl.check-cmd` | - | yes | yes | yes | yes | yes | yes | [#866](https://github.com/fatal10110/js-redis-server/issues/866) |
 | `acl.commandlog` | - | - | - | - | - | - | yes | [#342](https://github.com/fatal10110/js-redis-server/issues/342) |
 | `acl.default-resetchannels` | - | yes | yes | yes | yes | yes | yes | [#342](https://github.com/fatal10110/js-redis-server/issues/342) |
 | `acl.default-sanitize-payload` | - | - | yes | yes | yes | yes | yes | [#342](https://github.com/fatal10110/js-redis-server/issues/342) |
@@ -274,6 +275,8 @@ One row per `FeatureId`. A gate that is `-` everywhere is met only by a custom
 | `hscan.novalues` | - | - | - | yes | yes | yes | yes | [#298](https://github.com/fatal10110/js-redis-server/issues/298) |
 | `hsetex.extended-args` | - | - | - | - | - | - | yes | [#651](https://github.com/fatal10110/js-redis-server/issues/651) |
 | `hyperloglog.overflow-check` | - | - | - | - | - | - | yes | [#664](https://github.com/fatal10110/js-redis-server/issues/664) |
+| `info.acl-access-denied` | - | - | yes | yes | yes | yes | yes | [#866](https://github.com/fatal10110/js-redis-server/issues/866) |
+| `info.acl-access-denied-tls-cert` | - | - | - | - | - | - | yes | [#866](https://github.com/fatal10110/js-redis-server/issues/866) |
 | `info.blocked-failures-counted` | - | yes | yes | yes | yes | yes | yes | [#725](https://github.com/fatal10110/js-redis-server/issues/725) |
 | `info.errorstats-disabled-when-full` | - | - | - | yes | yes | - | - | [#725](https://github.com/fatal10110/js-redis-server/issues/725) |
 | `info.errorstats-overflow` | - | - | - | - | - | yes | yes | [#725](https://github.com/fatal10110/js-redis-server/issues/725) |

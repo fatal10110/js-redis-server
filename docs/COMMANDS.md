@@ -140,6 +140,7 @@ unknown-command error.
     - `connected_clients`, `maxclients`, `rejected_connections`, `maxmemory`, `maxmemory_human` and `maxmemory_policy` follow the server and its configuration
     - `blocked_clients` counts the clients parked in a blocking command (`BLPOP`, `XREAD BLOCK`, ...)
     - `total_connections_received`, `total_commands_processed`, `expired_keys`, `keyspace_hits`, `keyspace_misses` and `total_error_replies` count as the profile's real server does, until `CONFIG RESETSTAT`; nothing is ever evicted, so `evicted_keys` stays 0
+    - `acl_access_denied_auth`, `_cmd`, `_key` and `_channel` (Redis 7.2+, Valkey) count the logins, commands, keys and channels ACL rules refused since the start; `CONFIG RESETSTAT` and `ACL LOG RESET` keep them. `acl_access_denied_tls_cert` (Valkey 9.0) stays 0
     - each keyspace line counts the keys with a TTL (`expires`) and gives their exact mean remaining TTL in milliseconds (`avg_ttl`; real Redis reports a sampled estimate that starts at 0), plus the hashes with field TTLs as `subexpiry` on Redis 7.4+ / `keys_with_volatile_items` on Valkey 9.0
   - [x] On RESP3 the reply is a `txt` verbatim string (`=<len>\r\ntxt:...`), as on every real version
   - [x] `commandstats`, `errorstats`, `latencystats` (7.0+) - one line per command or error code since the last `CONFIG RESETSTAT`; a subcommand has its own line from 7.0 (`cmdstat_config|get`). The times are this server's, and the percentiles always 50, 99 and 99.9. Known difference: when a script answers `redis.error_reply()` with the exact text of an error `redis.pcall` gave it, real Redis counts a second error and this server does not
@@ -744,6 +745,11 @@ flags are enforced inside `redis.call`/`redis.pcall`. Whether a command is
 the blocking pops run there without blocking from 7.2 (see
 [List Commands](#6-list-commands)).
 
+From 7.0 (and on Valkey) `redis.acl_check_cmd(command [, arg ...])` tells a
+script whether the user running it may make a call, without making it. It
+checks neither the number of arguments nor `noscript`, and a refusal is neither
+logged nor counted.
+
 Redis 6.2 cannot convert a verbatim reply (`INFO`, `LOLWUT`, `MEMORY DOCTOR`,
 `CLUSTER INFO`, ...) for a script that called `redis.setresp(3)`: the call
 returns the function that was called, `redis.call` or `redis.pcall` itself. On
@@ -960,6 +966,10 @@ is checked again when it goes on, and from 7.2 a blocked one when a key wakes
 it. Rules cover commands, categories,
 subcommands and first arguments, keys (`~`, and from 7.0 `%R~` / `%W~`),
 channels (`&`), passwords and, from 7.0, `(...)` selectors.
+
+`CONFIG SET acl-pubsub-default allchannels|resetchannels` decides whether a new
+or reset user, and a new selector, starts with every channel or none. The
+default is `allchannels` on 6.2 and `resetchannels` from 7.0.
 
 `requirepass` is the password of the `default` user. `ACL SETUSER default`
 changes who can log in, but not what `CONFIG GET requirepass` answers. Before

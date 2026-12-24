@@ -1278,6 +1278,14 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // :511), whose second line lost its indent in 8.1.1.
   'help.debug-enforce-reply-list': { valkey: ['7.2.9', '8.0.3', '8.1.1'] },
   'help.debug-enforce-reply-list-unindented': { valkey: '8.1.1' },
+  // ACL leftovers (#866), probed on redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4,
+  // 8.0.0 and valkey-server 8.0.0, 9.0.0. INFO's `acl_access_denied_auth`,
+  // `_cmd`, `_key` and `_channel` (redis@7.2.0 server.c:5358; not in 7.0.15).
+  'info.acl-access-denied': { redis: '7.2.0', valkey: '7.2.0' },
+  // And `_tls_cert` (valkey@9.0.0 server.c:5696; not in 8.1.0).
+  'info.acl-access-denied-tls-cert': { valkey: '9.0.0' },
+  // `redis.acl_check_cmd` in scripts (redis@7.0.15 script_lua.c:1127).
+  'acl.check-cmd': { redis: '7.0.0', valkey: '7.2.0' },
   // Hash fields given a time already past are expired, not deleted: one
   // `hexpired`, not an `hdel` (valkey@9.0.0 t_hash.c:1287, 1478, 1701), and
   // HSETEX sets nothing first (:1256). Redis announces `hdel`, HSETEX `hset`

@@ -366,6 +366,7 @@ function intKind(
 }
 
 // The enum lists in their config.c order, which the failure detail lists.
+const ACL_PUBSUB_DEFAULTS = ['allchannels', 'resetchannels'] as const
 const APPENDFSYNC_VALUES = ['everysec', 'always', 'no'] as const
 const LOGLEVELS = ['debug', 'verbose', 'notice', 'warning'] as const
 const MAXMEMORY_POLICIES = [
@@ -383,13 +384,24 @@ const MAXMEMORY_POLICIES = [
  * The parameters the mock knows, with the real servers' defaults and types
  * (redis 6.2.14 .. 8.0.0 and valkey 8.0.0 / 9.0.0 config.c). Only CONFIG GET
  * and CONFIG SET read them; `set-max-intset-entries`, `hll-sparse-max-bytes`,
- * `notify-keyspace-events`, `proto-max-bulk-len`, `maxclients` and
- * `acllog-max-len` also drive behavior, `requirepass` decides who must AUTH,
+ * `notify-keyspace-events`, `proto-max-bulk-len`, `maxclients`,
+ * `acllog-max-len` and `acl-pubsub-default` also drive behavior, `requirepass`
+ * decides who must AUTH,
  * `port` moves the listener, HELLO reports `availability-zone`, and INFO
  * prints the `maxmemory` ones. Names outside the table are unknown, as they
  * would be to a real server without them.
  */
 const CONFIG_PARAMS: readonly ConfigParam[] = [
+  {
+    name: 'acl-pubsub-default',
+    defaultValue: 'resetchannels',
+    kind: { type: 'enum', values: () => ACL_PUBSUB_DEFAULTS },
+    current: server =>
+      server.acl.allChannelsByDefault ? 'allchannels' : 'resetchannels',
+    apply: (server, value) => {
+      server.acl.allChannelsByDefault = value === 'allchannels'
+    },
+  },
   // Set at startup only, and this server takes no ACL file: ACL SAVE and LOAD
   // answer as a server without one.
   { name: 'aclfile', defaultValue: '', kind: STRING, immutable: true },
