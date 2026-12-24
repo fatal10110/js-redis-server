@@ -69,7 +69,8 @@ as on a real server. `nodes[i].id` of a cluster handle or mock is the id that
 CLUSTER subcommand:
 
 ```typescript
-const [source, target] = cluster.nodes
+const [source, target] = cluster.nodes // the first master owns slot 3300
+const client = new Redis(source.port, source.host) // ioredis
 await client.cluster('SETSLOT', 3300, 'MIGRATING', target.id)
 ```
 
