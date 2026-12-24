@@ -1,5 +1,4 @@
 import type { CompatibilityProfile } from '../../src/core/compatibility'
-import { commandName } from './masks'
 
 export type Difference = {
   testCase: string
@@ -44,9 +43,6 @@ export type KnownDifference = {
   matches(difference: Difference): boolean
 }
 
-const runs = ({ commands }: Difference, pattern: RegExp) =>
-  commands.some(args => pattern.test(commandName(args)))
-
 const isError = (reply: string) => /^-[A-Z]+ /.test(reply)
 
 export const KNOWN_DIFFERENCES: readonly KnownDifference[] = [
@@ -60,15 +56,6 @@ export const KNOWN_DIFFERENCES: readonly KnownDifference[] = [
       real.includes('@err_handler_def:') &&
       isError(mock) &&
       mock.includes('@user_script:'),
-  },
-  {
-    issue: 871,
-    what: 'SET IFEQ',
-    profiles: ['valkey-9.0'],
-    matches: it =>
-      runs(it, /^SET$/) &&
-      it.args.some(arg => /^ifeq$/i.test(arg)) &&
-      it.mock === '-ERR syntax error',
   },
 ]
 

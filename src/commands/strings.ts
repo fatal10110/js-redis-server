@@ -69,6 +69,8 @@ type SetArgs = {
   key: Buffer
   value: Buffer
   condition?: SetCondition
+  /** IFEQ: set only a key that holds this string. */
+  ifEqual?: Buffer
   expire?: ExpireOption
   keepTtl?: boolean
   get?: boolean
@@ -108,6 +110,13 @@ export const setCommand = defineCommand({
 
     if (args.condition === 'XX' && existingType === null) {
       return args.get ? bulk(null) : RedisResult.nil()
+    }
+
+    if (args.ifEqual) {
+      const current = ensureStringOrMissing(ctx.db, args.key)
+      if (current === null || !current.equals(args.ifEqual)) {
+        return args.get ? bulk(oldValue) : RedisResult.nil()
+      }
     }
 
     // Valkey 8.0+ never writes a key whose deadline is already past: it
@@ -602,18 +611,28 @@ function createSetSchema(): CommandSchema<SetArgs> {
       }
 
       // Only conflicting options exclude each other: an option given again is
-      // accepted, and its last value wins.
+      // accepted, and its last value wins. IFEQ alone is refused twice.
       let cursor = index + 2
       while (cursor < input.length) {
         const option = asciiUpperCase(input[cursor]!.toString())
 
         if (option === 'NX' || option === 'XX') {
-          if (args.condition && args.condition !== option) {
+          if (args.ifEqual || (args.condition && args.condition !== option)) {
             throw errors.syntax()
           }
 
           args.condition = option
           cursor += 1
+          continue
+        }
+
+        if (option === 'IFEQ' && ctx.profile.has('set.ifeq')) {
+          if (args.ifEqual || args.condition) {
+            throw errors.syntax()
+          }
+
+          args.ifEqual = requireNextOptionValue(input, cursor + 1)
+          cursor += 2
           continue
         }
 
