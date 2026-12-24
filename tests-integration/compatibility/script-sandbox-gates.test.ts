@@ -236,15 +236,11 @@ describe(
       }
     })
 
-    // KNOWN GAP: on 6.2 `redis.replicate_commands()` returns false (`$-1`)
-    // once the script has written, since it can no longer switch to effects
-    // replication. The stub always returns true.
+    // Once the script has written, 6.2 can no longer switch to effects
+    // replication.
     test(
       'replicate_commands() after a write on 6.2',
-      {
-        skip: !legacy && '6.2 only',
-        todo: 'static redis.* stubs (#540, fatal10110/lua-redis-wasm#104)',
-      },
+      { skip: !legacy && '6.2 only' },
       async () => {
         const key = `sandbox:${randomKey()}`
         assert.strictEqual(
@@ -325,16 +321,11 @@ describe(
       },
     )
 
-    // KNOWN GAP: 6.2's error handler concatenates the error value, so a
-    // non-string one makes the handler itself fail, at its own position. The
-    // engine's redis-6.2 model reports the value instead (`@user_script:1:
-    // nil`, `... WRONGTYPE x`).
+    // 6.2's error handler concatenates the error value, so a non-string one
+    // makes the handler itself fail, at its own position.
     test(
       'error() with no value, nil or a table on 6.2',
-      {
-        skip: !legacy && '6.2 only',
-        todo: '6.2 error handler failure (#540, fatal10110/lua-redis-wasm#102)',
-      },
+      { skip: !legacy && '6.2 only' },
       async () => {
         const cases: Array<[string, string]> = [
           ['error()', 'nil'],

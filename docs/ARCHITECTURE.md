@@ -1010,10 +1010,11 @@ The engine is created with the Lua profile closest to the server's
 compatibility profile (`toLuaCompat`), which picks the sandbox (`print`, `os`,
 the `server` alias), the error model and the version-specific wording, and
 with the `redis.*` members the engine leaves to the host (`luaRedisProps`:
-`REPL_*`, `set_repl`, `replicate_commands`, `REDIS_VERSION`, Valkey's
-`VALKEY_VERSION`, ...; `acl_check_cmd` calls back into the runtime). The engine hands every script-aborting error back with
-metadata (`line`, `sha`, and a `kind` for its own errors, `compile` for a
-script that is not valid Lua); [`renderScriptError`](../src/core/lua-runtime.ts)
+`REPL_*`, `REDIS_VERSION`, Valkey's `VALKEY_VERSION`, ...; `set_repl`,
+`replicate_commands` and `acl_check_cmd` call back into the runtime). The
+engine hands every script-aborting error back with metadata (`line`, `sha`, a
+`kind` for its own errors, `compile` for a script that is not valid Lua, and a
+`source` when 6.2's error handler itself failed); [`renderScriptError`](../src/core/lua-runtime.ts)
 turns it into the profile's wire form. The host callback also receives the
 calling Lua frame, which Redis 6.2's script-level rejections name
 (`@user_script: <line>: `). What a 6.2 script `print`s goes to stderr

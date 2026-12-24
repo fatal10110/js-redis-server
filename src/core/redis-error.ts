@@ -670,6 +670,23 @@ export const errors = Object.freeze({
       `Invalid command passed to ${profile?.has('script.unknown-command-valkey-wording') ? 'server' : 'redis'}.acl_check_cmd()`,
     ),
   /**
+   * `redis.set_repl()` without exactly one argument, which is what it always
+   * took (redis@7.0.15:src/script_lua.c:1113, 7.2.0:1107,
+   * valkey@8.0.0:src/script_lua.c:1086).
+   */
+  scriptSetReplArity: (profile?: CompatibilityProfile) =>
+    new RedisCommandError(
+      profile?.has('script.unknown-command-valkey-wording')
+        ? 'server.set_repl() requires one argument.'
+        : profile?.has('script.set-repl-one-argument')
+          ? 'redis.set_repl() requires one argument.'
+          : 'redis.set_repl() requires two arguments.',
+    ),
+  scriptSetReplFlags: () =>
+    new RedisCommandError(
+      'Invalid replication flags. Use REPL_AOF, REPL_REPLICA, REPL_ALL or REPL_NONE.',
+    ),
+  /**
    * A script's call that fails the command-table arity check (7.0+; 6.2 has
    * its own wording, see `scriptRejection` in lua-runtime.ts). Valkey 8.0+
    * drops the product name.

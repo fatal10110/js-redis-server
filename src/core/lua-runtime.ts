@@ -1,11 +1,11 @@
 import { deferredLength } from './deferred-length'
 import {
-  load,
+  LuaEngine,
   WasmFault,
+  type CompatOverrides,
   type CompatProfile,
+  type EngineOptions,
   type LoadOptions,
-  type LuaEngine,
-  type LuaWasmModule,
   type RedisCallContext,
   type RedisPropArg,
   type RedisProps,
@@ -24,7 +24,11 @@ import type { CommandDefinition, CommandPlan } from './command-definition'
 import { rawCommandKeys } from './key-specs'
 import { failsTableArity, lookupTableArity } from './command-arity'
 import { countRefusal } from './command-stats-accounting'
-import { formatRedisDouble, type DoubleFormatProfile } from './double-format'
+import {
+  formatRedisDouble,
+  formatScriptNumber,
+  type DoubleFormatProfile,
+} from './double-format'
 import {
   errorReplyBytes,
   RedisCommandError,
@@ -70,7 +74,7 @@ type LuaHostState = {
   resp: RespVersion
   /** The keys the running script declared. */
   keys: readonly Buffer[]
-  /** What the running script has written, as 6.2's `ACL LOG` tells. */
+  /** What the running script has written, as 6.2 tells. */
   writes: ScriptWrites
 }
 
@@ -78,10 +82,23 @@ type LuaHostState = {
  * 6.2 replicates a script's effects in a MULTI, opened by the first call that
  * runs once a write got past the ACL and replica checks, whether or not it
  * changed anything (`lua_write_dirty` and CLIENT_MULTI,
- * redis@6.2.14:src/scripting.c:796,832-843). `redis.set_repl(REPL_NONE)`
- * holds it back there; the engine does not tell the host about that call.
+ * redis@6.2.14:src/scripting.c:796,832-843), but not while
+ * `redis.set_repl(REPL_NONE)` holds (`replicated`). `ACL LOG` tells the MULTI,
+ * and `redis.replicate_commands()` the write.
  */
-type ScriptWrites = { dirty: boolean; inMulti: boolean }
+type ScriptWrites = { dirty: boolean; inMulti: boolean; replicated: boolean }
+
+const noWrites = (): ScriptWrites => ({
+  dirty: false,
+  inMulti: false,
+  replicated: true,
+})
+
+/**
+ * Which function a script called: `redis.call` raises the error a command
+ * replies, `redis.pcall` returns it.
+ */
+type ScriptCallKind = 'call' | 'pcall'
 
 export type LuaReplyValue = ReplyValue
 
@@ -101,9 +118,8 @@ export class RedisLuaRuntime {
     database: { selected: null },
     resp: 2,
     keys: [],
-    writes: { dirty: false, inMulti: false },
+    writes: noWrites(),
   }
-  private readonly engine: LuaEngine
   private broken = false
   /** Run before each script, see the constructor. */
   private readonly scriptSeeding: Buffer | undefined
@@ -115,15 +131,11 @@ export class RedisLuaRuntime {
    * `reseeds` is set, as Redis 6.2 starts it with 0; else once, and scripts go
    * on with it. The engine must not reseed by itself then.
    */
-  constructor(module: LuaWasmModule, randomSeed?: number, reseeds = false) {
-    this.engine = module.create({
-      redisCall: (args, call) => this.callFromScript(args, call),
-      redisPcall: (args, call) => this.callFromScript(args, call),
-      log: () => {},
-      onSetResp: version => {
-        this.hostState.resp = version
-      },
-    })
+  constructor(
+    private readonly engine: LuaEngine,
+    randomSeed?: number,
+    reseeds = false,
+  ) {
     if (randomSeed === undefined) return
     // Lua takes the seed as a signed int.
     const seeding = Buffer.from(`math.randomseed(${randomSeed | 0})`)
@@ -167,7 +179,7 @@ export class RedisLuaRuntime {
     this.hostState.database = { selected: null }
     this.hostState.resp = 2
     this.hostState.keys = keys
-    this.hostState.writes = { dirty: false, inMulti: false }
+    this.hostState.writes = noWrites()
 
     try {
       return this.guard(() => {
@@ -313,23 +325,72 @@ export class RedisLuaRuntime {
     }
   }
 
-  /** {@link runRedisCommand}, noting its error as one INFO has counted. */
-  private callFromScript(
+  /** `redis.setresp()`: the protocol the script's replies take from now on. */
+  setResp(version: RespVersion): void {
+    this.hostState.resp = version
+  }
+
+  /**
+   * `redis.call()` and `redis.pcall()`: {@link runRedisCommand}, noting its
+   * errors as ones INFO has counted.
+   */
+  callFromScript(
+    kind: ScriptCallKind,
     args: Buffer[],
     call: RedisCallContext | undefined,
   ): ReplyValue {
-    const reply = this.runRedisCommand(args, call)
+    const reply = this.runRedisCommand(kind, args, call)
     const server = this.hostState.ctx?.server
     // A call without a command fails before Redis would count it.
     if (
       args.length > 0 &&
-      isErrorReply(reply) &&
       server?.profile.has('info.script-refusals-counted')
     ) {
-      const { code, err } = reply
-      server.stats.scriptErrors.add(code ? `${code} ${err}` : err.toString())
+      for (const item of Array.isArray(reply) ? reply : [reply]) {
+        if (!isErrorReply(item)) continue
+        const { code, err } = item
+        server.stats.scriptErrors.add(code ? `${code} ${err}` : err.toString())
+      }
     }
     return reply
+  }
+
+  /**
+   * `redis.set_repl()`: checks its argument, the flags `lua_tonumber` reads as
+   * a C int, and returns nothing (redis@7.2.4:src/script_lua.c:1097-1119).
+   * The engine adds the `ERR` its errors have from 7.0.
+   */
+  setRepl(args: readonly RedisPropArg[]): ReplyValue | undefined {
+    const ctx = this.hostState.ctx
+    if (!ctx) {
+      throw new Error('ERR Lua runtime is not initialized')
+    }
+
+    if (args.length !== 1) {
+      return {
+        err: errorReplyBytes(errors.scriptSetReplArity(ctx.server.profile)),
+      }
+    }
+    const flags = Math.trunc(luaToNumber(args[0]))
+    // Written so that NaN, which C casts to INT_MIN, fails too.
+    if (!(flags >= REPL_NONE && flags <= REPL_ALL)) {
+      return { err: errorReplyBytes(errors.scriptSetReplFlags()) }
+    }
+    this.hostState.writes.replicated = flags !== REPL_NONE
+    return undefined
+  }
+
+  /**
+   * `redis.replicate_commands()`: on 6.2 false once the script has written, as
+   * it could not switch to effects replication any more
+   * (redis@6.2.14:src/scripting.c:1002-1013).
+   */
+  replicateCommands(): boolean {
+    const { ctx, writes } = this.hostState
+    return (
+      !writes.dirty ||
+      ctx?.server.profile.has('script.replicate-commands-always-true') === true
+    )
   }
 
   /**
@@ -352,7 +413,7 @@ export class RedisLuaRuntime {
     const argv: Buffer[] = []
     for (const arg of args) {
       if (typeof arg === 'number') {
-        argv.push(Buffer.from(formatRedisDouble(arg, profile)))
+        argv.push(Buffer.from(formatScriptNumber(arg, profile)))
       } else if (Buffer.isBuffer(arg)) {
         argv.push(arg)
       } else {
@@ -374,11 +435,13 @@ export class RedisLuaRuntime {
     return aclDenial(ctx.session.user, call, profile) === undefined
   }
 
-  // Host callback for redis.call()/redis.pcall(). Both modes share the same
+  // Host callback for redis.call()/redis.pcall(). Both kinds share the same
   // dispatch: the engine decides whether an error aborts the script (call) or is
   // returned as a value (pcall) and decorates it with the script sha accordingly.
+  // Only an error inside an array takes the kind, see `redisValueToLuaReply`.
   // `call` is the calling Lua frame, which 6.2's rejections name.
   private runRedisCommand(
+    kind: ScriptCallKind,
     args: Buffer[],
     call: RedisCallContext | undefined,
   ): ReplyValue {
@@ -528,10 +591,10 @@ export class RedisLuaRuntime {
     ) {
       writes.dirty = true
     }
-    if (writes.dirty && !rejection) writes.inMulti = true
+    if (writes.dirty && writes.replicated && !rejection) writes.inMulti = true
     return (
       rejection ??
-      redisValueToLuaReply(result.value, this.hostState.resp, profile)
+      redisValueToLuaReply(result.value, this.hostState.resp, profile, kind)
     )
   }
 }
@@ -663,8 +726,7 @@ function createLuaCallContext(
 
 // Each RedisLuaRuntime gets its own WASM instance + LuaEngine + hostState
 // (lua-redis-wasm compiles the WebAssembly module once per process; every
-// load() after the first only instantiates it). A LuaWasmModule is single-use
-// (module.create() consumes it), so it cannot be shared between engines.
+// engine after the first only instantiates it).
 // Scoping a runtime per RedisServerState (see RedisServerState.getLuaRuntime)
 // keeps each logical node's script re-entrancy guard isolated, so concurrent
 // EVALs on independent server/cluster nodes never collide (issue #130).
@@ -712,23 +774,32 @@ export async function createRedisLuaRuntime(
   instructionLimit?: number,
   randomSeed?: number,
 ): Promise<RedisLuaRuntime> {
-  // load() awaits WebAssembly compilation and instantiation, which V8 runs on
-  // its worker threads and which hold nothing in the event loop. A caller with
-  // no socket open (the in-memory client, the client mocks) then empties the
-  // loop, and Node drains its platform tasks with a blocking wait. When a
-  // concurrent Maglev compile is at that moment waiting for the main thread to
-  // run a GC, both sides wait forever (nodejs/node#54918; seen on Node 22.6,
-  // #541 and #454). A referenced timer keeps the loop alive, so Node keeps
-  // polling instead of entering that drain until the engine has loaded.
+  // LuaEngine.create() awaits WebAssembly compilation and instantiation, which
+  // V8 runs on its worker threads and which hold nothing in the event loop. A
+  // caller with no socket open (the in-memory client, the client mocks) then
+  // empties the loop, and Node drains its platform tasks with a blocking wait.
+  // When a concurrent Maglev compile is at that moment waiting for the main
+  // thread to run a GC, both sides wait forever (nodejs/node#54918; seen on
+  // Node 22.6, #541 and #454). A referenced timer keeps the loop alive, so Node
+  // keeps polling instead of entering that drain until the engine has loaded.
   const keepAlive = setTimeout(() => {}, KEEP_ALIVE_MS)
-  // Scripts only run once the runtime exists, so the members can call it.
+  // Scripts only run once the runtime exists, so the host can call it.
   let runtime: RedisLuaRuntime | undefined
   try {
-    const options: LoadOptions = {
+    const options: EngineOptions = {
       ...luaWasmLoadOptions,
       ...(profile ? toLuaCompat(profile) : {}),
+      host: {
+        redisCall: (args, call) => runtime!.callFromScript('call', args, call),
+        redisPcall: (args, call) =>
+          runtime!.callFromScript('pcall', args, call),
+        log: () => {},
+        onSetResp: version => runtime!.setResp(version),
+      },
       redisProps: {
         ...luaRedisProps(profile),
+        set_repl: { call: args => runtime!.setRepl(args) },
+        replicate_commands: { call: () => runtime!.replicateCommands() },
         ...(profile?.has('acl.check-cmd') && {
           acl_check_cmd: {
             call: (args: RedisPropArg[]) => runtime!.aclCheckCmd(args),
@@ -750,10 +821,10 @@ export async function createRedisLuaRuntime(
       options.compat = { ...options.compat, reseedRandom: false }
     }
     const hasPrint = options.compat?.print ?? options.profile === 'redis-6.2'
-    const module = await (hasPrint
-      ? withPrintOnStderr(() => load(options))
-      : load(options))
-    runtime = new RedisLuaRuntime(module, randomSeed, reseeds)
+    const engine = await (hasPrint
+      ? withPrintOnStderr(() => LuaEngine.create(options))
+      : LuaEngine.create(options))
+    runtime = new RedisLuaRuntime(engine, randomSeed, reseeds)
     return runtime
   } finally {
     clearTimeout(keepAlive)
@@ -769,7 +840,7 @@ const printRedirects = new Map<typeof console.log, number>()
  * stdout of the process under test, which under `node --test` carries the
  * runner's events (#784).
  *
- * The engine (lua-redis-wasm 2.1.0) has no hook for it, and a script's globals
+ * The engine (lua-redis-wasm 2.2.0) has no hook for it, and a script's globals
  * are read-only, so `print` cannot be replaced from Lua either. Its Emscripten
  * glue prints with `console.log.bind(console)`, taken once while the module
  * loads, so only `bind` is replaced, and only until then: `console.log` itself
@@ -805,22 +876,29 @@ async function withPrintOnStderr<T>(run: () => Promise<T>): Promise<T> {
  * argument-type wording. Valkey 7.2 is a fork of Redis 7.2.4 and its scripts
  * behave like 7.2's (no `os`, `Invalid debug level.`, `redis.log()` and
  * `Lua redis lib ...` wording) except that it already has the `server` alias
- * (checked against valkey-server 7.2.14).
+ * (checked against valkey-server 7.2.14). The first 7.2 patches of both write
+ * no integer out in a number argument (`script.number-arg-integers`).
  */
 function toLuaCompat(
   profile: CompatibilityProfile,
 ): Pick<LoadOptions, 'profile' | 'compat'> {
   const [major, minor] = profile.version.split('.').map(n => parseInt(n, 10))
-  if (profile.flavor === 'valkey') {
-    if (major < 8) {
-      return {
-        profile: 'redis-7.2',
-        compat: { serverAlias: true, ...luaWasmLoadOptions.compat },
-      }
-    }
+  if (profile.flavor === 'valkey' && major >= 8) {
     return { profile: major < 9 ? 'valkey-8.0' : 'valkey-9.0' }
   }
-  return { profile: toRedisLuaProfile(major, minor) }
+  const engineProfile = toRedisLuaProfile(major, minor)
+  if (engineProfile !== 'redis-7.2') {
+    return { profile: engineProfile }
+  }
+  const compat: CompatOverrides = {}
+  if (profile.flavor === 'valkey') compat.serverAlias = true
+  if (!profile.has('script.number-arg-integers')) {
+    compat.numberArgFormat = 'shortest-no-int'
+  }
+  return {
+    profile: engineProfile,
+    compat: { ...compat, ...luaWasmLoadOptions.compat },
+  }
 }
 
 function toRedisLuaProfile(major: number, minor: number): CompatProfile {
@@ -833,30 +911,29 @@ function toRedisLuaProfile(major: number, minor: number): CompatProfile {
   return 'redis-8.0'
 }
 
+/** The flags of `redis.set_repl()`. */
+const REPL_NONE = 0
+const REPL_AOF = 1
+const REPL_REPLICA = 2
+const REPL_ALL = REPL_AOF | REPL_REPLICA
+
 /**
- * The version-specific `redis.*` members the engine leaves to the host. Every
- * version has the replication constants and `set_repl` /
- * `replicate_commands`, which only matter to a replica (a no-op and `true`
- * since 7.0, where scripts always replicate their effects), and the debugger
- * hooks, which do nothing outside a `SCRIPT DEBUG` session. 7.0 added
- * `REDIS_VERSION` / `REDIS_VERSION_NUM`; Valkey reports the Redis version it
- * forked from there (7.2.4, as its INFO does) and its own under
- * `VALKEY_VERSION` / `VALKEY_VERSION_NUM`, with `SERVER_NAME`. Values checked
- * against redis-server 6.2.24, 7.0.15, 7.2.16, 7.4.11, 8.0.6 and
- * valkey-server 7.2.14, 8.0.11, 9.0.6.
- *
- * The stubs ignore their arguments, so `set_repl`'s own argument errors are
- * not reproduced.
+ * The constant `redis.*` members the engine leaves to the host; those that
+ * call back are in {@link createRedisLuaRuntime}. Every version has the
+ * replication constants and the debugger hooks, which do nothing outside a
+ * `SCRIPT DEBUG` session. 7.0 added `REDIS_VERSION` / `REDIS_VERSION_NUM`;
+ * Valkey reports the Redis version it forked from there (7.2.4, as its INFO
+ * does) and its own under `VALKEY_VERSION` / `VALKEY_VERSION_NUM`, with
+ * `SERVER_NAME`. Values checked against redis-server 6.2.24, 7.0.15, 7.2.16,
+ * 7.4.11, 8.0.6 and valkey-server 7.2.14, 8.0.11, 9.0.6.
  */
 function luaRedisProps(profile?: CompatibilityProfile): RedisProps {
   const props: RedisProps = {
-    REPL_NONE: { value: 0 },
-    REPL_AOF: { value: 1 },
-    REPL_SLAVE: { value: 2 },
-    REPL_REPLICA: { value: 2 },
-    REPL_ALL: { value: 3 },
-    set_repl: { returns: null },
-    replicate_commands: { returns: true },
+    REPL_NONE: { value: REPL_NONE },
+    REPL_AOF: { value: REPL_AOF },
+    REPL_SLAVE: { value: REPL_REPLICA },
+    REPL_REPLICA: { value: REPL_REPLICA },
+    REPL_ALL: { value: REPL_ALL },
     breakpoint: { returns: false },
     debug: { returns: null },
   }
@@ -876,6 +953,19 @@ function luaRedisProps(profile?: CompatibilityProfile): RedisProps {
   return props
 }
 
+/**
+ * `lua_tonumber()`: a number, or a string that reads as one; anything else is
+ * 0. JavaScript also reads binary and octal literals, C also `inf` and `nan`.
+ */
+function luaToNumber(arg: RedisPropArg): number {
+  if (typeof arg === 'number') return arg
+  if (!Buffer.isBuffer(arg)) return 0
+  const text = arg.toString('latin1').trim()
+  if (/^[+-]?(inf|infinity|nan)$/i.test(text)) return NaN
+  if (/^0[bo]/i.test(text)) return 0
+  return Number(text) || 0
+}
+
 /** The version as Redis encodes `REDIS_VERSION_NUM`: one byte per part. */
 function luaVersionNum(version: string): number {
   const [major = 0, minor = 0, patch = 0] = version
@@ -889,7 +979,7 @@ function luaVersionNum(version: string): number {
  * `redisProtocolToLuaType` has no case for one there and pushes nothing
  * (redis@6.2.14:src/scripting.c:235-246), so Lua takes the function the script
  * called, `redis.call` or `redis.pcall`, as the call's result. The engine
- * (lua-redis-wasm 2.1.0) cannot hand a script a function, so it gets this
+ * (lua-redis-wasm 2.2.0) cannot hand a script a function, so it gets this
  * table, marked by a format no command sends and without the text, which 6.2
  * scripts cannot reach. {@link luaReplyToRedisValue} knows it by the mark and
  * answers the null a returned function is. The engine keeps a format of three
@@ -1001,7 +1091,9 @@ export function luaReplyToRedisValue(
  * user-facing prose, so the host owns the wording and the decoration:
  * `<error> script: <sha>, on @user_script:<line>.` from Redis 7.0 / Valkey 7.2,
  * `Error running script (call to f_<sha>): @user_script:<line>: <error>` before
- * that (`script.abort-error-suffix`), always with the `ERR` code.
+ * that (`script.abort-error-suffix`), always with the `ERR` code. An error
+ * value that is no string or number makes 6.2's error handler fail itself, and
+ * `meta.source` names that (`@err_handler_def`).
  *
  * A script that does not compile never ran, so it has neither decoration:
  * every version replies `-ERR Error compiling script (new function): <Lua's
@@ -1037,7 +1129,7 @@ export function renderScriptError(
     return value
   }
 
-  const { line, kind, name } = meta
+  const { line, kind, name, source = '@user_script' } = meta
   if (kind === 'compile') {
     return {
       err: Buffer.concat([
@@ -1075,7 +1167,7 @@ export function renderScriptError(
     return {
       err: Buffer.concat([
         Buffer.from(
-          `Error running script (call to f_${sha}): @user_script:${line}: `,
+          `Error running script (call to f_${sha}): ${source}:${line}: `,
         ),
         body,
       ]),
@@ -1175,14 +1267,18 @@ function isErrorReply(
  * At RESP2 a double reaches Lua as the text the served profile spells it
  * with (#451); without a profile, the default profile's spelling.
  *
+ * `kind` only matters to an error inside an array.
+ *
  * Exported for unit tests only.
  */
 export function redisValueToLuaReply(
   value: RedisValue,
   resp: RespVersion,
   profile?: DoubleFormatProfile,
+  kind: ScriptCallKind = 'call',
 ): ReplyValue {
-  const toLua = (item: RedisValue) => redisValueToLuaReply(item, resp, profile)
+  const toLua = (item: RedisValue) =>
+    redisValueToLuaReply(item, resp, profile, kind)
   if (resp === 3) {
     const typed = resp3TypedLuaReply(value, toLua, profile)
     if (typed !== undefined) {
@@ -1206,10 +1302,11 @@ export function redisValueToLuaReply(
     case 'verbatim':
       return value.value
     case 'array': {
-      // Real servers hand the script the array, and nothing raises. The engine
-      // raises for an error at any depth, even from `redis.pcall`, so the
-      // script gets the error itself (#540).
-      const error = value.items.find(item => item.kind === 'error')
+      // Real servers hand the script the array, and nothing raises. So does
+      // the engine for `redis.pcall`, but for `redis.call` it raises for an
+      // error at any depth, so the script gets the error itself (#540).
+      const error =
+        kind === 'call' && value.items.find(item => item.kind === 'error')
       return error ? toLua(error) : value.items.map(toLua)
     }
     case 'set':

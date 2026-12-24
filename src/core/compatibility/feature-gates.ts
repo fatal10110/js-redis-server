@@ -1311,4 +1311,18 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // config.c:3371). Probed on valkey 9.0.0 clusters of two to four nodes
   // (#845).
   'cluster.migrateslots': { valkey: '9.0.0' },
+  // A script's integer-valued number argument is written out, `1e15` as
+  // `1000000000000000` (`double2ll`, redis@7.2.5 script_lua.c:826,
+  // valkey@7.2.6 :827). 7.2 sends `1e+15` before; 6.2 and 7.0 use `%.17g`,
+  // which writes up to 17 digits. Probed on redis-server 7.0.15, 7.2.4, 7.2.5
+  // and valkey-server 7.2.5, 7.2.6 (#894).
+  'script.number-arg-integers': { redis: '7.2.5', valkey: '7.2.6' },
+  // `redis.set_repl() requires one argument.`, `two arguments` before
+  // (redis@7.2.0 script_lua.c:1107). Probed on redis-server 6.2.14, 7.0.15,
+  // 7.2.4 and valkey-server 7.2.5 (#894).
+  'script.set-repl-one-argument': { redis: '7.2.0', valkey: '7.2.0' },
+  // `redis.replicate_commands()` does nothing; 6.2 answers false after a write
+  // (redis@6.2.14 scripting.c:1002). Probed on redis-server 6.2.14 and 7.0.15
+  // and valkey-server 7.2.5 (#894).
+  'script.replicate-commands-always-true': { redis: '7.0.0', valkey: '7.2.0' },
 }
