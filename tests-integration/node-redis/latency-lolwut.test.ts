@@ -2,6 +2,7 @@ import { test, describe, before, after } from 'node:test'
 import assert from 'node:assert'
 import type { RedisClusterType } from 'redis'
 import { TestRunner } from '../test-config'
+import { connectToNodeRedisSlotOwner, randomKey } from '../utils'
 
 const testRunner = new TestRunner()
 
@@ -26,6 +27,30 @@ describe(`LATENCY and LOLWUT Integration (node-redis, ${testRunner.getBackendNam
     await assert.rejects(client.latencyGraph('command'), {
       message: "ERR No samples available for event 'command'",
     })
+  })
+
+  // In a transaction: another suite's CONFIG RESETSTAT cannot come between.
+  test('LATENCY HISTOGRAM (#916)', async () => {
+    const node = await connectToNodeRedisSlotOwner(client, randomKey())
+    try {
+      const [, histograms] = await node
+        .multi()
+        .ping()
+        .latencyHistogram('ping', 'nosuch')
+        .exec()
+      const { ping, ...rest } = histograms as unknown as Record<
+        string,
+        { calls: number; histogram_usec: Record<string, number> }
+      >
+      assert.deepStrictEqual(rest, {})
+      assert.ok(ping.calls >= 1)
+      assert.strictEqual(
+        Math.max(...Object.values(ping.histogram_usec)),
+        ping.calls,
+      )
+    } finally {
+      await node.close()
+    }
   })
 
   test('LOLWUT', async () => {

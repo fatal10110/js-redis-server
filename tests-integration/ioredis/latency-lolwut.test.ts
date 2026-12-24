@@ -2,6 +2,7 @@ import { test, describe, before, after } from 'node:test'
 import assert from 'node:assert'
 import type { Cluster } from 'ioredis'
 import { TestRunner } from '../test-config'
+import { connectToSlotOwner, randomKey } from '../utils'
 
 const testRunner = new TestRunner()
 
@@ -26,6 +27,30 @@ describe(`LATENCY and LOLWUT Integration (${testRunner.getBackendName()})`, () =
     await assert.rejects(client!.latency('GRAPH', 'command'), {
       message: "ERR No samples available for event 'command'",
     })
+  })
+
+  // In a transaction: another suite's CONFIG RESETSTAT cannot come between.
+  test('LATENCY HISTOGRAM (#916)', async () => {
+    const node = await connectToSlotOwner(client!, randomKey())
+    try {
+      const replies = await node
+        .multi()
+        .ping()
+        .latency('HISTOGRAM', 'ping', 'nosuch')
+        .exec()
+      const [error, reply] = replies![1]
+      assert.strictEqual(error, null)
+      const [name, [callsField, calls, bucketsField, buckets], ...rest] =
+        reply as [string, [string, number, string, number[]]]
+      assert.deepStrictEqual(
+        [name, callsField, bucketsField, rest],
+        ['ping', 'calls', 'histogram_usec', []],
+      )
+      assert.ok(calls >= 1)
+      assert.strictEqual(buckets.at(-1), calls)
+    } finally {
+      node.disconnect()
+    }
   })
 
   test('LOLWUT', async () => {
