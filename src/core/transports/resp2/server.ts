@@ -3,6 +3,7 @@ import { inspect } from 'util'
 import type { CommandExecutor } from '../../command-executor'
 import type { Logger } from '../../../logger'
 import type { RedisServerState } from '../../../state'
+import type { ClientSession } from '../../client-session'
 import {
   DEFAULT_HOST,
   formatHostPort,
@@ -32,7 +33,10 @@ export class Resp2Server {
   private current: Server
   /** Those {@link movePort} closed whose connections are still open. */
   private readonly retired = new Set<Server>()
-  private readonly sockets = new Set<Socket>()
+  /** Every accepted socket; one over `maxclients` has no session. */
+  private readonly connections = new Map<Socket, ClientSession | undefined>()
+  /** The port of the last {@link listen}; CONFIG SET port does not change it. */
+  private startPort = 0
   /** The {@link listen}, port move or {@link close} in progress, if any. */
   private listening?: Promise<void>
   private closing?: Promise<void>
@@ -91,9 +95,13 @@ export class Resp2Server {
     if (this.closing) {
       await this.closing
     }
+    await this.start(port)
+  }
 
+  private async start(port: number): Promise<void> {
     await this.bindServer(this.server, port, () => {
       const startPort = this.getPort()
+      this.startPort = startPort
       this.state.reopen()
       this.state.listenAddress = { host: this.host, port: startPort }
       this.state.listener = {
@@ -179,11 +187,41 @@ export class Resp2Server {
         // The only error Node reports here is ERR_SERVER_NOT_RUNNING.
         new Promise<void>(resolve => server.close(() => resolve())),
     )
-    for (const socket of this.sockets) {
-      socket.destroy()
-    }
-    await Promise.all(closed)
+    await Promise.all([...closed, this.disconnectClients()])
     this.state.close()
+  }
+
+  /**
+   * {@link close}, then listen on the port of the last {@link listen} again.
+   * `whileDown` runs in between, on a state nothing is connected to. A close
+   * during the restart wins; the restart of a closed server starts it.
+   */
+  restart(whileDown?: () => Promise<void>): Promise<void> {
+    const restart = async () => {
+      await this.close()
+      await whileDown?.()
+      // Not `bind`: a later close waits for this restart, which must not wait
+      // for that close in turn.
+      await this.start(this.startPort)
+    }
+    return this.whileListening(restart())
+  }
+
+  /**
+   * Drop every connection, blocked clients included, and go on listening. The
+   * clients are gone from the server when this returns; the promise resolves
+   * once their sockets are closed.
+   */
+  async disconnectClients(): Promise<void> {
+    const closed = [...this.connections].map(([socket, session]) => {
+      const socketClosed = new Promise<void>(resolve =>
+        socket.once('close', () => resolve()),
+      )
+      session?.kill('clients disconnected')
+      socket.destroy()
+      return socketClosed
+    })
+    await Promise.all(closed)
   }
 
   /** The bound `host:port`. */
@@ -200,8 +238,8 @@ export class Resp2Server {
   }
 
   private handleConnection(socket: Socket) {
-    this.sockets.add(socket)
-    socket.once('close', () => this.sockets.delete(socket))
+    this.connections.set(socket, undefined)
+    socket.once('close', () => this.connections.delete(socket))
     if (this.state.getConnectedClients().length >= this.state.maxClients) {
       this.rejectConnection(socket)
       return
@@ -213,7 +251,7 @@ export class Resp2Server {
     const transport = new SocketConnectionTransport(socket)
     // Fire-and-forget: the returned `done` promise already swallows and logs
     // its own errors, and the session tears itself down when the socket closes.
-    attachSession(transport, {
+    const { session } = attachSession(transport, {
       state: this.state,
       executor: this.executor,
       logger: this.logger,
@@ -227,6 +265,7 @@ export class Resp2Server {
       ),
       fd: socketFd(socket),
     })
+    this.connections.set(socket, session)
   }
 
   /**

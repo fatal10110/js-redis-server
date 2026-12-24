@@ -225,7 +225,27 @@ export interface RedisMock {
    * further away then.
    */
   setTime(time: number | Date): Promise<void>
-  close(): Promise<void>
+  /**
+   * Drop every client connection, on every node, as a network failure does:
+   * blocked commands, transactions and subscriptions end with it. The mock goes
+   * on listening and keeps its data, so clients can reconnect at once. Resolves
+   * once the connections are closed.
+   */
+  disconnectClients(): Promise<void>
+  /**
+   * Stop the mock, dropping every client, and start it again on the ports it
+   * started on (`url` stays valid). As after a clean restart of a real server,
+   * the data, TTLs and functions are kept; the script cache, the `CONFIG SET`
+   * parameters and the users `ACL SETUSER` made are not. It also starts a
+   * closed mock again. Rejects, and leaves the mock closed, when another
+   * process has taken a port meanwhile.
+   */
+  restart(): Promise<void>
+  /**
+   * Stop listening and drop every client. It never waits for clients to leave,
+   * so `force` changes nothing: it only says so where the test relies on it.
+   */
+  close(options?: { force?: boolean }): Promise<void>
   /** Escape hatch: the underlying state (standalone mocks only). */
   readonly state?: RedisServerState
   /** Escape hatch: the underlying node handles (cluster mocks only). */
@@ -253,16 +273,20 @@ export async function createRedisMock(
       ...mockFacade(backend, () =>
         cluster.nodes.map(({ host, port }) => ({ host, port })),
       ),
+      disconnectClients: () => cluster.disconnectClients(),
+      restart: () => cluster.restart(),
       close: () => cluster.close(),
       nodes: cluster.nodes,
     }
   }
 
-  const { host, state, close } = await listenStandalone(backend, options)
+  const { host, state, server } = await listenStandalone(backend, options)
   return {
     // `state.port`, not the one at startup: CONFIG SET port moves the listener.
     ...mockFacade(backend, () => [{ host, port: state.port }]),
-    close,
+    disconnectClients: () => server.disconnectClients(),
+    restart: () => server.restart(() => backend.forgetProcessState()),
+    close: () => server.close(),
     state,
   }
 }
@@ -274,7 +298,10 @@ export const createValkeyMock = createRedisMock
 function mockFacade(
   backend: Backend,
   addresses: () => RedisAddress[],
-): Omit<RedisMock, 'close' | 'state' | 'nodes'> {
+): Omit<
+  RedisMock,
+  'disconnectClients' | 'restart' | 'close' | 'state' | 'nodes'
+> {
   const [{ host, port }] = addresses()
   return {
     host,

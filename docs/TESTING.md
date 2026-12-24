@@ -22,6 +22,8 @@ use `seed()` and `flush()` explicitly when needed; data is not reset automatical
 | `flush()`               | Clear all keyspace data between tests.                                              |
 | `reset()`               | `flush()`, plus `CONFIG SET` values back to those at startup (a moved `port` included), the script cache emptied, the `ACL SETUSER` users removed, a `CLIENT PAUSE` lifted and a moved clock back at the real time. |
 | `advanceTime(ms)`, `setTime(time)` | Move the clock of the mock: see [Moving time without waiting](#moving-time-without-waiting). |
+| `disconnectClients()`   | Drop every connection; the mock keeps listening and keeps its data.                 |
+| `restart()`             | Close and start again on the same port(s), [data kept](API.md#disconnecting-and-restarting). |
 | `close()`               | Shut down the server / cluster, dropping clients still connected.                   |
 | `state` / `nodes`       | Escape hatches to the underlying `RedisServerState` / node handles.                 |
 

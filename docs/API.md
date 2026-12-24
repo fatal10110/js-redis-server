@@ -445,6 +445,46 @@ which some of them take to preload keys.
 `close()` stops listening and drops every client still connected, blocked ones
 included, then resolves. Calling it again is harmless.
 
+The mock's `close({ force: true })` does the same: `close()` never waits for
+clients to leave. The option only states it in the test.
+
+#### Disconnecting and restarting
+
+A `createRedisMock()` handle, standalone or cluster, can break connections to
+test how your application reconnects:
+
+```typescript
+const mock = await createRedisMock()
+const client = new Redis(mock.url) // ioredis
+
+const reconnected = new Promise(resolve => client.once('ready', resolve))
+await mock.disconnectClients() // or mock.restart()
+await reconnected
+```
+
+- `disconnectClients()` drops every connection, blocked clients included. The
+  server goes on listening and keeps its data, so clients reconnect at once.
+- `restart()` closes the mock and starts it again on the ports it started on, so
+  `url` stays valid. It also starts a mock that was closed. It rejects, and
+  leaves the mock closed, if another process has taken a port in between.
+
+A client notices the lost connection a moment later. Wait for its event, as
+above, before you send the next command, or that command may fail. Do not wait
+with `events.once()`: it rejects when the client emits `error` first, as
+node-redis does for a lost connection.
+
+What `restart()` keeps is what a real server with its default configuration
+keeps when it is shut down cleanly (`SIGTERM`) and started again:
+
+| Kept                                             | Lost                                                                |
+| :----------------------------------------------- | :------------------------------------------------------------------ |
+| Keys with their TTLs, functions, a cluster's slots | Connections, with their transactions, subscriptions and blocked commands |
+| The options the mock was created with            | Scripts (`EVALSHA` answers `NOSCRIPT`)                              |
+| A clock moved by `advanceTime()` or `setTime()`  | `CONFIG SET` parameters, a moved `port` included, and `ACL SETUSER` users |
+
+To restart without the data, as after a crash with nothing saved, call
+`mock.flush()` first. The counters of `INFO` and the client ids go on.
+
 ---
 
 ### `createRedisCluster`
