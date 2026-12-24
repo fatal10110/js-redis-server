@@ -43,6 +43,17 @@ shapes; see the gate matrix in [Compatibility Profiles](API.md#compatibility-pro
 > With the password removed, a connection that never did may run everything but
 > `HELLO`, which still answers `NOAUTH`.
 
+> **A failed `AUTH` behind an unwritten reply (documented divergence).** The
+> mock always answers a failed `AUTH` or `HELLO ... AUTH` with `-WRONGPASS`.
+> Redis 7.2 - 8.0 and Valkey 7.2 - 8.1 send no reply to it at all while the
+> connection still has an earlier reply to be written; Redis 6.2 and 7.0 and
+> Valkey 9.0 send the error, like the mock. That happens in a pipeline (`PING`,
+> `AUTH nobody x`, `PING` in one write answers two `+PONG` and nothing else) and
+> always inside `MULTI`, where the header of the `EXEC` reply is the earlier
+> reply: `MULTI`, `PING`, `AUTH nobody x`, `EXEC` answers `*2` with `+PONG` as
+> its only item. A client then takes the next reply for the missing one, or
+> waits for it forever, so the mock does not copy this.
+
 #### CLIENT
 
 - [x] `CLIENT GETNAME` - Get the connection name
@@ -882,6 +893,22 @@ those of the publishing node only. `SPUBLISH` does the same within the shard, a
 master and its replicas, any of which takes `SSUBSCRIBE` and `SPUBLISH` for the
 shard's slots. Keyspace notifications and the `PUBSUB` counters stay on their
 node.
+
+> **Commands of two connections inside one pipeline (documented divergence).**
+> Every real version runs the commands of one write as a batch and writes
+> afterwards. The mock lets another connection act between two of them: it
+> writes a push to an idle connection at once, and a client that a command of
+> the batch unblocked can run its next pipelined command before the batch ends.
+> So with `PUBLISH ch m` and `CLIENT KILL ID <subscriber>` in one write, the
+> subscriber of a real server is closed without the message, while the mock's
+> receives it first; the same holds for `pmessage`, `smessage` and
+> client-tracking `invalidate` pushes, also from `MULTI` or a script. In
+> separate writes, both deliver it. Likewise, let A send `BLPOP k 0`,
+> `RPUSH l x` in one write and block, then B send `RPUSH k v`, `PING`,
+> `EXISTS l` in one write: real servers answer `EXISTS l` with `:0`, the mock
+> with `:1`. So in `RPUSH k v`, `PING`, `PING`, `CLIENT KILL ID <A>`,
+> `EXISTS l` a real server closes A before its `RPUSH l x` runs, and the mock
+> after.
 
 #### Keyspace notifications
 
