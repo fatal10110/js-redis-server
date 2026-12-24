@@ -333,6 +333,7 @@ const DEFAULT_SAVE_POINTS = '3600 1 300 100 60 10000'
 const INT_MIN = -2147483648n
 const INT_MAX = 2147483647n
 const UINT_MAX = 4294967295n
+const LLONG_MAX = 9223372036854775807n
 const ULLONG_MAX = 18446744073709551615n
 
 /**
@@ -426,7 +427,7 @@ const MAXMEMORY_POLICIES = [
  * `notify-keyspace-events`, `proto-max-bulk-len`, `maxclients`,
  * `acllog-max-len`, `acl-pubsub-default` and the `latency-tracking` ones also
  * drive behavior, `requirepass`
- * decides who must AUTH,
+ * decides who must AUTH, LATENCY DOCTOR goes by `latency-monitor-threshold`,
  * `port` moves the listener, HELLO reports `availability-zone`, and INFO
  * prints the `maxmemory` ones. Names outside the table are unknown, as they
  * would be to a real server without them.
@@ -568,6 +569,11 @@ const CONFIG_PARAMS: readonly ConfigParam[] = [
     // IO_THREADS_MAX_NUM where it can be set.
     kind: intKind(1n, 256n),
     immutable: profile => !profile.has('config.io-threads-dynamic'),
+  },
+  {
+    name: 'latency-monitor-threshold',
+    defaultValue: '0',
+    kind: intKind(0n, LLONG_MAX),
   },
   {
     name: 'latency-tracking',
@@ -839,6 +845,11 @@ export function slotMigrationLogMaxLength(server: RedisServerState): number {
     server.configValues.get(SLOT_MIGRATION_LOG_PARAM) ??
       SLOT_MIGRATION_LOG_DEFAULT,
   )
+}
+
+/** Whether `latency-monitor-threshold` turns the latency monitor on. */
+export function latencyMonitorEnabled(server: RedisServerState): boolean {
+  return (server.configValues.get('latency-monitor-threshold') ?? '0') !== '0'
 }
 
 /** The live `appendonly`, which WAITAOF goes by. */
