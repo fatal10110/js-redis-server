@@ -672,10 +672,10 @@ any `XREADGROUP` history read (the `stream.consumer-active-time` gate).
 the RDB object DUMP returns and back (RESTORE, and MIGRATE after it): CRC-64,
 LZF, listpack / ziplist / intset codecs and `createDumpPayload` /
 `verifyDumpPayload` / `deserializeValue`, parameterized by an `RdbFormat`
-derived from the profile's `rdb.version-*` gates. DUMP derives a list's
-nodes from its content and the CONFIG encoding limits, not from the nodes the
-list records, so a list may be restored with other nodes than it had. RESTORE
-records the nodes of the payload.
+derived from the profile's `rdb.version-*` gates. DUMP writes the
+nodes a list records. Before 7.2 a list records none (every list is a quicklist
+there), so DUMP derives them from its content and the CONFIG encoding limits.
+RESTORE records the nodes of the payload.
 
 [`src/state/rdb/file.ts`](../src/state/rdb/file.ts) saves and loads the whole
 server that way for `SAVE`, `BGSAVE`, `DEBUG RELOAD` and, with `save` points,
