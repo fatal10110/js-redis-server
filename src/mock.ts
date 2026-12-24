@@ -54,6 +54,13 @@ export type CreateRedisServerOptions = {
    * no such limit: `lua-time-limit` is a time, and ends nothing.
    */
   luaInstructionLimit?: number
+  /**
+   * Makes the random answers (`SPOP`, `SRANDMEMBER`, `RANDOMKEY`, `HRANDFIELD`,
+   * `ZRANDMEMBER`, Lua's `math.random`, ...) repeat: servers with the same seed
+   * answer the same commands the same. An integer from 0 to 4294967295. Unset
+   * by default: random, and `math.random` as on a real server.
+   */
+  randomSeed?: number
   logger?: Pick<Logger, 'error'>
 }
 
@@ -92,6 +99,13 @@ export type CreateRedisServerClusterOptions = {
    * no such limit: `lua-time-limit` is a time, and ends nothing.
    */
   luaInstructionLimit?: number
+  /**
+   * Makes the random answers (`SPOP`, `SRANDMEMBER`, `RANDOMKEY`, `HRANDFIELD`,
+   * `ZRANDMEMBER`, Lua's `math.random`, ...) repeat: servers with the same seed
+   * answer the same commands the same. An integer from 0 to 4294967295. Unset
+   * by default: random, and `math.random` as on a real server.
+   */
+  randomSeed?: number
   logger?: Pick<Logger, 'error'>
 }
 
@@ -114,6 +128,7 @@ function createStandalonePipeline(
     | 'availabilityZone'
     | 'requirepass'
     | 'luaInstructionLimit'
+    | 'randomSeed'
   >,
 ): {
   state: RedisServerState
@@ -127,6 +142,7 @@ function createStandalonePipeline(
     availabilityZone: options.availabilityZone,
     requirepass: options.requirepass,
     luaInstructionLimit: options.luaInstructionLimit,
+    randomSeed: options.randomSeed,
   })
   return {
     state,
@@ -167,6 +183,7 @@ export async function createRedisServer(
       availabilityZone: options.availabilityZone,
       requirepass: options.requirepass,
       luaInstructionLimit: options.luaInstructionLimit,
+      randomSeed: options.randomSeed,
       logger: options.logger,
     })
     await cluster.listen()
@@ -234,6 +251,13 @@ export type CreateRedisMockOptions = {
    * no such limit: `lua-time-limit` is a time, and ends nothing.
    */
   luaInstructionLimit?: number
+  /**
+   * Makes the random answers (`SPOP`, `SRANDMEMBER`, `RANDOMKEY`, `HRANDFIELD`,
+   * `ZRANDMEMBER`, Lua's `math.random`, ...) repeat: servers with the same seed
+   * answer the same commands the same. An integer from 0 to 4294967295. Unset
+   * by default: random, and `math.random` as on a real server.
+   */
+  randomSeed?: number
   logger?: Pick<Logger, 'error'>
 }
 
@@ -367,6 +391,7 @@ async function createClusterMock(
     availabilityZone: options.availabilityZone,
     requirepass: options.requirepass,
     luaInstructionLimit: options.luaInstructionLimit,
+    randomSeed: options.randomSeed,
     logger: options.logger,
   })
 

@@ -64,10 +64,15 @@ export const zrandmemberCommand = defineCommand({
   keys: args => [args.key],
   execute: (args, ctx) => {
     const zset = ctx.db.readSortedSet(args.key)
+    const { random } = ctx.server
 
     if (args.count === undefined) {
       if (!zset) return bulk(null)
-      const pick = randomElement(zset.members.values(), zset.members.size)
+      const pick = randomElement(
+        zset.members.values(),
+        zset.members.size,
+        random,
+      )
       return bulk(pick?.member ?? null)
     }
 
@@ -76,10 +81,11 @@ export const zrandmemberCommand = defineCommand({
       const all = Array.from(zset.members.values())
       return RedisResult.create(
         args.withScores
-          ? RedisValue.randomPairs(all.map(scorePair), -args.count)
+          ? RedisValue.randomPairs(all.map(scorePair), -args.count, random)
           : RedisValue.randomPicks(
               all.map(entry => RedisValue.bulkString(entry.member)),
               -args.count,
+              random,
             ),
       )
     }
@@ -91,7 +97,7 @@ export const zrandmemberCommand = defineCommand({
     const chosen =
       args.count >= ranked.length
         ? ranked.reverse()
-        : randomSample(ranked, args.count)
+        : randomSample(ranked, args.count, random)
 
     if (args.withScores) {
       return RedisResult.create(scorePairs(chosen))

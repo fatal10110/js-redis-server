@@ -360,6 +360,13 @@ type NodeRedisMockServerOptions = NodeRedisMockClientOptions & {
   enableDebugCommand?: EnableDebugCommand
   /** Redis/Valkey version to emulate (defaults to `redis-8.0`). */
   compatibility?: CompatibilitySpec
+  /**
+   * Makes the random answers (`SPOP`, `SRANDMEMBER`, `RANDOMKEY`, `HRANDFIELD`,
+   * `ZRANDMEMBER`, Lua's `math.random`, ...) repeat: servers with the same seed
+   * answer the same commands the same. An integer from 0 to 4294967295. Unset
+   * by default: random, and `math.random` as on a real server.
+   */
+  randomSeed?: number
 }
 
 export type CreateNodeRedisMockStandaloneOptions =
@@ -522,7 +529,7 @@ export async function createNodeRedisMock(
   // node-redis' error classes are resolved by each client's constructor (see
   // redisErrors()), so every construction path — this factory or a direct
   // `new`/`create()` — gets the real WatchError/ErrorReply/ClientClosedError.
-  const { compatibility, enableDebugCommand } = options
+  const { compatibility, enableDebugCommand, randomSeed } = options
   if (options.cluster) {
     return NodeRedisMockCluster.create(
       options.cluster,
@@ -533,6 +540,7 @@ export async function createNodeRedisMock(
       },
       compatibility,
       enableDebugCommand,
+      randomSeed,
     )
   }
   const databaseCount = options.databaseCount ?? DEFAULT_DATABASE_COUNT
@@ -540,6 +548,7 @@ export async function createNodeRedisMock(
     databaseCount,
     enableDebugCommand,
     compatibility,
+    randomSeed,
   })
   const executor = createRedisCommandExecutor({ compatibility })
   return new NodeRedisMockClient({
@@ -2944,6 +2953,7 @@ export class NodeRedisMockCluster extends CommandRunner {
     clientOptions: NodeRedisMockClientOptions = {},
     compatibility?: CompatibilitySpec,
     enableDebugCommand?: EnableDebugCommand,
+    randomSeed?: number,
   ): NodeRedisMockCluster {
     const { topology, nodes, replicationLinks } = buildClusterNodes({
       masters: options.masters,
@@ -2954,6 +2964,7 @@ export class NodeRedisMockCluster extends CommandRunner {
       basePort: CLUSTER_BASE_PORT,
       enableDebugCommand,
       compatibility,
+      randomSeed,
     })
     return new NodeRedisMockCluster(topology, nodes, replicationLinks, {
       ...clientOptions,
@@ -3083,7 +3094,8 @@ export class NodeRedisMockCluster extends CommandRunner {
     const { master, replicas = [] } = this.shardOf(owner)
     const nodes = [master, ...replicas]
     const turn =
-      this.readTurns.get(master.id) ?? Math.floor(Math.random() * nodes.length)
+      this.readTurns.get(master.id) ??
+      this.pipelines[0].state.random.index(nodes.length)
     this.readTurns.set(master.id, turn + 1)
     return nodes[turn % nodes.length]
   }

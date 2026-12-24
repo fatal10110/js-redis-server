@@ -24,6 +24,13 @@ type IoredisMockServerOptions = {
   compatibility?: CompatibilitySpec
   /** Allow DEBUG (Redis' `enable-debug-command`); defaults to `no`. */
   enableDebugCommand?: EnableDebugCommand
+  /**
+   * Makes the random answers (`SPOP`, `SRANDMEMBER`, `RANDOMKEY`, `HRANDFIELD`,
+   * `ZRANDMEMBER`, Lua's `math.random`, ...) repeat: servers with the same seed
+   * answer the same commands the same. An integer from 0 to 4294967295. Unset
+   * by default: random, and `math.random` as on a real server.
+   */
+  randomSeed?: number
   /** Pre-populate the keyspace before the client connects. */
   seed?: readonly SeedEntry[]
 }
@@ -191,12 +198,18 @@ function buildConnectorClass(
 async function createStandaloneMock(
   ioredis: IoredisModule,
   databaseCount: number,
-  { compatibility, enableDebugCommand, seed }: IoredisMockServerOptions,
+  {
+    compatibility,
+    enableDebugCommand,
+    randomSeed,
+    seed,
+  }: IoredisMockServerOptions,
 ): Promise<RedisClient> {
   const state = new RedisServerState({
     databaseCount,
     enableDebugCommand,
     compatibility,
+    randomSeed,
   })
   const executor = createRedisCommandExecutor({ compatibility })
 
@@ -230,7 +243,12 @@ async function createStandaloneMock(
 async function createClusterMock(
   ioredis: IoredisModule,
   options: { masters: number; replicasPerMaster?: number },
-  { compatibility, enableDebugCommand, seed }: IoredisMockServerOptions,
+  {
+    compatibility,
+    enableDebugCommand,
+    randomSeed,
+    seed,
+  }: IoredisMockServerOptions,
 ): Promise<RedisCluster> {
   const built = buildClusterNodes({
     masters: options.masters,
@@ -238,6 +256,7 @@ async function createClusterMock(
     basePort: DEFAULT_CLUSTER_BASE_PORT,
     enableDebugCommand,
     compatibility,
+    randomSeed,
   })
 
   if (seed) {

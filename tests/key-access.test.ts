@@ -7,6 +7,7 @@ import {
   idleSeconds,
   newKeyAccess,
 } from '../src/state/key-access'
+import { RandomSource } from '../src/core/random-source'
 import { RedisDatabase } from '../src/state'
 
 const MINUTE = 60_000
@@ -20,15 +21,16 @@ describe('key access data (#117)', () => {
   })
 
   test('the counter starts at 5, always rises once, and decays', () => {
+    const random = new RandomSource()
     const access = newKeyAccess(0)
     assert.equal(accessFrequency(access, 0), 5)
-    const once = accessed(access, true, 0)
+    const once = accessed(access, true, 0, random)
     assert.equal(accessFrequency(once, 0), 6)
-    assert.equal(accessFrequency(accessed(once, false, 0), 0), 6)
+    assert.equal(accessFrequency(accessed(once, false, 0, random), 0), 6)
     assert.equal(accessFrequency(once, 2 * MINUTE), 4)
     assert.equal(accessFrequency(once, 60 * MINUTE), 0)
     const full = { at: 0, frequency: 255 }
-    assert.equal(accessFrequency(accessed(full, true, 0), 0), 255)
+    assert.equal(accessFrequency(accessed(full, true, 0, random), 0), 255)
   })
 
   test('a command is one access, however often it reads the key', () => {

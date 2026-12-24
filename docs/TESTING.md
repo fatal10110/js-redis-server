@@ -349,6 +349,7 @@ createRedisMock(options?: CreateRedisMockOptions): Promise<RedisMock>
 | `availabilityZone` | `string` | `''` | Zone CONFIG GET and HELLO report (Valkey 8.0+). |
 | `requirepass` | `string` | `undefined` | Password clients must `AUTH` with; `CONFIG SET requirepass` changes it. |
 | `luaInstructionLimit` | `number` | `50000000` | Lua instructions a script may run before it is ended with an error. |
+| `randomSeed` | `number` | `undefined` | Makes `SPOP`, `SRANDMEMBER`, `math.random`, ... repeatable ([details](API.md#random-seed)). |
 | `port`          | `number`                                 | `0`           | Standalone bind port (`0` = OS-assigned).                    |
 | `basePort`      | `number`                                 | `0`           | Cluster base port (`0` = each node OS-assigned).             |
 | `logger`        | `Pick<Logger, 'error'>`                  | `undefined`   | Internal errors; else `console.error`.                       |
@@ -831,7 +832,7 @@ stays in its place: `EXEC` with one failing command resolves to
 import { createInMemoryClient } from 'js-redis-server'
 
 const client = await createInMemoryClient({
-  // databaseCount?, database?, returnBuffers?, seed?
+  // databaseCount?, database?, returnBuffers?, seed?, randomSeed?
 })
 
 await client.command('SET', 'k', 'v')
@@ -876,7 +877,7 @@ each of them:
 import { createInMemoryRedis } from 'js-redis-server'
 
 const redis = await createInMemoryRedis({
-  // databaseCount?, seed?, enableDebugCommand?, compatibility?
+  // databaseCount?, seed?, randomSeed?, enableDebugCommand?, compatibility?
 })
 const consumer = redis.connect() // { database?, returnBuffers? }
 const producer = redis.connect()

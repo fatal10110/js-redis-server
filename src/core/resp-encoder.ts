@@ -2,7 +2,6 @@ import { RedisResult } from './redis-result'
 import {
   RedisValue,
   bigNumberBytes,
-  randomIndex,
   simpleStringBytes,
   verbatimFormatBytes,
 } from './redis-value'
@@ -102,7 +101,7 @@ function* encodeRandomPicks(
   value: RandomPicksValue,
   options: RespEncodeOptions | undefined,
 ): Generator<Buffer, void, undefined> {
-  const { count, choices } = value.picks
+  const { count, choices, random } = value.picks
   // RESP2 has no pairs: a picked pair is two elements of the array there.
   const flat = value.kind === 'flat-pairs' && (options?.version ?? 2) === 2
   yield Buffer.from(`*${flat ? count * 2 : count}\r\n`)
@@ -117,7 +116,7 @@ function* encodeRandomPicks(
   let frames: Buffer[] = []
   let bytes = 0
   for (let i = 0; i < count; i++) {
-    const index = randomIndex(choices)
+    const index = random.index(choices.length)
     const frame = (encoded[index] ??= encodeChoice(choices[index]))
     frames.push(frame)
     bytes += frame.length

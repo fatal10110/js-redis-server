@@ -145,8 +145,7 @@ export const randomkeyCommand = defineCommand({
       return bulk(null)
     }
 
-    const index = Math.floor(Math.random() * keys.length)
-    return bulk(keys[index])
+    return bulk(keys[ctx.server.random.index(keys.length)])
   },
 })
 

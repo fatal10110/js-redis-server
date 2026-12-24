@@ -453,10 +453,12 @@ export const vrandmemberCommand = moduleCommand({
     if (count === 0n) return array([])
 
     const elements = ctx.db.readVectorSet(key)?.elements
+    const { random } = ctx.server
     if (count === undefined) {
       if (!elements) return bulk(null)
       return bulk(
-        randomElement(elements.values(), elements.size)?.element ?? null,
+        randomElement(elements.values(), elements.size, random)?.element ??
+          null,
       )
     }
     if (!elements) return array([])
@@ -464,9 +466,10 @@ export const vrandmemberCommand = moduleCommand({
     const choices = Array.from(elements.values(), ({ element }) =>
       RedisValue.bulkString(element),
     )
-    if (count > 0n) return array(randomSample(choices, clampInt64(count)))
+    if (count > 0n)
+      return array(randomSample(choices, clampInt64(count), random))
     return RedisResult.create(
-      RedisValue.randomPicks(choices, -clampInt64(count)),
+      RedisValue.randomPicks(choices, -clampInt64(count), random),
     )
   },
 })

@@ -16,6 +16,7 @@ import {
 } from '../core/int64'
 import { WrongTypeRedisError, errors } from '../core/redis-error'
 import type { CompatibilityProfile } from '../core/compatibility'
+import type { RandomSource } from '../core/random-source'
 import type { RedisDataTypeName, RedisDatabase } from '../state'
 
 export function ok(): RedisResult {
@@ -251,10 +252,14 @@ export function clampRandomCount(count: bigint, withPairs: boolean): number {
  * sets), and for any other encoding, whose sample it replies in random order,
  * it is one random order among others.
  */
-export function randomPositions(size: number, count: number): number[] {
+export function randomPositions(
+  size: number,
+  count: number,
+  random: RandomSource,
+): number[] {
   const pool = Array.from({ length: size }, (_, i) => i)
   for (let i = 0; i < count; i++) {
-    const j = i + Math.floor(Math.random() * (size - i))
+    const j = i + random.index(size - i)
     ;[pool[i], pool[j]] = [pool[j], pool[i]]
   }
   return pool.slice(0, count).sort((a, b) => a - b)
@@ -264,9 +269,15 @@ export function randomPositions(size: number, count: number): number[] {
  * Up to `count` distinct random `values`, in the order they are given: all of
  * them when `count` covers them, as Redis then iterates the collection.
  */
-export function randomSample<T>(values: T[], count: number): T[] {
+export function randomSample<T>(
+  values: T[],
+  count: number,
+  random: RandomSource,
+): T[] {
   if (count >= values.length) return values
-  return randomPositions(values.length, count).map(position => values[position])
+  return randomPositions(values.length, count, random).map(
+    position => values[position],
+  )
 }
 
 /**
@@ -276,8 +287,9 @@ export function randomSample<T>(values: T[], count: number): T[] {
 export function randomElement<T>(
   values: Iterable<T>,
   size: number,
+  random: RandomSource,
 ): T | undefined {
-  let skip = Math.floor(Math.random() * size)
+  let skip = random.index(size)
   for (const value of values) {
     if (skip-- === 0) return value
   }
