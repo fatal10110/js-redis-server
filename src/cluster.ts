@@ -15,7 +15,9 @@ import {
   type ScriptCacheChange,
   type Unsubscribe,
 } from './state'
+import { randomHexId } from './state/random-id'
 import { ServerClock } from './core/clock'
+import { RandomSource } from './core/random-source'
 import type { CommandExecutor } from './core/command-executor'
 import type { Logger } from './logger'
 import {
@@ -52,7 +54,7 @@ export type RedisClusterOptions = {
    * `ZRANDMEMBER`, Lua's `math.random`, ...) repeat: servers with the same seed
    * answer the same commands the same. An integer from 0 to 4294967295. Unset
    * by default: random, and `math.random` as on a real server. Each node has
-   * its own sequence of it.
+   * its own sequence of it. The node ids repeat too.
    */
   randomSeed?: number
   logger?: Pick<Logger, 'error'>
@@ -101,6 +103,12 @@ export function buildClusterNodes(
     throw new Error('Cluster base-port range exceeds 65535')
   }
 
+  // A source of its own: the nodes' commands draw from theirs as without it.
+  const idSource =
+    options.randomSeed === undefined
+      ? undefined
+      : new RandomSource(options.randomSeed).fork()
+
   const topologyNodes: RedisClusterNode[] = []
   let portOffset = 0
   // When basePort is 0 the OS assigns each server a random free port. Holding
@@ -110,9 +118,8 @@ export function buildClusterNodes(
     options.basePort === 0 ? 0 : options.basePort + portOffset++
 
   for (let i = 0; i < options.masters; i++) {
-    const masterId = `master-${i}`
     topologyNodes.push({
-      id: masterId,
+      id: randomHexId(idSource),
       role: 'master',
       host,
       port: allocatePort(),
@@ -121,15 +128,15 @@ export function buildClusterNodes(
   }
 
   for (let i = 0; i < options.masters; i++) {
-    const masterId = `master-${i}`
+    const master = topologyNodes[i]
     for (let r = 0; r < replicas; r++) {
       topologyNodes.push({
-        id: `replica-${r}-${masterId}`,
+        id: randomHexId(idSource),
         role: 'replica',
         host,
         port: allocatePort(),
-        masterId,
-        slots: topologyNodes[i].slots,
+        masterId: master.id,
+        slots: master.slots,
       })
     }
   }

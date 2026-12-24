@@ -6,6 +6,10 @@ import type { RedisClusterOptions } from './cluster'
 import type { Logger } from './logger'
 
 export type RedisClusterNodeHandle = {
+  /**
+   * The node's id, as `CLUSTER MYID` answers it: 40 hex digits, random unless
+   * the `randomSeed` option is set. The CLUSTER subcommands take it.
+   */
   id: string
   role: 'master' | 'replica'
   host: string

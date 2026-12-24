@@ -390,7 +390,7 @@ for (const profile of FROM_7_0) {
       }
       return result
     }
-    const setslot = ['CLUSTER', 'SETSLOT', '3300', 'MIGRATING', 'master-1']
+    const setslot = ['CLUSTER', 'SETSLOT', '3300', 'MIGRATING', nodes[1].id]
     assert.deepStrictEqual(await run(setslot), ['+OK'])
 
     const ask = '-ASK 3300 127.0.0.1:7001'

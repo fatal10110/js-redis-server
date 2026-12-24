@@ -6,6 +6,9 @@ import {
 import { buildClusterNodes } from '../src/cluster'
 import type { CompatibilitySpec } from '../src/core/compatibility/profile'
 
+/** Seeds the node ids, so that {@link masterIds} are known ahead. */
+const NODE_ID_SEED = 858
+
 /**
  * An in-process cluster whose connections answer the reply's bytes, for
  * comparing them with a real one's.
@@ -16,12 +19,14 @@ export function createByteCluster(
     masters?: number
     replicasPerMaster?: number
     databasesPerNode?: number
+    randomSeed?: number
   } = {},
 ) {
   const { nodes, topology, replicationLinks } = buildClusterNodes({
     masters: 1,
     basePort: 7000,
     compatibility,
+    randomSeed: NODE_ID_SEED,
     ...options,
   })
   return {
@@ -59,6 +64,13 @@ export function createByteCluster(
     },
   }
 }
+
+/** The ids of the first three masters of every {@link createByteCluster}. */
+export const masterIds: readonly string[] = (() => {
+  const cluster = createByteCluster('redis-8.0', { masters: 3 })
+  cluster.close()
+  return cluster.nodes.map(node => node.id)
+})()
 
 export type ByteClient = ReturnType<
   ReturnType<typeof createByteCluster>['connect']

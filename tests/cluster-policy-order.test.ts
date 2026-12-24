@@ -62,7 +62,7 @@ function createCluster(compatibility: Profile) {
   const byName = {
     A: nodes[0],
     B: nodes[1],
-    replica: nodes.find(node => node.id === 'replica-0-master-0')!,
+    replica: nodes[2],
   }
   /** A new connection; a command is its words, split at the spaces. */
   const connect = (name: NodeName) => {
@@ -85,7 +85,7 @@ function createCluster(compatibility: Profile) {
     }
     return result
   }
-  return { connect, replies }
+  return { connect, replies, ids: { A: nodes[0].id, B: nodes[1].id } }
 }
 
 function subscribedRefusal(profile: Profile, name: string): string {
@@ -192,7 +192,7 @@ for (const profile of PROFILES) {
       queue: string[],
       existing?: string,
     ): Promise<string> {
-      const { connect } = createCluster(profile)
+      const { connect, ids } = createCluster(profile)
       const admin = connect('A')
       if (existing) {
         assert.strictEqual(await admin(`SET ${existing} 1`), '+OK')
@@ -203,7 +203,7 @@ for (const profile of PROFILES) {
         assert.strictEqual(await run(command), '+QUEUED', command)
       }
       assert.strictEqual(
-        await admin('CLUSTER SETSLOT 7629 MIGRATING master-1'),
+        await admin(`CLUSTER SETSLOT 7629 MIGRATING ${ids.B}`),
         '+OK',
       )
       return run('EXEC')
@@ -254,8 +254,8 @@ for (const profile of PROFILES) {
     })
 
     test('queued while the slot migrates, a missing key is refused at once before valkey 9.0 (#766)', async () => {
-      const { replies } = createCluster(profile)
-      await replies('A', 'CLUSTER SETSLOT 7629 MIGRATING master-1')
+      const { replies, ids } = createCluster(profile)
+      await replies('A', `CLUSTER SETSLOT 7629 MIGRATING ${ids.B}`)
       const deferred = profile === 'valkey-9.0'
       assert.deepStrictEqual(
         await replies('A', 'MULTI', 'PUBLISH c m', 'GET k', 'EXEC'),
@@ -277,8 +277,8 @@ for (const profile of PROFILES) {
     })
 
     test('the importing target after ASKING (#766)', async () => {
-      const { replies } = createCluster(profile)
-      await replies('B', 'CLUSTER SETSLOT 7629 IMPORTING master-0')
+      const { replies, ids } = createCluster(profile)
+      await replies('B', `CLUSTER SETSLOT 7629 IMPORTING ${ids.A}`)
       const exec = async (...queue: string[]) =>
         (await replies('B', 'ASKING', 'MULTI', ...queue, 'EXEC')).at(-1)
       assert.strictEqual(

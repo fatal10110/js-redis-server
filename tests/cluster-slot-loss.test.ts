@@ -1,13 +1,12 @@
 import { afterEach, describe, test } from 'node:test'
 import assert from 'node:assert'
 import { setImmediate as nextLoop } from 'node:timers/promises'
-import { createByteCluster, type ByteClient } from './valkey-cluster'
+import { createByteCluster, masterIds, type ByteClient } from './valkey-cluster'
 
 // What the clients of a slot see when it leaves their node (#846, #850).
 // Every reply was captured from real clusters of three masters and a replica
 // (redis 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0, valkey 8.0.0, 9.0.0). `b` and
-// `{b}...` hash to slot 3300 (master-0), `a` to 15495 (master-1), `{c}` to
-// 7365 (master-0).
+// `{b}...` hash to slot 3300 (A), `a` to 15495 (B), `{c}` to 7365 (A).
 
 const profiles = [
   'redis-6.2',
@@ -22,9 +21,10 @@ type Profile = (typeof profiles)[number]
 // 6.2 has no shard channels.
 const shardProfiles = profiles.slice(1)
 
+const [A, B] = masterIds
 const moved = '-MOVED 3300 127.0.0.1:7001\r\n'
-const toB = 'CLUSTER SETSLOT 3300 NODE master-1'
-const toA = 'CLUSTER SETSLOT 3300 NODE master-0'
+const toB = `CLUSTER SETSLOT 3300 NODE ${B}`
+const toA = `CLUSTER SETSLOT 3300 NODE ${A}`
 const sunsubscribed = (channel: string, left: number, type = '*') =>
   `${type}3\r\n$12\r\nsunsubscribe\r\n$${channel.length}\r\n${channel}\r\n:${left}\r\n`
 
@@ -40,14 +40,8 @@ function createCluster(profile: Profile) {
     replicasPerMaster: 1,
   })
   open.push(cluster)
-  const node = (id: string) => {
-    const found = cluster.nodes.find(candidate => candidate.id === id)
-    assert.ok(found)
-    return found
-  }
-  const [a, b, replica] = ['master-0', 'master-1', 'replica-0-master-0'].map(
-    node,
-  )
+  // The replica is a's: the masters come first, then their replicas in order.
+  const [a, b, replica] = cluster.nodes
   return { ...cluster, a, b, replica }
 }
 
@@ -106,8 +100,8 @@ describe('a client blocked on a key whose slot leaves the node (#846)', () => {
           await block(connect(b), 'BLPOP a 0'),
         ]
 
-        await connect(b)('CLUSTER SETSLOT 3300 IMPORTING master-0')
-        await connect(a)('CLUSTER SETSLOT 3300 MIGRATING master-1')
+        await connect(b)(`CLUSTER SETSLOT 3300 IMPORTING ${A}`)
+        await connect(a)(`CLUSTER SETSLOT 3300 MIGRATING ${B}`)
         for (const { command, reply } of blocked) {
           assert.strictEqual(await reply(), null, command)
         }
@@ -166,11 +160,11 @@ describe('a client blocked on a key whose slot leaves the node (#846)', () => {
   test('an importing node keeps its ASKING client until the slot is closed', async () => {
     const { a, b, connect } = createCluster('redis-8.0')
     const client = connect(b)
-    await client('CLUSTER SETSLOT 3300 IMPORTING master-0')
+    await client(`CLUSTER SETSLOT 3300 IMPORTING ${A}`)
     const asking = connect(b)
     await asking('ASKING')
     const reply = await block(asking, 'BLPOP {b}l 0')
-    await connect(a)('CLUSTER SETSLOT 3300 MIGRATING master-1')
+    await connect(a)(`CLUSTER SETSLOT 3300 MIGRATING ${B}`)
     assert.strictEqual(await reply(), null)
     await client('CLUSTER SETSLOT 3300 STABLE')
     assert.strictEqual(await reply(), '-MOVED 3300 127.0.0.1:7000\r\n')
@@ -209,8 +203,8 @@ describe('shard subscribers of a slot that leaves the node (#850)', () => {
         const clients = [both, only, resp3, onReplica]
         for (const client of clients) client.pushes()
 
-        await connect(b)('CLUSTER SETSLOT 3300 IMPORTING master-0')
-        await connect(a)('CLUSTER SETSLOT 3300 MIGRATING master-1')
+        await connect(b)(`CLUSTER SETSLOT 3300 IMPORTING ${A}`)
+        await connect(a)(`CLUSTER SETSLOT 3300 MIGRATING ${B}`)
         await settle()
         for (const client of clients) assert.strictEqual(client.pushes(), '')
 
@@ -297,7 +291,7 @@ describe('shard subscribers of a slot that leaves the node (#850)', () => {
     test(`${profile}: a subscriber of the importing node`, async () => {
       const { b, connect } = createCluster(profile)
       const client = connect(b)
-      await client('CLUSTER SETSLOT 3300 IMPORTING master-0')
+      await client(`CLUSTER SETSLOT 3300 IMPORTING ${A}`)
       const subscriber = connect(b)
       await subscriber('ASKING')
       assert.strictEqual(
