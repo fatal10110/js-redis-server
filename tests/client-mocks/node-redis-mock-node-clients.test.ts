@@ -86,6 +86,44 @@ describe('node-redis mock cluster: node clients', () => {
     assert.deepStrictEqual(await servedBy(false), new Set([master.id]))
   })
 
+  test('useReplicas: a read-only multi() takes the nodes in turn, one with a write the master', async () => {
+    const cluster = await makeCluster({ replicas: 2, useReplicas: true })
+    const { master, replicas = [] } = cluster.slots[slotOf('k')]
+    const myId = "return redis.call('CLUSTER', 'MYID')"
+
+    const servedBy = async (write: boolean, asPipeline: boolean) => {
+      const ids: unknown[] = []
+      for (let i = 0; i < 3; i++) {
+        const multi = cluster.multi().get('k')
+        const queued = write ? multi.set('k', 'v') : multi
+        const replies = await queued
+          .evalRo(myId, { keys: ['k'] })
+          .exec(asPipeline)
+        ids.push(replies.at(-1))
+      }
+      return ids.sort()
+    }
+    const everyNode = [master, ...replicas].map(node => node.id).sort()
+    for (const asPipeline of [false, true]) {
+      assert.deepStrictEqual(await servedBy(false, asPipeline), everyNode)
+      assert.deepStrictEqual(
+        await servedBy(true, asPipeline),
+        Array(3).fill(master.id),
+      )
+    }
+  })
+
+  test('multi().addCommand() refuses the standalone form', async () => {
+    const cluster = await makeCluster()
+    const multi = cluster.multi() as unknown as {
+      addCommand(args: string[]): unknown
+    }
+    assert.throws(() => multi.addCommand(['GET', 'k']), {
+      name: 'TypeError',
+      message: /addCommand\(firstKey, isReadonly, args\)/,
+    })
+  })
+
   test('a duplicate() can turn useReplicas on, and keeps it', async () => {
     const cluster = await makeCluster({ replicas: 1 })
     const view = cluster.duplicate({ useReplicas: true })
