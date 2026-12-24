@@ -19,6 +19,8 @@ type Restartable = {
   /** Undo {@link close}; does nothing when it was not closed. */
   reopen(): void
   close(): void
+  /** Forget what does not outlive a restart of the server process. */
+  forgetProcessState(): Promise<void>
 }
 
 /**
@@ -31,8 +33,10 @@ export class RedisCluster {
   readonly nodes: readonly RedisClusterNodeHandle[]
 
   private readonly servers: Resp2Server[]
+  /** The ports of the last start; CONFIG SET port does not change them. */
+  private startPorts: readonly number[]
   private readonly restartables: readonly Restartable[]
-  /** The nodes being bound by a {@link listen} in progress, if any. */
+  /** The {@link listen} or {@link restart} in progress, if any. */
   private binding?: Promise<void>
 
   constructor(
@@ -43,29 +47,63 @@ export class RedisCluster {
   ) {
     this.topology = topology
     this.nodes = nodes
+    this.startPorts = nodes.map(node => node.port)
     this.servers = [...servers]
     this.restartables = [...restartables]
   }
 
   /** Start every node. After {@link close} it starts them again. */
-  async listen(): Promise<void> {
+  listen(): Promise<void> {
+    return this.whileBinding(this.start(this.nodes.map(node => node.port)))
+  }
+
+  /**
+   * {@link close}, then start every node on the port it started on. As after
+   * the restart of a real cluster, the data, functions and slots are kept; the
+   * scripts, `CONFIG SET` parameters and `ACL SETUSER` users are not. A close
+   * during the restart wins; the restart of a closed cluster starts it.
+   */
+  restart(): Promise<void> {
+    const restart = async () => {
+      await this.close()
+      for (const restartable of this.restartables) {
+        await restartable.forgetProcessState()
+      }
+      await this.start(this.startPorts)
+    }
+    return this.whileBinding(restart())
+  }
+
+  /** Drop every connection to every node; the nodes go on listening. */
+  async disconnectClients(): Promise<void> {
+    await Promise.all(this.servers.map(server => server.disconnectClients()))
+  }
+
+  private whileBinding(work: Promise<void>): Promise<void> {
+    const binding = work.finally(() => {
+      if (this.binding === binding) {
+        this.binding = undefined
+      }
+    })
+    this.binding = binding
+    return binding
+  }
+
+  private async start(ports: readonly number[]): Promise<void> {
     for (const restartable of this.restartables) {
       restartable.reopen()
     }
-    this.binding = this.bindNodes().finally(() => {
-      this.binding = undefined
-    })
     try {
-      await this.binding
+      await this.bindNodes(ports)
     } catch (err) {
-      await this.close()
+      await this.shutDown()
       throw err
     }
   }
 
-  private async bindNodes(): Promise<void> {
+  private async bindNodes(ports: readonly number[]): Promise<void> {
     for (let index = 0; index < this.servers.length; index++) {
-      await this.servers[index].listen(this.nodes[index].port)
+      await this.servers[index].listen(ports[index])
     }
 
     // Backfill actual ports — when basePort is 0 the OS assigns random ports
@@ -77,16 +115,21 @@ export class RedisCluster {
       this.nodes[index].port = actualPort
       this.topology.nodes[index].port = actualPort
     })
+    this.startPorts = this.nodes.map(node => node.port)
   }
 
   async close(): Promise<void> {
-    for (const restartable of this.restartables) {
-      restartable.close()
-    }
     // Nodes bind one after another: closing now would leave the listen in
     // progress to bind the remaining ones afterwards.
     if (this.binding) {
       await this.binding.catch(() => {})
+    }
+    await this.shutDown()
+  }
+
+  private async shutDown(): Promise<void> {
+    for (const restartable of this.restartables) {
+      restartable.close()
     }
     const results = await Promise.allSettled(
       this.servers.map(server => server.close()),

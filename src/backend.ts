@@ -126,6 +126,18 @@ export class Backend {
     }
   }
 
+  /**
+   * Forget what a real server that is shut down and started again has lost: the
+   * scripts, and the CONFIG SET parameters and ACL users no file holds. The
+   * data and functions it loads from the RDB file it saved on its way down.
+   */
+  forgetProcessState(): Promise<void> {
+    return this.inEveryTurn(async state => {
+      state.scriptCache.flush()
+      await resetConfig(state)
+    })
+  }
+
   private async inEveryTurn(
     work: (state: RedisServerState) => unknown,
   ): Promise<void> {

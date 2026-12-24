@@ -787,7 +787,9 @@ registers the two names as commands.
 on accepted sockets. It tracks them, so `close()` destroys every connection and
 settles without waiting for clients to leave. `listen()` after `close()` starts
 the server again on the same state (`RedisServerState.reopen()`); a
-`RedisCluster` resyncs its replicas and follows the masters again.
+`RedisCluster` resyncs its replicas and follows the masters again. The mock's
+`restart()` does both on the startup ports, and in between
+`Backend.forgetProcessState()` drops what a real server loses with its process.
 `CONFIG SET port` moves the listener through `RedisServerState.listener`: a new
 `net.Server` replaces the old one, whose connections stay open; a cluster node
 announces the new port, and `reset()` moves it back.
