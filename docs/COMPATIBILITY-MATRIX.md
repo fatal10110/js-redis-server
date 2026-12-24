@@ -108,7 +108,7 @@ knows the name, not that this package implements the subcommand.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `acl dryrun` | - | yes | yes | yes | yes | yes | yes | [#305](https://github.com/fatal10110/js-redis-server/issues/305) |
 | `client capa` | - | - | - | - | - | yes | yes | [#842](https://github.com/fatal10110/js-redis-server/issues/842) |
-| `client import-source` | - | - | - | - | - | - | yes | [#864](https://github.com/fatal10110/js-redis-server/issues/864) |
+| `client import-source` | - | - | - | - | - | - | yes | [#923](https://github.com/fatal10110/js-redis-server/issues/923) |
 | `client no-evict` | - | yes | yes | yes | yes | yes | yes | [#296](https://github.com/fatal10110/js-redis-server/issues/296) |
 | `client no-touch` | - | - | yes | yes | yes | yes | yes | [#251](https://github.com/fatal10110/js-redis-server/issues/251) |
 | `client setinfo` | - | - | yes | yes | yes | yes | yes | [#297](https://github.com/fatal10110/js-redis-server/issues/297) |
@@ -150,6 +150,7 @@ One row per `FeatureId`. A gate that is `-` everywhere is met only by a custom
 | `bitmap.range-before-lookup` | - | - | - | yes | yes | yes | yes | [#658](https://github.com/fatal10110/js-redis-server/issues/658) |
 | `blocking.reexecute-on-wake` | - | - | yes | yes | yes | yes | yes | [#701](https://github.com/fatal10110/js-redis-server/issues/701) |
 | `client.capa` | - | - | - | - | - | yes | yes | [#842](https://github.com/fatal10110/js-redis-server/issues/842) |
+| `client.import-source` | - | - | - | - | - | - | yes | [#923](https://github.com/fatal10110/js-redis-server/issues/923) |
 | `client.info-multi-lazy-state` | - | - | - | - | - | - | yes | [#522](https://github.com/fatal10110/js-redis-server/issues/522) |
 | `client.kill.id-list` | - | - | - | - | - | - | yes | [#249](https://github.com/fatal10110/js-redis-server/issues/249) |
 | `client.kill.id-positive` | - | yes | yes | yes | yes | yes | yes | [#249](https://github.com/fatal10110/js-redis-server/issues/249) |
@@ -177,14 +178,18 @@ One row per `FeatureId`. A gate that is `-` everywhere is met only by a custom
 | `cluster.exec-pubsub-in-queue-order` | - | - | - | yes | yes | - | - | [#766](https://github.com/fatal10110/js-redis-server/issues/766) |
 | `cluster.exec-shard-pubsub` | - | - | - | yes | yes | yes | yes | [#696](https://github.com/fatal10110/js-redis-server/issues/696) |
 | `cluster.flushslot` | - | - | - | - | - | - | yes | [#652](https://github.com/fatal10110/js-redis-server/issues/652) |
+| `cluster.gossip-skips-receiver` | - | - | - | yes | yes | yes | yes | [#923](https://github.com/fatal10110/js-redis-server/issues/923) |
 | `cluster.ignores-databases` | - | - | yes | yes | yes | yes | yes | [#891](https://github.com/fatal10110/js-redis-server/issues/891) |
 | `cluster.info-links-buffer-line` | - | yes | yes | yes | yes | yes | yes | [#604](https://github.com/fatal10110/js-redis-server/issues/604) |
 | `cluster.info-node-fail-counts` | - | - | - | - | - | - | yes | [#604](https://github.com/fatal10110/js-redis-server/issues/604) |
+| `cluster.links` | - | yes | yes | yes | yes | yes | yes | [#923](https://github.com/fatal10110/js-redis-server/issues/923) |
+| `cluster.links-message-queue` | - | - | yes | yes | yes | yes | yes | [#923](https://github.com/fatal10110/js-redis-server/issues/923) |
 | `cluster.lost-keys-signalled` | - | - | yes | yes | yes | yes | yes | [#884](https://github.com/fatal10110/js-redis-server/issues/884) |
 | `cluster.migrateslots` | - | - | - | - | - | - | yes | [#845](https://github.com/fatal10110/js-redis-server/issues/845) |
 | `cluster.migrating-mixed-keys-tryagain` | - | yes | yes | yes | yes | yes | yes | [#85](https://github.com/fatal10110/js-redis-server/issues/85) |
 | `cluster.multi-db` | - | - | - | - | - | - | yes | [#301](https://github.com/fatal10110/js-redis-server/issues/301) |
 | `cluster.myshardid` | - | - | yes | yes | yes | yes | yes | [#864](https://github.com/fatal10110/js-redis-server/issues/864) |
+| `cluster.node-id-whole` | - | yes | yes | yes | yes | yes | yes | [#923](https://github.com/fatal10110/js-redis-server/issues/923) |
 | `cluster.open-slot-refuses-cross-db` | - | - | - | - | - | - | yes | [#807](https://github.com/fatal10110/js-redis-server/issues/807) |
 | `cluster.replica-open-slots` | - | - | - | - | - | yes | yes | [#890](https://github.com/fatal10110/js-redis-server/issues/890) |
 | `cluster.replicate-no-one` | - | - | - | - | - | - | yes | [#652](https://github.com/fatal10110/js-redis-server/issues/652) |
@@ -261,6 +266,10 @@ One row per `FeatureId`. A gate that is `-` everywhere is met only by a custom
 | `help.client-redis7-text` | - | yes | yes | yes | yes | yes | yes | [#491](https://github.com/fatal10110/js-redis-server/issues/491) |
 | `help.client-valkey81-filters` | - | - | - | - | - | - | yes | [#491](https://github.com/fatal10110/js-redis-server/issues/491) |
 | `help.client-valkey90-filters` | - | - | - | - | - | - | yes | [#491](https://github.com/fatal10110/js-redis-server/issues/491) |
+| `help.cluster-bus-last` | - | - | - | yes | yes | yes | yes | [#923](https://github.com/fatal10110/js-redis-server/issues/923) |
+| `help.cluster-migration` | - | - | - | - | - | - | - | [#923](https://github.com/fatal10110/js-redis-server/issues/923) |
+| `help.cluster-slot-stats` | - | - | - | - | - | yes | yes | [#923](https://github.com/fatal10110/js-redis-server/issues/923) |
+| `help.cluster-valkey-text` | - | - | - | - | - | yes | yes | [#923](https://github.com/fatal10110/js-redis-server/issues/923) |
 | `help.debug-close-cluster-link` | - | - | - | - | - | yes | yes | [#832](https://github.com/fatal10110/js-redis-server/issues/832) |
 | `help.debug-clusterlink` | - | yes | yes | yes | yes | yes | yes | [#832](https://github.com/fatal10110/js-redis-server/issues/832) |
 | `help.debug-dict-resizing` | - | - | - | yes | yes | yes | yes | [#832](https://github.com/fatal10110/js-redis-server/issues/832) |
