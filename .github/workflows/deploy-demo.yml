@@ -105,7 +105,7 @@ jobs:
 
       # vite-plugin-node-polyfills inlines what it polyfills into the shipped
       # artifact, so "it's only a dev dependency" does not hold for it (#393).
-      # The demo polyfills only `buffer` and shims crypto's SHA-1; this fails
+      # The demo polyfills only `buffer` and shims crypto's hashes; this fails
       # the build if a config change lets crypto-browserify's `elliptic` back
       # into the Pages bundle.
       # grep exits 0 on a match, 1 on none, 2 on error (e.g. the glob matched

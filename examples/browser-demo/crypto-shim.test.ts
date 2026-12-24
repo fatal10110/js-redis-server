@@ -5,6 +5,8 @@ import shim, { createHash, randomBytes } from './crypto-shim'
 
 const nodeSha1 = (data: string | Buffer) =>
   nodeCrypto.createHash('sha1').update(data).digest('hex')
+const nodeSha256 = (data: string | Buffer) =>
+  nodeCrypto.createHash('sha256').update(data).digest('hex')
 
 describe('crypto shim sha1', () => {
   test('matches the FIPS 180 "abc" vector', () => {
@@ -56,6 +58,50 @@ describe('crypto shim sha1', () => {
 
   test('rejects any other algorithm loudly', () => {
     assert.throws(() => createHash('md5'), /unsupported hash md5/)
+  })
+})
+
+describe('crypto shim sha256', () => {
+  test('matches the FIPS 180 "abc" vector', () => {
+    assert.strictEqual(
+      createHash('sha256').update('abc').digest('hex'),
+      'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+    )
+  })
+
+  test('matches node:crypto across every padding boundary', () => {
+    for (let len = 0; len <= 200; len++) {
+      const bytes = Buffer.alloc(len, 0)
+      for (let i = 0; i < len; i++) {
+        bytes[i] = (i * 31 + len) & 0xff
+      }
+      assert.strictEqual(
+        createHash('sha256').update(bytes).digest('hex'),
+        nodeSha256(bytes),
+        `length ${len}`,
+      )
+    }
+  })
+
+  test('hashes strings as UTF-8 and concatenates updates, like Node', () => {
+    const password = 'pässwörd ✓'
+    assert.strictEqual(
+      shim.createHash('sha256').update(password).digest('hex'),
+      nodeSha256(password),
+    )
+    assert.strictEqual(
+      createHash('sha256').update('ab').update(Buffer.from('c')).digest('hex'),
+      nodeSha256('abc'),
+    )
+  })
+
+  test('raw digest is a Buffer with the same bytes', () => {
+    const digest = createHash('sha256').update('elem').digest()
+    assert.ok(Buffer.isBuffer(digest))
+    assert.deepStrictEqual(
+      digest,
+      nodeCrypto.createHash('sha256').update('elem').digest(),
+    )
   })
 })
 
