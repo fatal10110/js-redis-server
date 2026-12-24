@@ -124,6 +124,14 @@ describe('DEBUG SLEEP', () => {
 })
 
 describe('DEBUG RELOAD', () => {
+  test('drops an empty hash of HSETEX', async () => {
+    const { run } = start({ compatibility: 'valkey-9.0' })
+    await run('hsetex', 'h', 'EX', '0', 'FIELDS', '1', 'f', '1')
+    assert.strictEqual(await run('type', 'h'), 'hash')
+    assert.strictEqual(await run('debug', 'reload'), 'OK')
+    assert.strictEqual(await run('exists', 'h'), 0)
+  })
+
   test('without a saved file fails once the data is gone', async () => {
     for (const [compatibility, message] of [
       ['redis-7.0', 'ERR Error trying to load the RDB dump'],

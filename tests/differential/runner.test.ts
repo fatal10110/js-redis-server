@@ -242,61 +242,6 @@ describe('differential run: known differences', () => {
     assert.strictEqual(issue('redis-7.2', {}), undefined)
   })
 
-  const published = (...events: string[]) =>
-    events
-      .map(event => {
-        const [name, key] = event.split(' ')
-        return `*4[$"pmessage" $"__key*__:*" $"__keyevent@0__:${name}" $"${key}"]`
-      })
-      .join(' ')
-
-  /** The issue of events that differ after `ran`: `[command, real reply]`. */
-  const eventsIssue = (
-    preset: CompatibilitySpec,
-    ran: ReadonlyArray<readonly [string, string]>,
-    real: string[],
-    mock: string[],
-  ) =>
-    issue(preset, {
-      events: true,
-      commands: ran.map(([command]) => command.split(' ')),
-      replies: ran.map(([, reply]) => reply),
-      real: published(...real),
-      mock: published(...mock),
-    })
-
-  test('HSETEX: only a time that is over', () => {
-    const at = (options: string, real: string[], mock: string[]) =>
-      eventsIssue(
-        'valkey-9.0',
-        [[`HSETEX hash ${options} FIELDS 1 a 1`, ':1']],
-        real,
-        mock,
-      )
-    const mock = ['hset hash', 'hdel hash']
-    assert.strictEqual(at('EXAT 1', ['hexpired hash'], mock), 808)
-    assert.strictEqual(at('EX 0', [], mock), 808)
-    assert.strictEqual(at('PXAT 1', ['new hash'], ['new hash', ...mock]), 808)
-    assert.strictEqual(
-      at('PXAT 1', ['hexpired hash', 'del hash'], [...mock, 'del hash']),
-      808,
-    )
-    assert.strictEqual(
-      at('EX 100', ['hset hash', 'hexpire hash'], mock),
-      undefined,
-    )
-    assert.strictEqual(at('EX 100', [], mock), undefined)
-    assert.strictEqual(
-      at('EXAT 1', ['hset hash', 'hexpire hash'], mock),
-      undefined,
-    )
-    assert.strictEqual(
-      at('EXAT 1', ['hexpired hash'], ['hset hash']),
-      undefined,
-    )
-    assert.strictEqual(at('EXAT 1', ['del hash'], mock), undefined)
-  })
-
   test('error() with a table: only another error text', () => {
     const at = (mock: string) =>
       issue('redis-6.2', {

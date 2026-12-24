@@ -576,7 +576,7 @@ for (const profile of PROFILES) {
             ['HGETEX _h PXAT 1 FIELDS 2 a b', hdel('h', 2)],
             ['HGETEX _h PXAT 1 FIELDS 2 c nofield', 'hdel(h) del(h)'],
             ['HSETEX _h PXAT 1 FIELDS 1 a 1', ''],
-            ['HSET _h x 1 y 1 z 1', SAME],
+            ['HSET _h x 1 y 1 z 1', 'new(h) hset(h)'],
             ['HSETEX _h PXAT 1 FIELDS 1 a 1', ''],
             ['HSETEX _h PXAT 1 FIELDS 2 z 1 a 1', 'hdel(h)'],
             ['HSETEX _h PXAT 1 FIELDS 2 x 1 y 1', `${hdel('h', 2)} del(h)`],
@@ -587,6 +587,48 @@ for (const profile of PROFILES) {
     }
   }
 }
+
+test('a replica does not get an empty hash of HSETEX', async () => {
+  await withShard('valkey-9.0', async shard => {
+    await assertRows(shard, 'valkey-9.0', [
+      ['SET _str abc', 'new(str) set(str)'],
+      ['HSETEX _o EX 0 FIELDS 1 f 1', ''],
+      ['RENAME _o _o2', ''],
+      ['COPY _o2 _o3', ''],
+      ['EXPIRE _o3 100', ''],
+      ['RENAMENX _o3 _o4', ''],
+      ['HSETEX _o2 EX 100 FIELDS 1 a 1', 'new(o2) hset(o2) hexpire(o2)'],
+      ['DEL _o4', ''],
+      ['HSETEX _w EX 0 FIELDS 1 f 1', ''],
+      ['HMGET _w f', ''],
+      ['HSET _w a 1', 'new(w) hset(w)'],
+      ['SADD _s 1', SAME],
+    ])
+    // A write that replaces the empty hash adds the key on the replica.
+    for (const [write, expected] of [
+      ['SET _e v', 'new(e) set(e)'],
+      ['SETEX _e 100 v', 'new(e) set(e) expire(e)'],
+      ['SUNIONSTORE _e _s', 'new(e) sunionstore(e)'],
+      ['BITOP NOT _e _str', 'new(e) set(e)'],
+      ['COPY _str _e REPLACE', 'new(e) copy_to(e)'],
+      ['RENAME _str _e', 'new(e) rename_from(str) rename_to(e)'],
+    ]) {
+      await assertRows(shard, 'valkey-9.0', [
+        ['SET _str abc', 'set(str)'],
+        ['HSETEX _e EX 0 FIELDS 1 f 1', ''],
+        [write, expected],
+        ['DEL _e', 'del(e)'],
+      ])
+    }
+
+    const { master, replica, replicationLinks } = shard
+    await master.run('HSETEX', '{r}e', 'EX', '0', 'FIELDS', '1', 'f', '1')
+    replicationLinks.forEach(link => link.close())
+    replicationLinks.forEach(link => link.reopen())
+    assert.strictEqual(await master.run('EXISTS', '{r}e'), 1)
+    assert.strictEqual(await replica.run('EXISTS', '{r}e', '{r}o2'), 1)
+  })
+})
 
 test('a key created for a BITFIELD that FAILs is not propagated', async () => {
   for (const profile of from('redis-7.0')) {

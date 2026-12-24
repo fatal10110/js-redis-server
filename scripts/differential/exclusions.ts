@@ -33,6 +33,16 @@ export const EXCLUSIONS: readonly Exclusion[] = [
       RANDOM_PICKS.includes(name) && Number(args[2]) < -1000,
   },
   {
+    // `HSETEX h EX 0 FIELDS 1 f v` leaves a missing key as an empty hash, and
+    // `HRANDFIELD h` or `HRANDFIELD h -3` then crashes 9.0.0 (#808).
+    unsafe: true,
+    reason: 'a random field of an empty hash crashes Valkey 9.0',
+    matches: (name, args, profile) =>
+      name === 'HRANDFIELD' &&
+      profile.has('hash.past-time-expires') &&
+      !(Number(args[2]) >= 0),
+  },
+  {
     // `error({1,2})` crashes 7.0.15 (#726): the error handler expects a table
     // with an `err` field.
     unsafe: true,

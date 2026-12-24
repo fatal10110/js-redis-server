@@ -499,6 +499,9 @@ with `GT` or `LT`.
   order, as Redis iterates a listpack; a smaller count replies its random
   sample in that order too (#706). Redis does so from 7.2; the random order of
   6.2 / 7.0 samples, and of a hash stored as a hashtable, is not modelled.
+- On Valkey `HSETEX` with a time already past leaves a missing key as an empty
+  hash (#808). `HRANDFIELD key` and `HRANDFIELD key -count` on it crash
+  valkey-server 9.0.0; here they are nil and an empty array.
 - A negative count of `HRANDFIELD`, `SRANDMEMBER` and `ZRANDMEMBER` has no upper
   limit, as in Redis: the picks are drawn while the reply is written, also from
   `EXEC`. A Lua script and the in-memory client take the reply as one JavaScript
@@ -917,7 +920,8 @@ Redis 7.0+, so the `redis-6.2` profile rejects it.
 - [x] Hash-field commands: `HGETDEL` → `hdel`; `HEXPIRE`/`HPEXPIRE`/
       `HEXPIREAT`/`HPEXPIREAT`/`HGETEX EX|PX|...` → `hexpire` (`hdel` for a
       time already past); `HGETEX PERSIST` → `hpersist`; `HSETEX` → `hset` then
-      `hexpire`/`hdel`. `SORT ... STORE` → `sortstore`.
+      `hexpire`/`hdel`. On Valkey a time already past is one `hexpired`, and
+      `HSETEX` then publishes no `hset`. `SORT ... STORE` → `sortstore`.
 - [x] `keymiss` (class `m`): a read lookup of a missing key, as real Redis'
       `lookupKeyRead` publishes it. Readonly commands read every key they
       name (`XREAD` twice per stream, or, like `XREADGROUP`, only up to the
