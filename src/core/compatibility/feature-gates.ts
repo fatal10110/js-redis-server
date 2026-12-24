@@ -1325,4 +1325,10 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // (redis@6.2.14 scripting.c:1002). Probed on redis-server 6.2.14 and 7.0.15
   // and valkey-server 7.2.5 (#894).
   'script.replicate-commands-always-true': { redis: '7.0.0', valkey: '7.2.0' },
+  // The keys of a slot a node has lost are deleted as modified keys (WATCH,
+  // client-side caching) and on its replicas (`delKeysInSlot`, redis@7.2.0
+  // cluster.c:7609, valkey@7.2.5 :7651; a bare `dbDelete` in redis@7.0.15
+  // :7061). Probed on clusters of redis 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and
+  // valkey 8.0.0, 9.0.0 (#884).
+  'cluster.lost-keys-signalled': { redis: '7.2.0', valkey: '7.2.0' },
 }

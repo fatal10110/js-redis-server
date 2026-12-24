@@ -24,6 +24,7 @@ import {
 import { parseTimeoutMs } from './blocking'
 import { parseClusterSlot } from './cluster-slot'
 import {
+  dropLostKeysAfterThisCommand,
   dropShardSubscribers,
   keysInSlot,
   redirectAfterThisCommand,
@@ -345,8 +346,9 @@ function expectSubcommandArgs(
  * CLUSTER SETSLOT `<slot>` MIGRATING|IMPORTING|NODE `<id>` | STABLE
  * (redis 7.2.4 cluster.c, valkey 8.0.0 `clusterParseSetSlotCommand`). The
  * open-slot state is this node's own; NODE moves the slot for every node
- * at once (the mock has no gossip). A master that gives its last slot away
- * stays a master here, where a real one turns into a replica of the new
+ * at once (the mock has no gossip), and an old owner that was not the one asked
+ * deletes the keys it still holds there. A master that gives its last slot
+ * away stays a master here, where a real one turns into a replica of the new
  * owner (`cluster-allow-replica-migration`).
  */
 function clusterSetSlot(
@@ -423,6 +425,7 @@ function clusterSetSlot(
     resetSlotStats(server, slot, owner?.id !== target.id)
     if (owner && owner.id !== target.id) {
       dropShardSubscribers(server, slot, owner.id)
+      dropLostKeysAfterThisCommand(server, slot, owner.id)
     }
     if (target.id === localNodeId) {
       topology.setImporting(localNodeId, slot, null)

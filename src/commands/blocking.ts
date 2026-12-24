@@ -128,6 +128,15 @@ function readyKeysOf(server: RedisServerState): ReadyKeys {
   return readyKeys
 }
 
+/**
+ * Serve the clients woken so far now, for a change that is no command's own
+ * (`handleClientsBlockedOnKeys` from `beforeSleep`): what comes next in this
+ * turn finds them answered.
+ */
+export function serveReadyKeys(server: RedisServerState): void {
+  readyKeysOf(server).serve()
+}
+
 export type BlockOnKeysOptions<TResult> = {
   keys: readonly Buffer[]
   /**

@@ -291,6 +291,7 @@ export type FeatureId =
   | 'script.number-arg-integers'
   | 'script.set-repl-one-argument'
   | 'script.replicate-commands-always-true'
+  | 'cluster.lost-keys-signalled'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

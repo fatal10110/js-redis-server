@@ -3,7 +3,7 @@ import {
   type RedisDatabase,
   type RedisServerState,
 } from '../state'
-import { redirectBlockedClients } from './blocking'
+import { redirectBlockedClients, serveReadyKeys } from './blocking'
 
 // What a slot that changes hands does to its keys, clients and counters, for
 // CLUSTER SETSLOT and MIGRATESLOTS.
@@ -49,6 +49,42 @@ export function redirectAfterThisCommand(server: RedisServerState): void {
       void peer.runInTurn(() => redirectBlockedClients(peer))
     }
   })
+}
+
+/**
+ * The keys the old owner of a slot still holds when another node is told the
+ * slot has moved. It deletes them once it hears so (`delKeysInSlot`), which
+ * here is after this command, or the EXEC it is in, unless the slot is back by
+ * then.
+ */
+export function dropLostKeysAfterThisCommand(
+  server: RedisServerState,
+  slot: number,
+  previousOwnerId: string,
+): void {
+  const owner = server.clusterNodeState(previousOwnerId)
+  if (!owner || owner === server) return
+  void server.runInTurn(() => {
+    void owner.runInTurn(() => {
+      if (!owner.clusterTopology.nodeOwnsSlot(previousOwnerId, slot)) {
+        dropLostKeys(owner, slot)
+      }
+    })
+  })
+}
+
+function dropLostKeys(owner: RedisServerState, slot: number): void {
+  const signalled = owner.profile.has('cluster.lost-keys-signalled')
+  // Ahead of the keys, whose deletion would answer an XREADGROUP.
+  if (signalled) redirectBlockedClients(owner)
+  for (const database of owner.databases) {
+    for (const key of keysInSlot(database, slot)) {
+      if (signalled) database.handOver(key)
+      else database.dropUnsignalled(key)
+    }
+  }
+  // Before 7.2 it does answer one, on 7.0, ahead of the redirection.
+  if (!signalled) serveReadyKeys(owner)
 }
 
 function clusterPeers(server: RedisServerState): RedisServerState[] {
