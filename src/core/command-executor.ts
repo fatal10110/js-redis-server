@@ -484,7 +484,7 @@ export class CommandExecutor {
         if (policyResult) {
           monitor.rejected = refusedUnseen(policy, plan)
           if (isOwnRefusal(policy, policyResult)) monitor.stats?.called()
-          return applyPolicyShortCircuit(plan, ctx, policyResult)
+          return applyPolicyShortCircuit(ctx, policyResult)
         }
         // Held back by CLIENT PAUSE: the checks before it start over.
         const refusal =
@@ -492,7 +492,6 @@ export class CommandExecutor {
         if (refusal) {
           monitor.rejected = plan.definition.name !== 'exec'
           return applyPolicyShortCircuit(
-            plan,
             ctx,
             // A redirection answers EXEC as it is, without EXECABORT.
             CLUSTER_PRE_EXECUTION_ERROR_CODES.has(refusal.code)
@@ -590,7 +589,7 @@ export class CommandExecutor {
         if (policyResult) {
           monitor.rejected = refusedUnseen(policy, plan)
           if (isOwnRefusal(policy, policyResult)) monitor.stats?.called()
-          return applyPolicyShortCircuit(plan, ctx, policyResult)
+          return applyPolicyShortCircuit(ctx, policyResult)
         }
       }
 
@@ -986,15 +985,16 @@ const CLUSTER_PRE_EXECUTION_ERROR_CODES = new Set([
 ])
 
 /**
- * A policy that short-circuits with an error while a command is being queued in
- * MULTI dirties the transaction, so the later EXEC aborts.
+ * An error a policy short-circuits with is a refusal: the command never runs.
+ * In MULTI it dirties the transaction, so the later EXEC aborts, whatever the
+ * command: DISCARD and WATCH too, unlike the errors they raise themselves
+ * (`rejectCommand` calls `flagTransaction`, redis@7.2.4:src/server.c:3700-3710).
  */
 function applyPolicyShortCircuit(
-  plan: CommandPlan,
   ctx: RedisExecutionContext,
   result: RedisResult,
 ): RedisResult {
-  if (isTransactionQueueError(plan, ctx, result)) {
+  if (result.value.kind === 'error') {
     ctx.session.markTransactionDirty()
   }
 
@@ -1188,24 +1188,13 @@ function isAsyncFunction(value: unknown): boolean {
 }
 
 /**
- * True when a policy short-circuit returned an error while queuing a command in
- * MULTI — i.e. the command was rejected at queue time. Redis aborts the whole
- * transaction on EXEC in that case, so the session must be marked dirty.
- */
-function isTransactionQueueError(
-  plan: CommandPlan,
-  ctx: RedisExecutionContext,
-  result: RedisResult,
-): boolean {
-  return shouldDirtyTransaction(plan, ctx) && result.value.kind === 'error'
-}
-
-/**
- * Whether an error on this plan should dirty the current transaction.
+ * Whether an error thrown on this plan should dirty the current transaction.
  *
  * Only meaningful while the session is in `transaction` mode. Commands flagged
- * `transaction` are the control commands themselves (MULTI/EXEC/DISCARD/WATCH);
- * their errors must not abort the transaction, so they are excluded.
+ * `transaction` are the control commands themselves (MULTI/EXEC/DISCARD/WATCH),
+ * which run there; the errors they raise must not abort the transaction, so
+ * they are excluded. A refusal before they run does abort it:
+ * {@link applyPolicyShortCircuit}.
  */
 function shouldDirtyTransaction(
   plan: CommandPlan,
