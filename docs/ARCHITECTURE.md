@@ -308,9 +308,10 @@ and key-extraction (and therefore a command's own `CROSSSLOT`/`MOVED` errors)
 happen at queue time, not at `EXEC` time; in a cluster, `EXEC` then refuses a
 queue whose commands touch different slots (`-CROSSSLOT`, transaction
 discarded). Only what Redis refuses at queue time dirties
-the transaction there (an unknown command or subcommand, or a count the command
-table's arity rejects); a command whose own argument check fails is queued as
-a plan carrying the error as `deferredError`, which `executePlan` raises after
+the transaction there (an unknown command or subcommand, a count the command
+table's arity rejects, or an error a policy returns, for the control commands
+too: `DISCARD` answered `NOPERM`); a command whose own argument check fails is
+queued as a plan carrying the error as `deferredError`, which `executePlan` raises after
 the policy chain when `EXEC` runs it; its cluster routing keys are the ones Redis's
 `getKeysFromCommand` finds in the raw arguments without running the parser —
 the command's getkeys procedure (`CommandDefinition.rawKeys`), else the legacy

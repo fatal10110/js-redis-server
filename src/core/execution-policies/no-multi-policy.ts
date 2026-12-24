@@ -31,9 +31,6 @@ export function createNoMultiPolicy(): ExecutionPolicy {
         return
       }
 
-      // MULTI and WATCH carry the `transaction` flag, whose errors do not
-      // dirty the transaction on their own; this refusal does.
-      ctx.session.markTransactionDirty()
       return RedisResult.fromError(
         errors.commandNotAllowedInTransaction(name, profile),
       )
