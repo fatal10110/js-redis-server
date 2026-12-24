@@ -240,7 +240,7 @@ type DatabaseUsage = {
 }
 
 function databaseUsage(db: RedisDatabase): DatabaseUsage {
-  const entries = db.readEntries()
+  const entries = db.storedEntries()
   let expires = 0
   let contentBytes = 0
   for (const { key, value, expiresAt } of entries) {

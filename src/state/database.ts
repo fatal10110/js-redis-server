@@ -1113,25 +1113,21 @@ export class RedisDatabase {
     })
   }
 
+  /** How many keys are stored, those that expired but are still there included. */
   size(): number {
-    this.sweepExpired()
     return this.entries.size
   }
 
   /**
-   * The INFO keyspace counters, after an active-expiry sweep: `keys`, how
-   * many of them carry a TTL (`expires`), the mean remaining TTL of those in
-   * whole milliseconds (`avgTtlMs`, 0 without any), and how many hashes hold
-   * a field with a TTL (`subexpiry` / `keys_with_volatile_items`).
+   * The INFO keyspace counters: `keys`, how many of them carry a TTL
+   * (`expires`), the mean remaining TTL of those in whole milliseconds
+   * (`avgTtlMs`, 0 without any), and how many hashes hold a field with a TTL
+   * (`subexpiry` / `keys_with_volatile_items`). Like {@link size}, they count
+   * the keys and fields that expired but are still stored, and leave them.
    *
    * Real Redis's `avg_ttl` is a running estimate, sampled by its active-expire
    * cycle (0 until the first cycle that sees a volatile key); this is the
    * exact mean the estimate converges to.
-   *
-   * The sweep reclaims every expired key first, so an expired key is never
-   * counted. Real Redis counts one in `keys` and `expires` until lazy or
-   * active expiry reclaims it, so right after a TTL runs out its counts can
-   * be higher than these.
    */
   keyspaceStats(now = this.clock.now()): {
     keys: number
@@ -1139,14 +1135,13 @@ export class RedisDatabase {
     avgTtlMs: number
     hashesWithFieldTtl: number
   } {
-    this.sweepExpired(now)
     let expires = 0
     let ttlSumMs = 0
     let hashesWithFieldTtl = 0
     for (const entry of this.entries.values()) {
       if (entry.expiresAt === undefined) continue
       expires += 1
-      // Negative only on a replica, for a key its master has yet to delete.
+      // Negative for a key that expired but is still stored.
       ttlSumMs += Math.max(0, Number(addInt64(entry.expiresAt, -now)))
     }
     // Every hash with a field TTL is in `hashFieldExpiry` (the bound may be
@@ -1188,6 +1183,25 @@ export class RedisDatabase {
   isExpired(key: Buffer, now = this.clock.now()): boolean {
     const entry = this.entries.get(keyId(key))
     return entry !== undefined && isPastDeadline(entry, now)
+  }
+
+  /**
+   * The name of a random key that has not expired, null without any
+   * (`dbRandomKey()`). An expired key it picks on the way is removed, as by any
+   * access; the others stay. A replica removes none, so where every key has a
+   * TTL it gives up on the 100th pick, whose key may have expired.
+   */
+  randomKey(random: RandomSource): Buffer | null {
+    const entries = [...this.entries.values()]
+    const allVolatile = entries.every(entry => entry.expiresAt !== undefined)
+    for (let pick = 1; entries.length > 0; pick++) {
+      const index = random.index(entries.length)
+      const entry = entries[index]
+      if (!this.evictIfExpired(entry)) return entry.key
+      if (!this.isReplica) entries.splice(index, 1)
+      else if (allVolatile && pick === 100) return entry.key
+    }
+    return null
   }
 
   /**

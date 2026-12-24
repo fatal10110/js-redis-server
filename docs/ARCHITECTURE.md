@@ -571,6 +571,9 @@ stays until the master's deletion arrives. On a master, `getLiveEntry` still cal
 [`evictIfExpired`](../src/state/database.ts) on reads that encounter an
 expired key before the next sweep. Either path deletes the entry and emits an
 `evict` mutation event so `WATCH` observes expiry exactly like a real delete.
+What only counts keys (`size()`, `keyspaceStats()`, `storedEntries()`: DBSIZE,
+INFO, MEMORY STATS, CLUSTER COUNTKEYSINSLOT) counts an expired key that is still
+stored, and leaves it there.
 The sweep keeps a lower bound on the earliest key deadline and on each hash's
 earliest field deadline, so a tick with nothing due walks no key.
 Commands look values up with `RedisDatabase.read*()`, which returns the stored
