@@ -19,11 +19,21 @@ import {
   REDIS_CLUSTER_SLOT_COUNT,
   type RedisClusterNode,
   type RedisClusterTopology,
-  type RedisDatabase,
   type RedisServerState,
 } from '../state'
-import { parseTimeoutMs, redirectBlockedClients } from './blocking'
+import { parseTimeoutMs } from './blocking'
 import { parseClusterSlot } from './cluster-slot'
+import {
+  dropShardSubscribers,
+  keysInSlot,
+  redirectAfterThisCommand,
+  resetSlotStats,
+} from './cluster-slot-owner'
+import {
+  cancelSlotMigrations,
+  getSlotMigrations,
+  migrateSlots,
+} from './cluster-slot-migration'
 import { clusterSlotStats } from './cluster-slot-stats'
 import { parseInt64Token, unknownSubcommandError } from './helpers'
 import { subcommandSyntaxError } from '../core/subcommand-errors'
@@ -63,6 +73,9 @@ const clusterIntrospection = {
       tips: ['nondeterministic_output', 'request_policy:all_shards'],
     }),
     commandSubcommandInfo('cluster|flushslot', -3),
+    commandSubcommandInfo('cluster|migrateslots', -4),
+    commandSubcommandInfo('cluster|getslotmigrations', 2),
+    commandSubcommandInfo('cluster|cancelslotmigrations', 2),
     // Valkey 9.0 made the argument optional (`REPLICATE NO ONE`).
     commandSubcommandInfo('cluster|replicate', profile =>
       profile.has('cluster.replicate-no-one') ? -3 : 3,
@@ -71,18 +84,15 @@ const clusterIntrospection = {
     commandSubcommandInfo('cluster|addslots', -3),
     commandSubcommandInfo('cluster|addslotsrange', -4),
     commandSubcommandInfo('cluster|bumpepoch', 2),
-    commandSubcommandInfo('cluster|cancelslotmigrations', 2),
     commandSubcommandInfo('cluster|count-failure-reports', 3),
     commandSubcommandInfo('cluster|delslots', -3),
     commandSubcommandInfo('cluster|delslotsrange', -4),
     commandSubcommandInfo('cluster|failover', -2),
     commandSubcommandInfo('cluster|flushslots', 2),
     commandSubcommandInfo('cluster|forget', 3),
-    commandSubcommandInfo('cluster|getslotmigrations', 2),
     commandSubcommandInfo('cluster|help', 2),
     commandSubcommandInfo('cluster|links', 2),
     commandSubcommandInfo('cluster|meet', -4),
-    commandSubcommandInfo('cluster|migrateslots', -4),
     commandSubcommandInfo('cluster|migration', -4, REDIS_84_MIGRATION),
     commandSubcommandInfo('cluster|replicas', 3),
     commandSubcommandInfo('cluster|reset', -2),
@@ -152,9 +162,7 @@ export function createClusterCommand(localNodeId: string): CommandDefinition {
             throw new RedisCommandError('Invalid slot')
           }
           return RedisResult.create(
-            RedisValue.integer(
-              keysInSlot(ctx.server.getDatabase(0), Number(slot)).length,
-            ),
+            RedisValue.integer(keysInSlot(ctx.db, Number(slot)).length),
           )
         }
         case 'getkeysinslot': {
@@ -168,7 +176,7 @@ export function createClusterCommand(localNodeId: string): CommandDefinition {
           ) {
             throw new RedisCommandError('Invalid slot or number of keys')
           }
-          const keys = keysInSlot(ctx.server.getDatabase(0), Number(slot))
+          const keys = keysInSlot(ctx.db, Number(slot))
           return RedisResult.create(
             RedisValue.array(
               keys
@@ -197,6 +205,21 @@ export function createClusterCommand(localNodeId: string): CommandDefinition {
         case 'flushslot':
           if (ctx.server.profile.has('cluster.flushslot')) {
             return clusterFlushSlot(args.subcommand, args.rest, ctx)
+          }
+          break
+        case 'migrateslots':
+          if (ctx.server.profile.has('cluster.migrateslots')) {
+            return migrateSlots(args.rest, localNodeId, ctx.server)
+          }
+          break
+        case 'getslotmigrations':
+          if (ctx.server.profile.has('cluster.migrateslots')) {
+            return getSlotMigrations(ctx.server)
+          }
+          break
+        case 'cancelslotmigrations':
+          if (ctx.server.profile.has('cluster.migrateslots')) {
+            return cancelSlotMigrations(ctx.server)
           }
           break
         case 'replicate':
@@ -379,11 +402,6 @@ function expectSubcommandArgs(
   }
 }
 
-/** The keys of `db` that hash to `slot`, in the database's order. */
-function keysInSlot(db: RedisDatabase, slot: number): Buffer[] {
-  return db.keys().filter(key => keyHashSlot(key) === slot)
-}
-
 /**
  * CLUSTER SETSLOT `<slot>` MIGRATING|IMPORTING|NODE `<id>` | STABLE
  * (redis 7.2.4 cluster.c, valkey 8.0.0 `clusterParseSetSlotCommand`). The
@@ -401,6 +419,9 @@ function clusterSetSlot(
   const { profile } = server
   if (topology.getNode(localNodeId)?.role !== 'master') {
     throw new RedisCommandError('Please use SETSLOT only with masters.')
+  }
+  if (server.slotMigrations.inProgress().length > 0) {
+    throw new RedisCommandError('Slot export in progress.')
   }
 
   const slot = parseClusterSlot(rest[0])
@@ -447,14 +468,16 @@ function clusterSetSlot(
     topology.setMigrating(localNodeId, slot, null)
   } else if (action === 'node' && fits(5)) {
     const target = lookupMaster('Unknown node')
-    const keyCount = keysInSlot(server.getDatabase(0), slot).length
-    if (owner?.id === localNodeId && target.id !== localNodeId && keyCount) {
+    const holdsKeys = server.databases.some(
+      database => keysInSlot(database, slot).length > 0,
+    )
+    if (owner?.id === localNodeId && target.id !== localNodeId && holdsKeys) {
       throw new RedisCommandError(
         `Can't assign hashslot ${slot} to a different node while I still hold keys for this hash slot.`,
       )
     }
     checkOptions(3)
-    if (keyCount === 0) {
+    if (!holdsKeys) {
       topology.setMigrating(localNodeId, slot, null)
     }
     topology.assignSlot(slot, target.id)
@@ -476,51 +499,6 @@ function clusterSetSlot(
 }
 
 /**
- * The shard subscribers of a slot that changed hands: at once on the node
- * asked, and in the next turn of the others, ahead of the clients that follow
- * the slot there. (A real owner told `NODE <itself>` drops its own too, which
- * would hit here the subscribers that already followed the slot to its new
- * owner, when that one is told last.)
- */
-function dropShardSubscribers(
-  server: RedisServerState,
-  slot: number,
-  previousOwnerId: string,
-): void {
-  // Before 7.2.2 only the nodes of the shard that had the slot look.
-  const affected = ({ clusterNode }: RedisServerState) =>
-    server.profile.has('cluster.slot-change-unsubscribes-anywhere') ||
-    (clusterNode?.masterId ?? clusterNode?.id) === previousOwnerId
-  if (affected(server)) {
-    server.dropShardSubscribers(slot)
-  }
-  for (const peer of clusterPeers(server).filter(affected)) {
-    void peer.runInTurn(() => peer.dropShardSubscribers(slot))
-  }
-}
-
-/**
- * Every node looks for blocked clients to redirect from its cron
- * (`clientsCronHandleTimeout`), so not before this command, or the EXEC it is
- * in, is over: a slot that left and came back in one EXEC redirects nobody.
- */
-function redirectAfterThisCommand(server: RedisServerState): void {
-  void server.runInTurn(() => {
-    redirectBlockedClients(server)
-    for (const peer of clusterPeers(server)) {
-      void peer.runInTurn(() => redirectBlockedClients(peer))
-    }
-  })
-}
-
-function clusterPeers(server: RedisServerState): RedisServerState[] {
-  return server.clusterTopology.nodes.flatMap(({ id }) => {
-    const node = server.clusterNodeState(id)
-    return node && node !== server ? [node] : []
-  })
-}
-
-/**
  * The TIMEOUT `<milliseconds>` of Valkey 8.0+'s SETSLOT, among arguments that
  * are otherwise ignored (valkey@9.0.0 cluster_legacy.c:7345). It bounds the
  * wait for the replicas to take the change, which here is instant, so it is
@@ -537,19 +515,6 @@ function checkSetSlotTimeout(
       }
       parseTimeoutMs(options[index + 1], profile)
     }
-  }
-}
-
-/** A slot's counters start over on every node that sees it change hands. */
-function resetSlotStats(
-  server: RedisServerState,
-  slot: number,
-  moved: boolean,
-): void {
-  server.slotStats.reset(slot)
-  if (!moved) return
-  for (const node of server.clusterTopology.nodes) {
-    server.clusterNodeState(node.id)?.slotStats.reset(slot)
   }
 }
 

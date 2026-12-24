@@ -424,8 +424,10 @@ export class RedisDatabase {
         this.mutations.emit({
           type: 'delete',
           ...base,
-          // An expired key's deletion is no command's own.
-          ...(event.type === 'delete' && { notification: event.notification }),
+          // An expired key's deletion is no command's own, and one with
+          // `replicaEvents` is announced as DEL here ({@link handOver}).
+          ...(event.type === 'delete' &&
+            !event.replicaEvents && { notification: event.notification }),
         })
         return
       case 'expire':
@@ -502,6 +504,43 @@ export class RedisDatabase {
 
     this.removeEntry(existing, 'delete')
     return true
+  }
+
+  /**
+   * Drop a key whose slot went to another cluster node. It counts as modified
+   * (WATCH, client-side caching), but only the replicas, which get a DEL,
+   * announce it (`delKeysInSlot`, valkey@9.0.0 cluster_legacy.c:7081).
+   */
+  handOver(key: Buffer): void {
+    if (this.entries.delete(keyId(key))) {
+      this.emit({
+        type: 'delete',
+        database: this.id,
+        key: Buffer.from(key),
+        notification: { unannounced: true },
+        replicaEvents: ['del'],
+      })
+    }
+  }
+
+  /**
+   * Store a key that comes from another cluster node as the commands named by
+   * `events` would, one event each.
+   */
+  takeOver(
+    { key, value, expiresAt }: KeyspaceEntry,
+    [first, ...rest]: readonly string[],
+  ): void {
+    this.withOrigin(first).set(key, value)
+    for (const event of rest) {
+      this.withOrigin(event).emit({
+        type: 'notify',
+        database: this.id,
+        key,
+        valueType: value.type,
+      })
+    }
+    if (expiresAt !== undefined) this.expire(key, expiresAt)
   }
 
   /**

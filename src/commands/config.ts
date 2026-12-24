@@ -41,6 +41,8 @@ import {
 const KEYSPACE_NOTIFY_PARAM = 'notify-keyspace-events'
 const PROTO_MAX_BULK_LEN_PARAM = 'proto-max-bulk-len'
 const LATENCY_PERCENTILES_PARAM = 'latency-tracking-info-percentiles'
+const SLOT_MIGRATION_LOG_PARAM = 'cluster-slot-migration-log-max-len'
+const SLOT_MIGRATION_LOG_DEFAULT = '1000'
 
 // Redis' bounds for `proto-max-bulk-len` (config.c: createSizeTConfig).
 const PROTO_MAX_BULK_LEN_MIN = 1048576n
@@ -508,6 +510,12 @@ const CONFIG_PARAMS: readonly ConfigParam[] = [
     current: server => (server.clusterEnabled ? 'yes' : 'no'),
   },
   {
+    name: SLOT_MIGRATION_LOG_PARAM,
+    defaultValue: SLOT_MIGRATION_LOG_DEFAULT,
+    kind: intKind(0n, INT64_MAX),
+    since: 'cluster.migrateslots',
+  },
+  {
     name: 'cluster-slot-stats-enabled',
     defaultValue: 'no',
     kind: BOOL,
@@ -823,6 +831,14 @@ export function configuredEncodingLimits(
 /** The live `hll-sparse-max-bytes`: the longest sparse HyperLogLog (#664). */
 export function configuredHllSparseMaxBytes(server: RedisServerState): number {
   return Number(server.configValues.get('hll-sparse-max-bytes') ?? '3000')
+}
+
+/** How many slot migrations a cluster node remembers. */
+export function slotMigrationLogMaxLength(server: RedisServerState): number {
+  return Number(
+    server.configValues.get(SLOT_MIGRATION_LOG_PARAM) ??
+      SLOT_MIGRATION_LOG_DEFAULT,
+  )
 }
 
 /** The live `appendonly`, which WAITAOF goes by. */

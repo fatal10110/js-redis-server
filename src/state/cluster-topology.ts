@@ -105,6 +105,17 @@ export class RedisClusterTopology {
   }
 
   /**
+   * Gives a master the greatest epoch, a new one unless its own already is
+   * (`clusterBumpConfigEpochWithoutConsensus`).
+   */
+  claimGreatestEpoch(nodeId: string): void {
+    const own = this.configEpochs.get(nodeId) ?? 0
+    if (own === 0 || own !== this.latestEpoch) {
+      this.configEpochs.set(nodeId, ++this.latestEpoch)
+    }
+  }
+
+  /**
    * The shard id a node reports (`CLUSTER MYSHARDID`): its own on a master, its
    * master's on a replica. A promoted replica gets a new one
    * (valkey@9.0.0 cluster_legacy.c:7712).

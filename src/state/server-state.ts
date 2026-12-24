@@ -19,6 +19,7 @@ import { ClientPauseState } from './client-pause'
 import { PersistenceState } from './persistence-state'
 import { ReplicationState } from './replication-state'
 import { ClusterSlotStats } from './cluster-slot-stats'
+import { SlotMigrations } from './slot-migrations'
 import { ServerStats } from './server-stats'
 import { ClientTrackingTable } from './client-tracking'
 import type { RedisClientSession } from '../core/redis-context'
@@ -130,6 +131,8 @@ export class RedisServerState {
   readonly replication = new ReplicationState()
   /** What CLUSTER SLOT-STATS reports of each slot beyond its keys. */
   readonly slotStats = new ClusterSlotStats()
+  /** CLUSTER MIGRATESLOTS: the slots that moved from or to this node. */
+  readonly slotMigrations: SlotMigrations
   /** What INFO counts, until CONFIG RESETSTAT. */
   readonly stats: ServerStats
   /**
@@ -204,6 +207,7 @@ export class RedisServerState {
     this.clock = options?.clock ?? new ServerClock()
     this.clientPause = new ClientPauseState(this.clock)
     this.persistence = new PersistenceState(this.clock)
+    this.slotMigrations = new SlotMigrations(this.clock)
     this.startPassword = Buffer.from(options?.requirepass ?? '')
     this.requirepassValue = this.startPassword
     this.luaInstructionLimit = options?.luaInstructionLimit
@@ -266,6 +270,10 @@ export class RedisServerState {
     for (const database of this.databases) {
       database.subscribe(event => {
         if (event.type === 'evict') this.stats.expiredKeys++
+        // Of any database: the slots may have had keys in it.
+        if (event.type === 'flush') {
+          this.slotMigrations.finishAll('failed', 'Data was flushed')
+        }
       })
     }
 

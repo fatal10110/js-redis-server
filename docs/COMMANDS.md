@@ -820,10 +820,13 @@ Known differences from Redis:
 - [x] `CLUSTER MYSHARDID` - Redis 7.2+, Valkey. The ID of the node's shard, the same on a master and its replicas; `REPLICATE NO ONE` gives the replica a new one
 - [x] `READONLY` - Allow read-only commands against a direct replica connection for slots served by its master
 - [x] `READWRITE` - Disable replica read mode on the current connection
-- [x] `CLUSTER KEYSLOT key` / `COUNTKEYSINSLOT slot` / `GETKEYSINSLOT slot count` - The slot of a key; the node's own keys in a slot (any node answers, owner or not)
+- [x] `CLUSTER KEYSLOT key` / `COUNTKEYSINSLOT slot` / `GETKEYSINSLOT slot count` - The slot of a key; the node's own keys in a slot (any node answers, owner or not), in the selected database
 - [x] `CLUSTER SETSLOT slot IMPORTING node-id | MIGRATING node-id | NODE node-id | STABLE` - Reshard a slot by hand, as `redis-cli --cluster reshard` does. IMPORTING / MIGRATING are the node's own state, shown on its own `CLUSTER NODES` line (`[slot-<-id]`, `[slot->-id]`); NODE moves the slot for every node at once (the mock has no gossip), refused while the old owner still holds keys of the slot. The old owner then answers `MOVED` to its clients blocked on a key of the slot, and unsubscribes the slot's shard subscribers with a `sunsubscribe` push. Valkey 8.0+ also takes `TIMEOUT milliseconds` after the action, which is validated and has no effect (a slot moves at once), and ignores other arguments there. A master that gives away its last slot stays a master, where a real one becomes a replica of the new owner
 - [x] `CLUSTER SLOT-STATS SLOTSRANGE start end | ORDERBY metric [LIMIT n] [ASC|DESC]` - Valkey 8.0+. The key count of each slot of the node's shard, and with `CONFIG SET cluster-slot-stats-enabled yes` its `cpu-usec`, `network-bytes-in` and `network-bytes-out`, counted per command as Valkey does (EXEC, scripts, blocked commands and shard messages included). Not counted: the replication stream (a master's bytes out, a replica's bytes in) and the invalidations a tracking client gets for its own write (#846); an inline request counts as its RESP form, and `valkey-8.0` counts the whole reply where 8.0 leaves out the header of one of deferred length (`SMEMBERS`, `ZRANGEBYSCORE`, `XRANGE`, `XREAD`, a script's table)
 - [x] `CLUSTER FLUSHSLOT slot [ASYNC|SYNC]` - Valkey 9.0+. Delete the node's keys of a slot, in every database
+- [x] `CLUSTER MIGRATESLOTS SLOTSRANGE start end [start end ...] NODE node-id [SLOTSRANGE ...]` - Valkey 9.0+. Move slots and their keys, of every database, to another master. The reply comes first, as on a real server; the move then happens at once, right after the command (or its `EXEC`), where a real one streams the keys while it goes on serving them. The slot's clients are treated as by `SETSLOT NODE`. A target that refuses (a replica, or slots opened there by `SETSLOT`) shows as a `failed` job
+- [x] `CLUSTER GETSLOTMIGRATIONS` - Valkey 9.0+. The node's migrations, newest first, exported and imported; a replica lists its master's imports. The state is `connecting`, then `success`, `failed` or `cancelled`; the states in between do not occur. `CONFIG SET cluster-slot-migration-log-max-len` limits the finished ones kept
+- [x] `CLUSTER CANCELSLOTMIGRATIONS` - Valkey 9.0+. Cancel the exports still in progress: here only those of the same `MULTI`, or `No migrations ongoing`
 - [x] `CLUSTER REPLICATE NO ONE` - Valkey 9.0+. Turn a replica into an empty master, a shard of its own without slots (`+OK` and no effect on a master). `CLUSTER REPLICATE node-id` is not implemented
 - [x] `ASKING` - The next command may use a slot this node is importing (one command; inside MULTI until EXEC)
 
@@ -848,14 +851,14 @@ exceptions:
 - `READONLY` and `READWRITE` answer `+OK` from Valkey 8.0.
 
 > The nodes of a cluster are fixed at startup (config-driven); slots move
-> only through `CLUSTER SETSLOT`, and a replica leaves its master only through
+> only through `CLUSTER SETSLOT` and `MIGRATESLOTS`, and a replica leaves its master only through
 > `CLUSTER REPLICATE NO ONE`. The other reconfiguration commands are out
 > of scope by design:
 
 - [ ] `CLUSTER MEET` / `FORGET` / `REPLICATE node-id` / `SAVECONFIG`
 - [ ] `CLUSTER ADDSLOTS` / `DELSLOTS` / `FLUSHSLOTS`
 - [ ] `CLUSTER BUMPEPOCH` / `RESET` / `FAILOVER`
-- [ ] `CLUSTER MIGRATESLOTS` / `GETSLOTMIGRATIONS` / `CANCELSLOTMIGRATIONS` (Valkey 9.0+, #845)
+- [ ] `CLUSTER SYNCSLOTS` (Valkey 9.0+, internal: what the nodes of a slot migration send each other)
 - [ ] `CLUSTER LINKS` / `REPLICAS` / `SLAVES` / `COUNT-FAILURE-REPORTS` / `SET-CONFIG-EPOCH`
 
 ## 14. Pub/Sub Commands
