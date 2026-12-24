@@ -7,6 +7,7 @@ import {
 } from '../core/redis-context'
 import type { CompatibilityProfile } from '../core/compatibility/profile'
 import { INT64_MAX } from '../core/int64'
+import { openSlotsNode } from '../core/open-slots'
 import {
   type BinaryFloat,
   longDoubleTimesThousand,
@@ -55,7 +56,7 @@ export function redirectBlockedClients(server: RedisServerState): void {
       if (
         !owner ||
         topology.nodeCanServeReadonlySlot(node.id, slot) ||
-        topology.importingSource(node.id, slot)
+        topology.importingSource(openSlotsNode(node, session, server), slot)
       ) {
         continue
       }
@@ -155,8 +156,9 @@ export type BlockOnKeysOptions<TResult> = {
    */
   type?: RedisDataValue['type']
   /**
-   * Without `type`: which modified-key events count, for a command whose real
-   * counterpart is woken by some of them only (all, when omitted).
+   * Which modified-key events count, for a command whose real counterpart is
+   * woken by some of them only (all, when omitted). It shows even when nothing
+   * is ready: from 7.2 a woken command can be refused (`refuseRerun`).
    * `signalKeyReady` and SWAPDB always do.
    */
   wakesOn?: (event: RedisMutationEvent) => boolean
@@ -262,7 +264,8 @@ export async function blockOnKeys<TResult>(
       return [
         // `valueType`, never `value`: reading that clones the whole value.
         db.subscribeKey(key, event => {
-          if (event.type === 'write' && event.valueType === type) signal()
+          if (event.type !== 'write' || event.valueType !== type) return
+          if (!wakesOn || wakesOn(event)) signal()
         }),
         db.subscribeKeySwap(key, swap => {
           if (swap.valueType === type) signal()

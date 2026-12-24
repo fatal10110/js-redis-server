@@ -377,8 +377,8 @@ call is a write is
 table and the flags a script or function declares. Function libraries replicate
 to the replicas like the keyspace does ([`src/cluster.ts`](../src/cluster.ts)), and
 on 6.2 so do `SCRIPT LOAD` and `SCRIPT FLUSH`. Inside
-a transaction, the slot of the _first_ keyed command is pinned per-session in a
-`WeakMap` so every subsequent queued command must hash to the same slot.
+a transaction, the queued commands are kept per-session in a `WeakMap`, with the
+slot of each, for EXEC's own check.
 
 A slot being resharded (`CLUSTER SETSLOT`) is open on two nodes: each node's
 MIGRATING / IMPORTING state lives in the shared topology, keyed by node id,
@@ -388,8 +388,13 @@ the keys up (`RedisDatabase.peekExists`, which neither expires nor counts)
 and answers `ASK` or `TRYAGAIN` on the source, and serves the target only
 after `ASKING` (`ClientSession.clusterAsking`, cleared after the next
 command unless that leaves the client in MULTI) or for an `asking`-flagged
-command (RESTORE-ASKING). EXEC routes its whole queue again before running
-it; the queued commands themselves are not routed a second time.
+command (RESTORE-ASKING). A Valkey 8.0 replica goes by its master's open slots
+for a `READONLY` client ([`openSlotsNode`](../src/core/open-slots.ts)). EXEC
+routes its whole queue again before running it, unless Valkey 8.0 emptied the
+queue on a refused command or a touched WATCH; the queued commands themselves are
+not routed a second time. A command the server processes again, one `CLIENT PAUSE`
+held back or, from 7.2, a blocked one that a ready key woke, is routed again too
+(`refuseRerun`).
 
 `SETSLOT NODE` also settles the slot's clients: its shard subscribers are
 unsubscribed (`RedisServerState.dropShardSubscribers`), and clients blocked on

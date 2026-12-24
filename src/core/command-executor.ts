@@ -494,7 +494,10 @@ export class CommandExecutor {
           return applyPolicyShortCircuit(
             plan,
             ctx,
-            refuseCommand(plan.definition, refusal, ctx),
+            // A redirection answers EXEC as it is, without EXECABORT.
+            CLUSTER_PRE_EXECUTION_ERROR_CODES.has(refusal.code)
+              ? RedisResult.fromError(refusal)
+              : refuseCommand(plan.definition, refusal, ctx),
           )
         }
       }

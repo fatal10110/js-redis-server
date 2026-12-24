@@ -8,6 +8,7 @@ import type {
   RedisClientSession,
   RedisExecutionContext,
 } from '../redis-context'
+import { emptiedQueue } from './emptied-queue'
 
 /**
  * Sessions in MULTI that queued a write or may-replicate command
@@ -123,17 +124,6 @@ function stopsQueueing({ session, executor }: RedisExecutionContext): boolean {
     session.isTransactionDirty() ||
     (session.isWatchDirty() &&
       executor.profile.has('transaction.watch-dirty-stops-queue'))
-  )
-}
-
-/**
- * Valkey 8.0 also drops what was queued before the refused command or the
- * touch (`resetClientMultiState` in `flagTransaction` and `touchWatchedKey`).
- */
-function emptiedQueue({ session, executor }: RedisExecutionContext): boolean {
-  return (
-    (session.isTransactionDirty() || session.isWatchDirty()) &&
-    executor.profile.has('transaction.refusal-empties-queue')
   )
 }
 
