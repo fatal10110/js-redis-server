@@ -10,6 +10,14 @@ export type CommandStats = {
   latencies: Map<number, number>
 }
 
+/** The latencies of one command, as LATENCY HISTOGRAM replies them. */
+export type LatencyHistogram = {
+  name: string
+  calls: number
+  /** The calls that took up to so many microseconds, cumulative. */
+  buckets: [usec: number, calls: number][]
+}
+
 /** Redis' default `latency-tracking-info-percentiles`. */
 const DEFAULT_LATENCY_PERCENTILES: readonly number[] = [50, 99, 99.9]
 
@@ -154,6 +162,21 @@ export class ServerStats {
         return `latency_percentiles_usec_${infoSafe(name)}:${percentiles.join(',')}`
       })
   }
+
+  /**
+   * Each command with latencies, also while `latency-tracking` is off. By
+   * name, which puts a container before its subcommands as Redis does; the
+   * order of its hash tables is not modelled.
+   */
+  latencyHistograms(): LatencyHistogram[] {
+    return [...this.commands]
+      .filter(([, { latencies }]) => latencies.size > 0)
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([name, { latencies }]) => {
+        const buckets = cumulativeBuckets(latencies)
+        return { name, calls: buckets[buckets.length - 1][1], buckets }
+      })
+  }
 }
 
 /** `getSafeInfoString`: a name cannot break INFO's `name:value` lines. */
@@ -191,6 +214,32 @@ export function latencyBucket(usec: number): number {
   const nanos = Math.min(Math.max(usec * 1000, 1), 1_000_000_000)
   const width = bucketWidth(nanos)
   return (Math.floor(nanos / width) + 1) * width - 1
+}
+
+/** The highest value the histogram has a bucket for, over its limit of 1 s. */
+const HIGHEST_NANOS = 2 ** 30 - 1
+
+/**
+ * `fillCommandCDF` (redis@7.0.15:src/latency.c:467): steps that double from
+ * 1024 ns on, each up to the end of the histogram's bucket it falls in, and
+ * how many latencies are no longer. Steps that add none are left out.
+ */
+function cumulativeBuckets(
+  latencies: ReadonlyMap<number, number>,
+): LatencyHistogram['buckets'] {
+  const sorted = [...latencies].sort(([a], [b]) => a - b)
+  const buckets: LatencyHistogram['buckets'] = []
+  let calls = 0
+  let next = 0
+  for (let step = 1024; next < sorted.length; step *= 2) {
+    const highest = Math.min(step + bucketWidth(step) - 1, HIGHEST_NANOS)
+    const before = next
+    while (next < sorted.length && sorted[next][0] <= highest) {
+      calls += sorted[next++][1]
+    }
+    if (next > before) buckets.push([Math.floor(highest / 1000), calls])
+  }
+  return buckets
 }
 
 /**

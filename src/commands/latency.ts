@@ -1,11 +1,12 @@
 import { asciiLowerCase } from '../core/ascii-case'
 import { defineCommand } from '../core/command-definition'
 import { t } from '../core/command-schema'
-import type { CompatibilityProfile } from '../core/compatibility'
 import { RedisCommandError } from '../core/redis-error'
 import { RedisResult } from '../core/redis-result'
 import { RedisValue } from '../core/redis-value'
 import { asCString } from '../core/subcommand-errors'
+import type { RedisServerState } from '../state/server-state'
+import { latencyMonitorEnabled } from './config'
 import { latencyHelpLines } from './container-help'
 import {
   array,
@@ -20,7 +21,7 @@ import { commandSubcommandInfo } from './introspection'
 type Subcommand = {
   /** The arguments after its name; any number without it. */
   argCount?: number
-  run: (args: readonly Buffer[], profile: CompatibilityProfile) => RedisResult
+  run: (args: readonly Buffer[], server: RedisServerState) => RedisResult
 }
 
 const SUBCOMMANDS = new Map<string, Subcommand>([
@@ -44,21 +45,27 @@ const SUBCOMMANDS = new Map<string, Subcommand>([
   ],
   [
     'doctor',
-    { argCount: 0, run: (_, profile) => verbatimText(doctorReport(profile)) },
+    { argCount: 0, run: (_, server) => verbatimText(doctorReport(server)) },
   ],
-  ['histogram', { run: () => RedisResult.create(RedisValue.map([])) }],
+  ['histogram', { run: histogramReply }],
   [
     'help',
     {
       argCount: 0,
-      run: (_, profile) => helpReply(latencyHelpLines(profile), profile),
+      run: (_, { profile }) => helpReply(latencyHelpLines(profile), profile),
     },
   ],
 ])
 
-/** `createLatencyReport()` with `latency-monitor-threshold` 0, the default. */
-function doctorReport(profile: CompatibilityProfile): string {
+/** `createLatencyReport()` of a server without latency events. */
+function doctorReport(server: RedisServerState): string {
+  const { profile } = server
   const valkey = profile.has('latency.doctor-valkey-text')
+  if (latencyMonitorEnabled(server)) {
+    return valkey
+      ? 'No latency spike was observed during the lifetime of this Valkey instance, not in the slightest bit.\n'
+      : 'Dave, no latency spike was observed during the lifetime of this Redis instance, not in the slightest bit. I honestly think you ought to sit down calmly, take a stress pill, and think things over.\n'
+  }
   const url = profile.has('latency.doctor-redis8-url')
     ? 'https://redis.io/docs/latest/operate/oss_and_stack/management/optimization/latency-monitor'
     : 'https://redis.io/topics/latency-monitor'
@@ -73,8 +80,53 @@ function doctorReport(profile: CompatibilityProfile): string {
 }
 
 /**
- * LATENCY LATEST | HISTORY | RESET | GRAPH | DOCTOR | HISTOGRAM | HELP (#337),
- * as a server that has taken no samples answers: nothing is timed here.
+ * The latencies of the commands named, or of all: those INFO latencystats is
+ * made from. A container's name stands for its subcommands too, and one that
+ * is unknown or has no latencies is left out (`latencySpecificCommandsFillCDF`,
+ * redis@7.0.15:src/latency.c:514).
+ */
+function histogramReply(
+  names: readonly Buffer[],
+  { stats }: RedisServerState,
+): RedisResult {
+  const all = stats.latencyHistograms()
+  const found =
+    names.length === 0
+      ? all
+      : names.flatMap(raw => {
+          const wanted = asciiLowerCase(raw.toString())
+          return all.filter(
+            ({ name }) => name === wanted || name.startsWith(`${wanted}|`),
+          )
+        })
+  return RedisResult.create(
+    RedisValue.map(
+      found.map(({ name, calls, buckets }) => [
+        RedisValue.bulkString(Buffer.from(name)),
+        RedisValue.map([
+          [
+            RedisValue.bulkString(Buffer.from('calls')),
+            RedisValue.integer(calls),
+          ],
+          [
+            RedisValue.bulkString(Buffer.from('histogram_usec')),
+            RedisValue.map(
+              buckets.map(([usec, count]) => [
+                RedisValue.integer(usec),
+                RedisValue.integer(count),
+              ]),
+            ),
+          ],
+        ]),
+      ]),
+    ),
+  )
+}
+
+/**
+ * LATENCY LATEST | HISTORY | RESET | GRAPH | DOCTOR | HISTOGRAM | HELP (#337).
+ * HISTOGRAM has the latencies of the commands run (#916). The rest answer as
+ * a server without latency events: the mock monitors none.
  */
 export const latencyCommand = defineCommand({
   name: 'latency',
@@ -105,6 +157,6 @@ export const latencyCommand = defineCommand({
     if (known.argCount !== undefined && args.length !== known.argCount) {
       throw subcommandArityError('LATENCY', subcommand, profile)
     }
-    return known.run(args, profile)
+    return known.run(args, ctx.server)
   },
 })
