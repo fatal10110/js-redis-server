@@ -8,7 +8,12 @@ export type NoiseMask = {
   what: string
   /** `name` is the command, in uppercase, with a container's subcommand. */
   applies(name: string, args: readonly string[]): boolean
-  apply(reply: Reply): Reply
+  apply?(reply: Reply): Reply
+  /**
+   * For noise one side cannot show: `mock`, with what differs from `real` by
+   * no more than the noise made equal to it.
+   */
+  align?(real: Reply, mock: Reply): Reply
 }
 
 const token = (text: string): Reply => ({ type: '!', text })
@@ -49,6 +54,22 @@ const among =
   (...names: string[]) =>
   (name: string) =>
     names.includes(name)
+
+/** Two times left closer than this differ only by when they were asked. */
+const ASKS_APART_MS = 1_000
+
+function alignTimeLeft(real: Reply, mock: Reply): Reply {
+  if (real.items && mock.items) {
+    const items = mock.items.map((item, i) =>
+      real.items![i] ? alignTimeLeft(real.items![i], item) : item,
+    )
+    return { ...mock, items }
+  }
+  // Negative numbers are not times: no key, no deadline.
+  const [a, b] = [Number(real.text), Number(mock.text)]
+  const times = real.type === ':' && mock.type === ':' && a >= 0 && b >= 0
+  return times && Math.abs(a - b) < ASKS_APART_MS ? real : mock
+}
 
 export const NOISE_MASKS: readonly NoiseMask[] = [
   {
@@ -116,15 +137,10 @@ export const NOISE_MASKS: readonly NoiseMask[] = [
       ),
   },
   {
-    // Each side is asked at its own moment: whole seconds, half up.
+    // Each side is asked at its own moment.
     what: 'milliseconds left',
     applies: among('PTTL', 'HPTTL'),
-    apply: reply =>
-      mapNodes(reply, node =>
-        node.type === ':' && Number(node.text) > 0
-          ? token(`<${Math.round(Number(node.text) / 1000)}s>`)
-          : node,
-      ),
+    align: alignTimeLeft,
   },
   {
     what: 'idle times of consumers',
@@ -208,12 +224,28 @@ export function effectiveArgs(args: readonly string[]): readonly string[] {
     : args
 }
 
-/** `reply` to `args` without its noise. */
-export function maskNoise(args: readonly string[], reply: Reply): Reply {
+function masksFor(args: readonly string[]): NoiseMask[] {
   const inner = effectiveArgs(args)
   const name = commandName(inner)
-  return NOISE_MASKS.filter(mask => mask.applies(name, inner)).reduce(
-    (masked, mask) => mask.apply(masked),
+  return NOISE_MASKS.filter(mask => mask.applies(name, inner))
+}
+
+/** `reply` to `args` without its noise. */
+export function maskNoise(args: readonly string[], reply: Reply): Reply {
+  return masksFor(args).reduce(
+    (masked, mask) => mask.apply?.(masked) ?? masked,
     maskNow(reply),
+  )
+}
+
+/** The mock's masked reply to `args`, as it compares with the real one. */
+export function alignNoise(
+  args: readonly string[],
+  real: Reply,
+  mock: Reply,
+): Reply {
+  return masksFor(args).reduce(
+    (aligned, mask) => mask.align?.(real, aligned) ?? aligned,
+    mock,
   )
 }
