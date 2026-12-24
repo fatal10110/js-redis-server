@@ -1,8 +1,10 @@
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -10,6 +12,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import probe  # noqa: E402
+import profile_tests  # noqa: E402
 
 TS = """\
 import { x } from './x'
@@ -231,6 +234,159 @@ process.exit(3)
         r = self.heavy(self.lane)
         self.assertEqual(r.stdout, "ran\n")
         self.assertIn("stop check skipped", r.stderr)
+
+
+class HeavyLockTest(unittest.TestCase):
+    """The slots of heavy.sh, in a directory of their own."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name).resolve()
+        self.procs = []
+
+    def tearDown(self):
+        (self.root / "go").touch()
+        for p in self.procs:
+            p.communicate(timeout=30)
+        self.tmp.cleanup()
+
+    def start(self, name, prefix=(), **env):
+        """A heavy command that creates the file NAME, then runs until the file "go" exists."""
+        script = f"touch {name}; until [ -e go ]; do sleep 0.05; done"
+        base = {k: v for k, v in os.environ.items() if not k.startswith(("HEAVY_", "TEST_"))}
+        p = subprocess.Popen([str(HERE / "heavy.sh"), *prefix, "bash", "-c", script], cwd=self.root, text=True,
+                             env={**base, "LANES_ROOT": str(self.root), "HEAVY_MIN_FREE_MB": "0", **env},
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.procs.append(p)
+        return p
+
+    def started(self, name, within=20):
+        deadline = time.time() + within
+        while time.time() < deadline:
+            if (self.root / name).exists():
+                return True
+            time.sleep(0.05)
+        return False
+
+    def finish(self, p):
+        (self.root / "go").touch()
+        return p.communicate(timeout=30)[1]
+
+    def test_one_slot(self):
+        self.start("a", HEAVY_SLOTS="1")
+        self.assertTrue(self.started("a"))
+        b = self.start("b", HEAVY_SLOTS="1")
+        self.assertFalse(self.started("b", within=1.5))
+        err = self.finish(b)
+        self.assertTrue(self.started("b"))
+        self.assertIn("waiting for a slot", err)
+        waited = re.search(r"waited (\d+) s for the lock, slot 1 of 1", err)
+        self.assertGreaterEqual(int(waited.group(1)), 1, err)
+
+    def test_two_slots(self):
+        a = self.start("a", HEAVY_SLOTS="2")
+        self.assertTrue(self.started("a"))
+        b = self.start("b", HEAVY_SLOTS="2")
+        self.assertTrue(self.started("b"))
+        c = self.start("c", HEAVY_SLOTS="2")
+        self.assertFalse(self.started("c", within=1.5))
+        self.assertIn("waited 0 s for the lock, slot 1 of 2", self.finish(a))
+        self.assertIn("slot 2 of 2", self.finish(b))
+        self.assertRegex(self.finish(c), r"waited [1-9]\d* s for the lock")
+        self.assertTrue(self.started("c"))
+
+    def test_the_first_slot_is_the_lock_of_older_copies(self):
+        (self.root / ".tools").mkdir()
+        self.procs.append(subprocess.Popen(["flock", str(self.root / ".tools" / "heavy.lock"), "bash", "-c",
+                                            "touch old; until [ -e go ]; do sleep 0.05; done"], cwd=self.root))
+        self.assertTrue(self.started("old"))
+        self.start("one", HEAVY_SLOTS="1")
+        self.start("two", HEAVY_SLOTS="2")
+        self.assertTrue(self.started("two"))
+        self.assertFalse(self.started("one", within=1))
+
+    def test_a_second_command_needs_free_memory(self):
+        self.start("a")
+        self.assertTrue(self.started("a"))
+        self.start("b", HEAVY_MIN_FREE_MB="999999999")
+        self.assertFalse(self.started("b", within=1.5))
+
+    def test_runs_on_the_shared_real_servers_go_one_at_a_time(self):
+        self.start("a", prefix=("env", "TEST_BACKEND=real"))
+        self.assertTrue(self.started("a"))
+        self.start("b", TEST_BACKEND="real")
+        self.start("c", prefix=("env", "TEST_BACKEND=mock"))
+        self.assertTrue(self.started("c"))
+        self.assertFalse(self.started("b", within=1))
+
+    def test_exit_code_and_bad_settings(self):
+        env = dict(os.environ, LANES_ROOT=str(self.root))
+        run = lambda *cmd, **more: subprocess.run([str(HERE / "heavy.sh"), *cmd], cwd=self.root,  # noqa: E731
+                                                  env={**env, **more}, capture_output=True, text=True)
+        self.assertEqual(run("bash", "-c", "exit 7").returncode, 7)
+        r = run("echo", "ran", HEAVY_SLOTS="many")
+        self.assertEqual((r.returncode, r.stdout), (2, ""))
+
+
+class ProfileTestsTest(unittest.TestCase):
+    ONE_PROFILE_FAILS = """\
+import { test } from 'node:test'
+import assert from 'node:assert'
+test('always passes', () => {})
+test('fails on 7.2 only', () => assert.notStrictEqual(process.env.REDIS_COMPAT, 'redis-7.2'))
+test('skipped', { skip: true }, () => {})
+"""
+
+    def test_mock_run_with_a_failure_on_one_profile(self):
+        with tempfile.TemporaryDirectory() as d:
+            file = Path(d) / "sample.test.mjs"
+            file.write_text(self.ONE_PROFILE_FAILS)
+            r = subprocess.run([sys.executable, str(HERE / "profile_tests.py"), "-p", "redis-6.2,redis-7.2,valkey-9.0",
+                                str(file)], cwd=HERE.parent.parent, env=dict(os.environ, TMPDIR=d),
+                               capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        rows = [line.split(" (")[0].split() for line in r.stdout.split("\n")[:3]]
+        good = "tests 3 pass 2 fail 0 cancelled 0 skipped 1".split()
+        self.assertEqual(rows, [["redis-6.2", "ok", *good],
+                                ["redis-7.2", "FAILED", *"tests 3 pass 1 fail 1 cancelled 0 skipped 1".split()],
+                                ["valkey-9.0", "ok", *good]])
+        self.assertEqual(r.stdout.count("\n## "), 1)
+        self.assertIn("## redis-7.2 failed (full output: ", r.stdout)
+        self.assertIn("fails on 7.2 only", r.stdout)
+        self.assertNotIn("always passes", r.stdout)
+        self.assertIn("2 of 3 profiles passed", r.stdout)
+
+    def test_no_summary_is_a_failure_with_the_last_lines(self):
+        self.assertEqual(profile_tests.parse("SyntaxError: x\n"), {})
+        out = "\n".join(f"line {i}" for i in range(100))
+        self.assertTrue(profile_tests.details(out).endswith("line 99"))
+        self.assertNotIn("line 0\n", profile_tests.details(out))
+
+    def test_every_real_run_has_servers_of_its_own(self):
+        targets = probe.resolve_profiles("redis-7.2,valkey-9.0")
+        started, removed = [], []
+
+        def ensure(image, args, owner, private):
+            if "valkey" in image:
+                raise RuntimeError("no docker")
+            started.append(probe.container_name(image, args, owner))
+            return started[-1], 7001 if "port" in args else 7002
+
+        script = "console.log(process.env.REDIS_STANDALONE_PORT, process.env.REDIS_STANDALONE_AUTH_PORT)"
+        with mock.patch.object(probe, "ensure", ensure), mock.patch.object(probe, "remove", removed.append), \
+                mock.patch.object(profile_tests, "command", lambda files, real: ["node", "-e", script]):
+            for _ in range(2):
+                run = profile_tests.Run(targets, [], True)
+                self.assertEqual(run.profile(targets[0])[3], "7001 7002\n")
+                self.assertEqual(run.profile(targets[1]), (False, {}, 0, "no server: no docker"))
+                run.close()
+        self.assertEqual(len(set(started)), 4)  # two runs share no server
+        self.assertNotIn(probe.container_name(targets[0][1], ""), started)  # nor one of other agents' probes
+        self.assertEqual([len(names) for names in removed], [4, 4])
+        self.assertLessEqual(set(started), {n for names in removed for n in names})
+        # Several files on one server run one after the other.
+        self.assertIn("--test-concurrency", profile_tests.command(["a"], True))
+        self.assertNotIn("--test-concurrency", profile_tests.command(["a"], False))
 
 
 if __name__ == "__main__":
