@@ -283,6 +283,7 @@ export type FeatureId =
   | 'help.debug-enforce-reply-list'
   | 'help.debug-enforce-reply-list-unindented'
   | 'hash.past-time-expires'
+  | 'set.ifeq'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

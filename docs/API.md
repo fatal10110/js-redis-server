@@ -148,8 +148,8 @@ preset. What a later release added is not part of them: as on the real 9.0.0,
 `HSETEX ... NX` as a syntax error, and `CLUSTER KEYSLOT` on a standalone server
 as cluster support disabled (Valkey 9.1.0 has all of these, and
 answers that `CLUSTER KEYSLOT` with the slot). The presets also do not implement
-everything their release has: real Valkey 9.0.0 accepts `SET ... IFEQ` and
-`COMMANDLOG`, both new in 8.1, and the `valkey-9.0` preset refuses them
+everything their release has: real Valkey 9.0.0 accepts `COMMANDLOG`, new in
+8.1, and the `valkey-9.0` preset refuses it
 ([#300](https://github.com/fatal10110/js-redis-server/issues/300)). A custom
 `{ flavor, version }` (below) turns on only the differences the mock models:
 `9.1.0` adds `HGETDEL`, but not `MSETEX`, `CLUSTERSCAN`, `HSETEX ... NX` or
