@@ -11,7 +11,7 @@ export type CommandStats = {
 }
 
 /** Redis' default `latency-tracking-info-percentiles`. */
-const LATENCY_PERCENTILES = [50, 99, 99.9]
+const DEFAULT_LATENCY_PERCENTILES: readonly number[] = [50, 99, 99.9]
 
 /** `ERROR_STATS_NUMBER` (Redis) and `ERRORSTATS_LIMIT` (Valkey). */
 const ERROR_CODE_LIMIT = 128
@@ -29,6 +29,10 @@ export class ServerStats {
   keyspaceMisses = 0
   /** Every error reply (`stat_total_error_replies`). */
   errorReplies = 0
+  /** `latency-tracking`: whether latencies are recorded and reported. */
+  latencyTracking = true
+  /** `latency-tracking-info-percentiles`: those `# Latencystats` has. */
+  latencyPercentiles = DEFAULT_LATENCY_PERCENTILES
   /**
    * The errors `redis.call` handed to the running script, which are counted
    * already: the script's own reply passing one on does not count it again.
@@ -113,6 +117,12 @@ export class ServerStats {
     this.errorCodesFull = false
   }
 
+  /** Puts the two latency parameters back to their defaults. */
+  resetSettings(): void {
+    this.latencyTracking = true
+    this.latencyPercentiles = DEFAULT_LATENCY_PERCENTILES
+  }
+
   commandLines(): string[] {
     return [...this.commands]
       .filter(([, { calls, rejectedCalls, failedCalls }]) =>
@@ -131,12 +141,15 @@ export class ServerStats {
       .map(([code, count]) => `errorstat_${infoSafe(code)}:count=${count}`)
   }
 
+  /** Each command's line, which without percentiles ends at its colon. */
   latencyLines(): string[] {
+    if (!this.latencyTracking) return []
     return [...this.commands]
       .filter(([, { latencies }]) => latencies.size > 0)
       .map(([name, { latencies }]) => {
-        const percentiles = LATENCY_PERCENTILES.map(
-          p => `p${p}=${(percentile(latencies, p) / 1000).toFixed(3)}`,
+        const percentiles = this.latencyPercentiles.map(
+          p =>
+            `p${formatPercentile(p)}=${(percentile(latencies, p) / 1000).toFixed(3)}`,
         )
         return `latency_percentiles_usec_${infoSafe(name)}:${percentiles.join(',')}`
       })
@@ -149,17 +162,41 @@ function infoSafe(name: string): string {
 }
 
 /**
+ * A percentile as INFO and CONFIG GET print it: C's `%f` without trailing
+ * zeros (`trimDoubleString`). `toFixed` rounds the exact value as C does, but
+ * a tie up and not to even, and drops the sign of `-0`. Only odd multiples of
+ * 1/128 are ties at the sixth decimal.
+ */
+export function formatPercentile(value: number): string {
+  let fixed = value.toFixed(6)
+  const last = Number(fixed.at(-1))
+  if ((value * 128) % 2 === 1 && last % 2 === 1) {
+    fixed = `${fixed.slice(0, -1)}${last - 1}`
+  }
+  const sign = Object.is(value, -0) ? '-' : ''
+  return sign + fixed.replace(/\.?0+$/, '')
+}
+
+/** The width of the histogram's bucket for a latency (`hdr_init(1, 1e9, 2)`). */
+function bucketWidth(nanos: number): number {
+  return 2 ** Math.max(Math.floor(Math.log2(nanos)) - 7, 0)
+}
+
+/**
  * The nanoseconds a latency is reported as: the highest value of its bucket
  * in Redis' latency histogram, which keeps two significant digits (1 us is
- * `1.003`; `hdr_init(1, 1000000000, 2)`).
+ * `1.003`).
  */
 export function latencyBucket(usec: number): number {
   const nanos = Math.min(Math.max(usec * 1000, 1), 1_000_000_000)
-  const width = 2 ** Math.max(Math.floor(Math.log2(nanos)) - 7, 0)
+  const width = bucketWidth(nanos)
   return (Math.floor(nanos / width) + 1) * width - 1
 }
 
-/** `hdr_value_at_percentile`. */
+/**
+ * `hdr_value_at_percentile`: the highest value of the bucket, and for
+ * percentile 0 its lowest.
+ */
 function percentile(
   latencies: ReadonlyMap<number, number>,
   wanted: number,
@@ -170,7 +207,9 @@ function percentile(
   let seen = 0
   for (const [nanos, count] of sorted) {
     seen += count
-    if (seen >= rank) return nanos
+    if (seen >= rank) {
+      return wanted === 0 ? nanos + 1 - bucketWidth(nanos) : nanos
+    }
   }
   return 0
 }

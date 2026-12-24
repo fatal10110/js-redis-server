@@ -2,6 +2,7 @@ import { asciiLowerCase } from '../core/ascii-case'
 import { defineCommand } from '../core/command-definition'
 import { t } from '../core/command-schema'
 import type { CompatibilityProfile, FeatureId } from '../core/compatibility'
+import { parseString2dToken } from '../core/double-token'
 import { redisGlobMatch } from '../core/glob'
 import type { RedisExecutionContext } from '../core/redis-context'
 import {
@@ -29,6 +30,7 @@ import {
 } from './helpers'
 import { configHelpLines } from './container-help'
 import { commandSubcommandInfo } from './introspection'
+import { formatPercentile } from '../state/server-stats'
 import {
   DEFAULT_ENCODING_LIMITS,
   type EncodingLimits,
@@ -38,6 +40,7 @@ import {
 // state (not in its map of config values), so other subsystems can read them.
 const KEYSPACE_NOTIFY_PARAM = 'notify-keyspace-events'
 const PROTO_MAX_BULK_LEN_PARAM = 'proto-max-bulk-len'
+const LATENCY_PERCENTILES_PARAM = 'latency-tracking-info-percentiles'
 
 // Redis' bounds for `proto-max-bulk-len` (config.c: createSizeTConfig).
 const PROTO_MAX_BULK_LEN_MIN = 1048576n
@@ -290,6 +293,39 @@ function parseSaveParams(
   return pairs.join(' ')
 }
 
+/**
+ * `latency-tracking-info-percentiles`: doubles from 0 to 100 separated by
+ * single spaces, none for an empty value
+ * (`setConfigLatencyTrackingInfoPercentilesOutputOption`).
+ */
+function parseLatencyPercentiles(
+  profile: CompatibilityProfile,
+  target: ResolvedConfigName,
+  value: string,
+): number[] {
+  const tokens = value === '' ? [] : value.split(' ')
+  return tokens.map(token => {
+    const percentile = parseString2dToken(token, profile)
+    if (percentile === undefined) {
+      throw configSetFailed(
+        profile,
+        target,
+        value,
+        `Invalid ${LATENCY_PERCENTILES_PARAM} parameters`,
+      )
+    }
+    if (percentile < 0 || percentile > 100) {
+      throw configSetFailed(
+        profile,
+        target,
+        value,
+        `${LATENCY_PERCENTILES_PARAM} parameters should sit between [0.0,100.0]`,
+      )
+    }
+    return percentile
+  })
+}
+
 const DEFAULT_SAVE_POINTS = '3600 1 300 100 60 10000'
 
 const INT_MIN = -2147483648n
@@ -322,6 +358,7 @@ type ConfigKind =
   // Hand-parsed, and backed by a field of the server state, not `configValues`.
   | { type: 'notify-keyspace-events' }
   | { type: 'proto-max-bulk-len' }
+  | { type: 'latency-percentiles' }
   | { type: 'requirepass' }
 
 interface ConfigParam {
@@ -385,7 +422,8 @@ const MAXMEMORY_POLICIES = [
  * (redis 6.2.14 .. 8.0.0 and valkey 8.0.0 / 9.0.0 config.c). Only CONFIG GET
  * and CONFIG SET read them; `set-max-intset-entries`, `hll-sparse-max-bytes`,
  * `notify-keyspace-events`, `proto-max-bulk-len`, `maxclients`,
- * `acllog-max-len` and `acl-pubsub-default` also drive behavior, `requirepass`
+ * `acllog-max-len`, `acl-pubsub-default` and the `latency-tracking` ones also
+ * drive behavior, `requirepass`
  * decides who must AUTH,
  * `port` moves the listener, HELLO reports `availability-zone`, and INFO
  * prints the `maxmemory` ones. Names outside the table are unknown, as they
@@ -522,6 +560,22 @@ const CONFIG_PARAMS: readonly ConfigParam[] = [
     // IO_THREADS_MAX_NUM where it can be set.
     kind: intKind(1n, 256n),
     immutable: profile => !profile.has('config.io-threads-dynamic'),
+  },
+  {
+    name: 'latency-tracking',
+    defaultValue: 'yes',
+    kind: BOOL,
+    since: 'config.redis7-table',
+    current: server => (server.stats.latencyTracking ? 'yes' : 'no'),
+    apply: (server, value) => {
+      server.stats.latencyTracking = value === 'yes'
+    },
+  },
+  {
+    name: LATENCY_PERCENTILES_PARAM,
+    defaultValue: '',
+    kind: { type: 'latency-percentiles' },
+    since: 'config.redis7-table',
   },
   {
     name: 'list-max-listpack-size',
@@ -809,6 +863,8 @@ function configValue(ctx: RedisExecutionContext, param: ConfigParam): string {
       return keyspaceNotifyFlagsToString(ctx.server.notifyKeyspaceEvents)
     case 'proto-max-bulk-len':
       return ctx.server.protoMaxBulkLen.toString()
+    case 'latency-percentiles':
+      return ctx.server.stats.latencyPercentiles.map(formatPercentile).join(' ')
     default:
       return ctx.server.configValues.get(param.name) ?? param.defaultValue
   }
@@ -880,6 +936,7 @@ function configGet(
 type ConfigUpdate =
   | { kind: 'store'; param: ConfigParam; value: string }
   | { kind: 'proto-max-bulk-len'; bytes: bigint }
+  | { kind: 'latency-percentiles'; percentiles: readonly number[] }
   | { kind: 'notify-keyspace-events'; flags: KeyspaceNotifyFlags }
   | { kind: 'requirepass'; password: Buffer }
 
@@ -1071,6 +1128,7 @@ function normalizeConfigValue(
       return value
     case 'notify-keyspace-events':
     case 'proto-max-bulk-len':
+    case 'latency-percentiles':
     case 'requirepass':
       throw new Error(`${target.param.name} is not a stored parameter`)
   }
@@ -1108,6 +1166,11 @@ function parseConfigUpdate(
           PROTO_MAX_BULK_LEN_MIN,
           PROTO_MAX_BULK_LEN_MAX,
         ),
+      }
+    case 'latency-percentiles':
+      return {
+        kind: 'latency-percentiles',
+        percentiles: parseLatencyPercentiles(profile, target, value),
       }
     case 'requirepass':
       return { kind: 'requirepass', password: Buffer.from(rawValue) }
@@ -1171,6 +1234,9 @@ function applyConfigUpdates(
     switch (update.kind) {
       case 'proto-max-bulk-len':
         ctx.server.protoMaxBulkLen = update.bytes
+        break
+      case 'latency-percentiles':
+        ctx.server.stats.latencyPercentiles = update.percentiles
         break
       case 'notify-keyspace-events':
         ctx.server.notifyKeyspaceEvents = update.flags
