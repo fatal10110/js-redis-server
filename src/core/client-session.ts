@@ -1370,8 +1370,8 @@ export class ClientSession implements RedisClientSession {
   /**
    * Send the CLIENT TRACKING invalidations this connection's own command
    * caused once its reply is written (`tracking_pending_keys`, handled after
-   * the reply on every version), ahead of the pushes it held (`afterCommand`
-   * sends them before joining `pending_push_messages`).
+   * the reply on every version), behind the pushes it held: the server adds
+   * them to `pending_push_messages` last.
    */
   private deliverTrackingAfter(
     result: RedisResult,
@@ -1386,8 +1386,8 @@ export class ClientSession implements RedisClientSession {
       {
         ...result.options,
         afterReply: () => {
-          deliver()
           afterReply?.()
+          deliver()
         },
       },
       result.encoded,
