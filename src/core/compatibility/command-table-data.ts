@@ -292,25 +292,95 @@ export const REDIS_80: Readonly<Record<string, CommandTableEntry>> = {
     categories: ['@admin', '@slow', '@dangerous', '@connection'],
   },
   cluster: { flags: [], categories: ['@slow'] },
+  'cluster|addslots': {
+    flags: ['admin', 'stale', 'no_async_loading'],
+    categories: ['@admin', '@slow', '@dangerous'],
+  },
+  'cluster|addslotsrange': {
+    flags: ['admin', 'stale', 'no_async_loading'],
+    categories: ['@admin', '@slow', '@dangerous'],
+  },
+  'cluster|bumpepoch': {
+    flags: ['admin', 'stale', 'no_async_loading'],
+    categories: ['@admin', '@slow', '@dangerous'],
+    tips: ['nondeterministic_output'],
+  },
+  'cluster|count-failure-reports': {
+    flags: ['admin', 'stale'],
+    categories: ['@admin', '@slow', '@dangerous'],
+    tips: ['nondeterministic_output'],
+  },
   'cluster|countkeysinslot': { flags: ['stale'], categories: ['@slow'] },
+  'cluster|delslots': {
+    flags: ['admin', 'stale', 'no_async_loading'],
+    categories: ['@admin', '@slow', '@dangerous'],
+  },
+  'cluster|delslotsrange': {
+    flags: ['admin', 'stale', 'no_async_loading'],
+    categories: ['@admin', '@slow', '@dangerous'],
+  },
+  'cluster|failover': {
+    flags: ['admin', 'stale', 'no_async_loading'],
+    categories: ['@admin', '@slow', '@dangerous'],
+  },
+  'cluster|flushslots': {
+    flags: ['admin', 'stale', 'no_async_loading'],
+    categories: ['@admin', '@slow', '@dangerous'],
+  },
+  'cluster|forget': {
+    flags: ['admin', 'stale', 'no_async_loading'],
+    categories: ['@admin', '@slow', '@dangerous'],
+  },
   'cluster|getkeysinslot': {
     flags: ['stale'],
     categories: ['@slow'],
     tips: ['nondeterministic_output'],
   },
+  'cluster|help': { flags: ['loading', 'stale'], categories: ['@slow'] },
   'cluster|info': {
     flags: ['stale'],
     categories: ['@slow'],
     tips: ['nondeterministic_output'],
   },
   'cluster|keyslot': { flags: ['stale'], categories: ['@slow'] },
+  'cluster|links': {
+    flags: ['stale'],
+    categories: ['@slow'],
+    tips: ['nondeterministic_output'],
+  },
+  'cluster|meet': {
+    flags: ['admin', 'stale', 'no_async_loading'],
+    categories: ['@admin', '@slow', '@dangerous'],
+  },
   'cluster|myid': { flags: ['stale'], categories: ['@slow'] },
+  'cluster|myshardid': {
+    flags: ['stale'],
+    categories: ['@slow'],
+    tips: ['nondeterministic_output'],
+  },
   'cluster|nodes': {
     flags: ['stale'],
     categories: ['@slow'],
     tips: ['nondeterministic_output'],
   },
+  'cluster|replicas': {
+    flags: ['admin', 'stale'],
+    categories: ['@admin', '@slow', '@dangerous'],
+    tips: ['nondeterministic_output'],
+  },
   'cluster|replicate': {
+    flags: ['admin', 'stale', 'no_async_loading'],
+    categories: ['@admin', '@slow', '@dangerous'],
+  },
+  'cluster|reset': {
+    flags: ['admin', 'noscript', 'stale'],
+    categories: ['@admin', '@slow', '@dangerous'],
+  },
+  'cluster|saveconfig': {
+    flags: ['admin', 'stale', 'no_async_loading'],
+    categories: ['@admin', '@slow', '@dangerous'],
+  },
+  'cluster|set-config-epoch': {
     flags: ['admin', 'stale', 'no_async_loading'],
     categories: ['@admin', '@slow', '@dangerous'],
   },
@@ -321,6 +391,11 @@ export const REDIS_80: Readonly<Record<string, CommandTableEntry>> = {
   'cluster|shards': {
     flags: ['loading', 'stale'],
     categories: ['@slow'],
+    tips: ['nondeterministic_output'],
+  },
+  'cluster|slaves': {
+    flags: ['admin', 'stale'],
+    categories: ['@admin', '@slow', '@dangerous'],
     tips: ['nondeterministic_output'],
   },
   'cluster|slots': {
@@ -2718,6 +2793,7 @@ export const REDIS_70: CommandTableDelta = {
   'client|no-touch': null,
   'client|setinfo': null,
   'client|setname': { tips: [] },
+  'cluster|myshardid': null,
   'cluster|shards': { flags: ['stale'] },
   'cluster|slots': { flags: ['stale'] },
   'config|resetstat': { tips: [] },
@@ -2786,15 +2862,32 @@ export const REDIS_62: CommandTableDelta = {
     flags: ['admin', 'random', 'stale'],
     categories: ['@admin', '@slow', '@dangerous'],
   },
+  'cluster|addslots': null,
+  'cluster|addslotsrange': null,
+  'cluster|bumpepoch': null,
+  'cluster|count-failure-reports': null,
   'cluster|countkeysinslot': null,
+  'cluster|delslots': null,
+  'cluster|delslotsrange': null,
+  'cluster|failover': null,
+  'cluster|flushslots': null,
+  'cluster|forget': null,
   'cluster|getkeysinslot': null,
+  'cluster|help': null,
   'cluster|info': null,
   'cluster|keyslot': null,
+  'cluster|links': null,
+  'cluster|meet': null,
   'cluster|myid': null,
   'cluster|nodes': null,
+  'cluster|replicas': null,
   'cluster|replicate': null,
+  'cluster|reset': null,
+  'cluster|saveconfig': null,
+  'cluster|set-config-epoch': null,
   'cluster|setslot': null,
   'cluster|shards': null,
+  'cluster|slaves': null,
   'cluster|slots': null,
   command: { flags: ['random', 'loading', 'stale'] },
   'command|count': null,
@@ -2993,6 +3086,7 @@ export const VALKEY_80: CommandTableDelta = {
   },
   'cluster|info': { flags: ['loading', 'stale'] },
   'cluster|myid': { flags: ['loading', 'stale'] },
+  'cluster|myshardid': { flags: ['loading', 'stale'] },
   'cluster|nodes': { flags: ['loading', 'stale'] },
   'cluster|slot-stats': {
     flags: ['loading', 'stale'],
@@ -3061,10 +3155,30 @@ export const VALKEY_80: CommandTableDelta = {
 }
 
 export const VALKEY_90: CommandTableDelta = {
+  'client|import-source': {
+    flags: ['noscript', 'loading', 'stale'],
+    categories: ['@slow', '@connection'],
+  },
   'client|reply': { flags: ['noscript', 'loading', 'stale', 'no_multi'] },
+  'cluster|cancelslotmigrations': {
+    flags: ['admin', 'stale', 'no_async_loading'],
+    categories: ['@admin', '@slow', '@dangerous'],
+  },
   'cluster|flushslot': {
     flags: ['write', 'admin', 'no_async_loading'],
     categories: ['@keyspace', '@write', '@admin', '@slow', '@dangerous'],
+  },
+  'cluster|getslotmigrations': {
+    flags: ['admin', 'stale', 'no_async_loading'],
+    categories: ['@admin', '@slow', '@dangerous'],
+  },
+  'cluster|migrateslots': {
+    flags: ['admin', 'stale', 'no_async_loading'],
+    categories: ['@admin', '@slow', '@dangerous'],
+  },
+  'cluster|syncslots': {
+    flags: ['admin', 'stale', 'no_async_loading'],
+    categories: ['@admin', '@slow', '@dangerous'],
   },
   delifeq: {
     flags: ['write', 'fast'],

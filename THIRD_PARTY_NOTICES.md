@@ -4,8 +4,10 @@ js-redis-server is under the MIT license (see [LICENSE](LICENSE)). The texts
 that `COMMAND DOCS` answers (summaries, complexities, history, arguments) are
 copied from the `src/commands/*.json` files of Redis and Valkey. In the
 repository they are in `src/core/compatibility/command-docs-data.ts`, written by
-`scripts/generate-command-docs.ts`; in the package they are part of the bundles
-under `dist/`.
+`scripts/generate-command-docs.ts`, and in
+`src/core/compatibility/command-docs-uncaptured.ts` (`REDIS_82`, `REDIS_84` and
+`VALKEY_81`, whose replies `tests/fixtures/command-docs-uncaptured.json` holds); in
+the package they are part of the bundles under `dist/`.
 
 | Constant    | Copied from  | License of the source                                                                                   |
 | ----------- | ------------ | ------------------------------------------------------------------------------------------------------- |
@@ -13,12 +15,16 @@ under `dist/`.
 | `REDIS_72`  | Redis 7.2.4  | BSD-3-Clause, [below](#redis-up-to-72)                                                                  |
 | `REDIS_74`  | Redis 7.4.4  | RSALv2 or SSPLv1: [LICENSE.txt of 7.4.4](https://github.com/redis/redis/blob/7.4.4/LICENSE.txt)         |
 | `REDIS_80`  | Redis 8.0.0  | RSALv2, SSPLv1 or AGPLv3: [LICENSE.txt of 8.0.0](https://github.com/redis/redis/blob/8.0.0/LICENSE.txt) |
+| `REDIS_82`  | Redis 8.2.3  | RSALv2, SSPLv1 or AGPLv3: [LICENSE.txt of 8.2.3](https://github.com/redis/redis/blob/8.2.3/LICENSE.txt) |
+| `REDIS_84`  | Redis 8.4.0  | RSALv2, SSPLv1 or AGPLv3: [LICENSE.txt of 8.4.0](https://github.com/redis/redis/blob/8.4.0/LICENSE.txt) |
 | `VALKEY_80` | Valkey 8.0.0 | BSD-3-Clause, [below](#valkey)                                                                          |
+| `VALKEY_81` | Valkey 8.1.0 | BSD-3-Clause, [below](#valkey)                                                                          |
 | `VALKEY_90` | Valkey 9.0.0 | BSD-3-Clause, [below](#valkey)                                                                          |
 
 `REDIS_72` is complete. Every other constant holds only the entries and fields
-that differ from the version it is derived from, so `REDIS_74` and `REDIS_80`
-hold only what those two releases changed or added.
+that differ from the version it is derived from, so the constants from
+`REDIS_74` to `REDIS_84` hold only what those releases changed or added, and
+`REDIS_82`, `REDIS_84` and `VALKEY_81` only a few of their new subcommands.
 
 ## Redis up to 7.2
 

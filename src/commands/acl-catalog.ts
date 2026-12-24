@@ -146,7 +146,7 @@ function commandCategories(
     if (profile.has('acl.commandlog')) {
       addAll(found, Object.entries(UNIMPLEMENTED_COMMANDLOG))
     }
-    addAll(found, unimplementedSubcommands(profile))
+    addAll(found, realSubcommands(profile))
     addAll(
       found,
       definitions.flatMap(definition =>
@@ -187,8 +187,8 @@ function addAll(
   }
 }
 
-/** Real subcommands: the captured table has only those implemented here. */
-function unimplementedSubcommands(profile: CompatibilityProfile): Categories[] {
+/** Real subcommands, for those newer than the captured tables. */
+function realSubcommands(profile: CompatibilityProfile): Categories[] {
   return containerSubcommandNames(profile).map(name => {
     const [container, subcommand] = name.split('|')
     const categories = containerSubcommandIsAdmin(container, subcommand)

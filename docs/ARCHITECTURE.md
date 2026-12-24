@@ -843,7 +843,7 @@ genuinely partitioned) but **sharing** the topology object, registered with:
 
 - extra cluster commands ([`createClusterCommands`](../src/commands/cluster.ts)):
   `CLUSTER`, scoped to that node's id
-  (`CLUSTER INFO`/`MYID`/`NODES`/`SHARDS`/`SLOTS`), plus `READONLY`/`READWRITE`.
+  (`CLUSTER INFO`/`MYID`/`MYSHARDID`/`NODES`/`SHARDS`/`SLOTS`), plus `READONLY`/`READWRITE`.
   These replace the standalone versions every executor registers, which
   answer `This instance has cluster support disabled` the way a real
   `cluster-enabled no` server does, and
@@ -1013,7 +1013,8 @@ so each `FCALL` runs the library again and its state is lost (#694).
    already in
    [`src/core/compatibility/command-docs.ts`](../src/core/compatibility/command-docs.ts)
    (`commandDocsEntry`), generated from the servers' `src/commands/*.json` by
-   `scripts/generate-command-docs.ts`.
+   `scripts/generate-command-docs.ts` (the few of versions without a preset are
+   in `command-docs-uncaptured.ts`).
    Those key specs drive `COMMAND GETKEYS` and the legacy key range, so a
    spec the command cannot answer from (`variable_flags`, `unknown`) needs a
    getkeys procedure (`rawKeys`), as in Redis.

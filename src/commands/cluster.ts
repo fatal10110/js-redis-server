@@ -36,8 +36,14 @@ const clusterSchema = t.object({
   rest: t.variadic(t.bulk()),
 })
 
+// What Redis 8.4.0 reports for its slot migration subcommands.
+const REDIS_84_MIGRATION = {
+  flags: ['admin', 'stale', 'no_async_loading'],
+  categories: ['@admin', '@slow', '@dangerous'],
+}
+
 // The subcommands COMMAND lists under `cluster`, in cluster and standalone
-// mode alike: the ones a cluster node implements.
+// mode alike: all the real ones, implemented here or not.
 const clusterIntrospection = {
   subcommands: [
     commandSubcommandInfo('cluster|info', 2),
@@ -45,16 +51,48 @@ const clusterIntrospection = {
     commandSubcommandInfo('cluster|slots', 2),
     commandSubcommandInfo('cluster|shards', 2),
     commandSubcommandInfo('cluster|myid', 2),
+    commandSubcommandInfo('cluster|myshardid', 2),
     commandSubcommandInfo('cluster|keyslot', 3),
     commandSubcommandInfo('cluster|countkeysinslot', 3),
     commandSubcommandInfo('cluster|getkeysinslot', 4),
     commandSubcommandInfo('cluster|setslot', -4),
-    commandSubcommandInfo('cluster|slot-stats', -4),
+    // Redis has it from 8.2.0, where it is not implemented.
+    commandSubcommandInfo('cluster|slot-stats', -4, {
+      flags: ['loading', 'stale'],
+      categories: ['@slow'],
+      tips: ['nondeterministic_output', 'request_policy:all_shards'],
+    }),
     commandSubcommandInfo('cluster|flushslot', -3),
     // Valkey 9.0 made the argument optional (`REPLICATE NO ONE`).
     commandSubcommandInfo('cluster|replicate', profile =>
       profile.has('cluster.replicate-no-one') ? -3 : 3,
     ),
+    // Not implemented.
+    commandSubcommandInfo('cluster|addslots', -3),
+    commandSubcommandInfo('cluster|addslotsrange', -4),
+    commandSubcommandInfo('cluster|bumpepoch', 2),
+    commandSubcommandInfo('cluster|cancelslotmigrations', 2),
+    commandSubcommandInfo('cluster|count-failure-reports', 3),
+    commandSubcommandInfo('cluster|delslots', -3),
+    commandSubcommandInfo('cluster|delslotsrange', -4),
+    commandSubcommandInfo('cluster|failover', -2),
+    commandSubcommandInfo('cluster|flushslots', 2),
+    commandSubcommandInfo('cluster|forget', 3),
+    commandSubcommandInfo('cluster|getslotmigrations', 2),
+    commandSubcommandInfo('cluster|help', 2),
+    commandSubcommandInfo('cluster|links', 2),
+    commandSubcommandInfo('cluster|meet', -4),
+    commandSubcommandInfo('cluster|migrateslots', -4),
+    commandSubcommandInfo('cluster|migration', -4, REDIS_84_MIGRATION),
+    commandSubcommandInfo('cluster|replicas', 3),
+    commandSubcommandInfo('cluster|reset', -2),
+    commandSubcommandInfo('cluster|saveconfig', 2),
+    commandSubcommandInfo('cluster|set-config-epoch', 3),
+    commandSubcommandInfo('cluster|slaves', 3),
+    commandSubcommandInfo('cluster|syncslots', -3, {
+      ...REDIS_84_MIGRATION,
+      tips: ['nondeterministic_output'],
+    }),
   ],
 }
 
@@ -92,6 +130,16 @@ export function createClusterCommand(localNodeId: string): CommandDefinition {
           return RedisResult.create(
             RedisValue.bulkString(Buffer.from(localNodeId)),
           )
+        case 'myshardid':
+          // An unknown subcommand before Redis 7.2: lookup refuses it there,
+          // but not on 6.2.
+          if (ctx.server.profile.has('cluster.myshardid')) {
+            expectClusterRestLength(args.rest, 'cluster|myshardid')
+            return RedisResult.create(
+              RedisValue.bulkString(Buffer.from(topology.shardId(localNodeId))),
+            )
+          }
+          break
         case 'keyslot':
           expectSubcommandArgs(args.rest, 1, args.subcommand, ctx)
           return RedisResult.create(

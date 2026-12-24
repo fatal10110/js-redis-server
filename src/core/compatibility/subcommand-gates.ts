@@ -8,13 +8,13 @@ import {
 
 /** Present on every profile that has per-subcommand command-table entries. */
 const ALWAYS: VersionGate = { redis: '7.0.0', valkey: '7.2.0' }
-const REDIS_72: VersionGate = { redis: '7.2.0', valkey: '7.2.0' }
 // Subcommands that also have a feature gate (their option or reply wording
 // varies by version too) take it from there, so a version is written once.
 const ACL_DRYRUN = FEATURE_GATES['acl.dryrun']
 const CLIENT_NO_EVICT = FEATURE_GATES['client.no-evict']
 const CLIENT_NO_TOUCH = FEATURE_GATES['client.no-touch']
 const CLIENT_SETINFO = FEATURE_GATES['client.setinfo']
+const CLUSTER_MYSHARDID = FEATURE_GATES['cluster.myshardid']
 const SCRIPT_SHOW = FEATURE_GATES['script.show']
 const VALKEY_80: VersionGate = { valkey: '8.0.0' }
 const VALKEY_90: VersionGate = { valkey: '9.0.0' }
@@ -111,7 +111,7 @@ const CONTAINER_SUBCOMMANDS: Record<
     migration: [REDIS_84, -4, 'admin'],
     migrateslots: [VALKEY_90, -4, 'admin'],
     myid: [ALWAYS, 2],
-    myshardid: [REDIS_72, 2],
+    myshardid: [CLUSTER_MYSHARDID, 2],
     nodes: [ALWAYS, 2],
     replicas: [ALWAYS, 3, 'admin'],
     replicate: [ALWAYS, 3, 'admin'],
@@ -283,8 +283,8 @@ export function containerSubcommandNames(
 
 /**
  * Whether real Redis/Valkey flags the `container|subcommand` table entry
- * `admin`. Covers the subcommands this server has no captured command-table
- * entry for (`CLUSTER MEET`, `ACL SETUSER`), so MONITOR hides them as
+ * `admin`. Covers the subcommands newer than the captured command tables
+ * (`CLUSTER MIGRATION` of Redis 8.4), so MONITOR hides them as
  * `call()` does. Only meaningful where the entry exists at the profile (see
  * {@link containerSubcommandExists}).
  */
