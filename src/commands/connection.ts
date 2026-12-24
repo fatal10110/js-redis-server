@@ -1649,7 +1649,7 @@ export const clientCommand = defineCommand({
       // There is no `import-mode` config, so the mode is always off, and only
       // OFF is taken (`clientImportSourceCommand`, valkey@9.0.0
       // networking.c:5546).
-      if (!equalsAscii(args.args[0], 'off')) {
+      if (!equalsAscii(asCString(args.args[0]), 'off')) {
         throw new RedisCommandError('Server is not in import mode')
       }
       return ok()

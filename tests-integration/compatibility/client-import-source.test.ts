@@ -46,13 +46,14 @@ describe(suite, () => {
     }
 
     // The mode is checked before the argument, and OFF is always taken.
-    for (const arg of ['ON', 'on', 'maybe', '']) {
+    for (const arg of ['ON', 'on', 'maybe', '', 'ON\0x', '\0OFF']) {
       assert.strictEqual(
         await send('CLIENT', 'IMPORT-SOURCE', arg),
         NOT_IMPORTING,
       )
     }
-    for (const arg of ['OFF', 'off']) {
+    // The argument ends at a NUL.
+    for (const arg of ['OFF', 'off', 'OFF\0x']) {
       assert.strictEqual(await send('CLIENT', 'IMPORT-SOURCE', arg), '+OK\r\n')
     }
     for (const args of [[], ['ON', 'x']]) {

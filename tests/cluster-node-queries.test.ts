@@ -11,7 +11,12 @@ import { createByteCluster } from './valkey-cluster'
 type ProfileName = keyof typeof CLUSTER_HELP
 const PROFILES = Object.keys(CLUSTER_HELP) as ProfileName[]
 const NOW = Date.UTC(2030, 0, 1)
-const stoppedClock = () => Object.assign(new ServerClock(), { now: () => NOW })
+const stoppedClock = (now = NOW) =>
+  Object.assign(new ServerClock(), { now: () => now })
+
+/** Up to 7.2 the nodes also gossip to a node about itself. */
+const hearsOfItself = (profile: ProfileName) =>
+  ['redis-6.2', 'redis-7.0', 'redis-7.2'].includes(profile)
 
 function open(t: TestContext, ...args: Parameters<typeof createByteCluster>) {
   const cluster = createByteCluster(...args)
@@ -56,7 +61,7 @@ for (const profile of PROFILES) {
       assert.strictEqual(replicas.length, 2)
       const line = (node: (typeof replicas)[number], myself: boolean) => {
         const seen = myself ? 'myself,slave' : 'slave'
-        const pong = myself ? 0 : NOW
+        const pong = myself && !hearsOfItself(profile) ? 0 : NOW
         return `${node.id} ${node.host}:${node.port}@${node.port + 10000} ${seen} ${first.id} 0 ${pong} 1 connected`
       }
 
@@ -73,22 +78,38 @@ for (const profile of PROFILES) {
         assert.ok(nodes.includes(`\n${line(node, false)}\n`), nodes)
       }
 
-      // The replica's own line has no ping or pong time.
       const own = cluster.nodes.find(({ id }) => id === replicas[0].id)
       const onReplica = cluster.connect(own)
       assert.strictEqual(
         await onReplica(`CLUSTER REPLICAS ${first.id}`),
         `*2\r\n${bulk(line(replicas[0], true))}${bulk(line(replicas[1], false))}`,
       )
-      assert.match(
-        await onReplica('CLUSTER NODES'),
-        new RegExp(` myself,slave ${first.id} 0 0 1 connected\n`),
+      const seenByReplica = await onReplica('CLUSTER NODES')
+      assert.ok(
+        seenByReplica.includes(`${line(replicas[0], true)}\n`),
+        seenByReplica,
       )
 
       assert.strictEqual(
         await onSecond(`CLUSTER REPLICAS ${replicas[0].id}`),
         '-ERR The specified node is not a master\r\n',
       )
+    })
+
+    test("a node's own pong time is in whole seconds, or 0", async t => {
+      const ownPong = async (nodes: { masters: number }) => {
+        const clock = stoppedClock(NOW + 678)
+        const run = open(t, profile, { ...nodes, clock }).connect()
+        const reply = await run('CLUSTER NODES')
+        return / myself,master - 0 (\d+) /.exec(reply)?.[1]
+      }
+      assert.strictEqual(
+        await ownPong({ masters: 3 }),
+        hearsOfItself(profile) ? `${NOW}` : '0',
+      )
+      // Two nodes have no third one to gossip about.
+      assert.strictEqual(await ownPong({ masters: 2 }), '0')
+      assert.strictEqual(await ownPong({ masters: 1 }), '0')
     })
 
     test('a master without replicas has none', async t => {

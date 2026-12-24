@@ -303,6 +303,7 @@ export type FeatureId =
   | 'help.cluster-slot-stats'
   | 'help.cluster-migration'
   | 'client.import-source'
+  | 'cluster.gossip-skips-receiver'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

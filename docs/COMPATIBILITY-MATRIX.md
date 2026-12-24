@@ -178,6 +178,7 @@ One row per `FeatureId`. A gate that is `-` everywhere is met only by a custom
 | `cluster.exec-pubsub-in-queue-order` | - | - | - | yes | yes | - | - | [#766](https://github.com/fatal10110/js-redis-server/issues/766) |
 | `cluster.exec-shard-pubsub` | - | - | - | yes | yes | yes | yes | [#696](https://github.com/fatal10110/js-redis-server/issues/696) |
 | `cluster.flushslot` | - | - | - | - | - | - | yes | [#652](https://github.com/fatal10110/js-redis-server/issues/652) |
+| `cluster.gossip-skips-receiver` | - | - | - | yes | yes | yes | yes | [#923](https://github.com/fatal10110/js-redis-server/issues/923) |
 | `cluster.ignores-databases` | - | - | yes | yes | yes | yes | yes | [#891](https://github.com/fatal10110/js-redis-server/issues/891) |
 | `cluster.info-links-buffer-line` | - | yes | yes | yes | yes | yes | yes | [#604](https://github.com/fatal10110/js-redis-server/issues/604) |
 | `cluster.info-node-fail-counts` | - | - | - | - | - | - | yes | [#604](https://github.com/fatal10110/js-redis-server/issues/604) |

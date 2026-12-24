@@ -167,7 +167,7 @@ export const clusterCommand = defineCommand({
         return clusterShards(ctx.server)
       case 'nodes':
         expectClusterRestLength(args.rest, 'cluster|nodes')
-        return clusterNodes(topology, localNodeId, ctx.server.clock.now())
+        return clusterNodes(ctx.server, localNodeId)
       case 'info':
         expectClusterRestLength(args.rest, 'cluster|info')
         return clusterInfo(topology, localNodeId, ctx.server.profile)
@@ -677,12 +677,11 @@ function clusterShards(server: RedisServerState): RedisResult {
 }
 
 function clusterNodes(
-  topology: RedisClusterTopology,
+  server: RedisServerState,
   localNodeId: string,
-  now: number,
 ): RedisResult {
-  const lines = topology.nodes.map(
-    node => `${formatNodeLine(node, localNodeId, topology, now)}\n`,
+  const lines = server.clusterTopology.nodes.map(
+    node => `${formatNodeLine(node, localNodeId, server)}\n`,
   )
 
   return RedisResult.create(
@@ -723,10 +722,9 @@ function clusterReplicas(
   if (master.role !== 'master') {
     throw new RedisCommandError('The specified node is not a master')
   }
-  const now = server.clock.now()
   return array(
     replicasOf(topology, master.id).map(node =>
-      text(formatNodeLine(node, localNodeId, topology, now)),
+      text(formatNodeLine(node, localNodeId, server)),
     ),
   )
 }
@@ -757,19 +755,38 @@ function clusterLinks(
   )
 }
 
+/**
+ * The pong time on a node's own line. It never pings itself, but before Redis
+ * 7.4 / Valkey 8.0 the other nodes tell it, in whole seconds, when they last
+ * heard from it. Two nodes gossip about no one.
+ */
+function ownPongTime({
+  clock,
+  clusterTopology,
+  profile,
+}: RedisServerState): number {
+  if (
+    profile.has('cluster.gossip-skips-receiver') ||
+    clusterTopology.nodes.length <= 2
+  ) {
+    return 0
+  }
+  return Math.floor(clock.now() / 1000) * 1000
+}
+
 /** `clusterGenNodeDescription`, without a newline. */
 function formatNodeLine(
   node: RedisClusterNode,
   localNodeId: string,
-  topology: RedisClusterTopology,
-  now: number,
+  server: RedisServerState,
 ): string {
+  const topology = server.clusterTopology
   const connection = `${formatHostPort(node.host, node.port)}@${node.port + 10000}`
   const myself = node.id === localNodeId ? 'myself,' : ''
   const roleField =
     node.role === 'master' ? 'master -' : `slave ${node.masterId}`
-  // A node does not ping itself.
-  const ping = node.id === localNodeId ? '0 0' : `0 ${now}`
+  const pong =
+    node.id === localNodeId ? ownPongTime(server) : server.clock.now()
   const slots =
     node.role === 'master'
       ? node.slots
@@ -789,7 +806,7 @@ function formatNodeLine(
           )
           .join('')
       : ''
-  return `${node.id} ${connection} ${myself}${roleField} ${ping} ${topology.configEpoch(node)} connected${slots}${openSlots}`
+  return `${node.id} ${connection} ${myself}${roleField} 0 ${pong} ${topology.configEpoch(node)} connected${slots}${openSlots}`
 }
 
 function clusterInfo(

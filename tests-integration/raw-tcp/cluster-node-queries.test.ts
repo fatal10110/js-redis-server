@@ -19,6 +19,12 @@ import { rawShard } from './helpers'
 const testRunner = new TestRunner()
 const legacy = activeProfile === 'redis-6.2'
 const UNKNOWN_ID = '0'.repeat(40)
+// Up to 7.2 the nodes also gossip to a node about itself, in whole seconds.
+const OWN_PING_PONG = ['redis-6.2', 'redis-7.0', 'redis-7.2'].includes(
+  activeProfile,
+)
+  ? '0 \\d+000'
+  : '0 0'
 
 const suite = `Raw TCP CLUSTER node queries (${testRunner.getBackendName()}, ${activeProfile})`
 describe(suite, needsCluster, () => {
@@ -81,9 +87,12 @@ describe(suite, needsCluster, () => {
         await send(master, 'CLUSTER', name, masterId),
         line('slave', '\\d+ \\d+'),
       )
-      assert.match(
-        await send(replica, 'CLUSTER', name, masterId),
-        line('myself,slave', '0 0'),
+      // 0 on every version until the first gossip about the node arrives.
+      await eventually(async () =>
+        assert.match(
+          await send(replica, 'CLUSTER', name, masterId),
+          line('myself,slave', OWN_PING_PONG),
+        ),
       )
       assert.strictEqual(
         await send(master, 'CLUSTER', name, replicaId),

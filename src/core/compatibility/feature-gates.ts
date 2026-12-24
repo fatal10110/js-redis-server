@@ -1370,4 +1370,10 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // CLIENT IMPORT-SOURCE (valkey@8.1.0 networking.c). Probed on valkey-server
   // 8.0.0, 8.1.0 and 9.0.0 (#923).
   'client.import-source': { valkey: '8.1.0' },
+  // A node's own line in CLUSTER NODES keeps the pong time 0: the others no
+  // longer gossip to a node about itself (redis@7.4.0 cluster_legacy.c:3635,
+  // valkey@8.0.0 :3970). Before, it is the time they tell, in whole seconds
+  // (redis@6.2.14 cluster.c:1485). Probed on six-node clusters of every
+  // profile (#923).
+  'cluster.gossip-skips-receiver': { redis: '7.4.0', valkey: '8.0.0' },
 }
