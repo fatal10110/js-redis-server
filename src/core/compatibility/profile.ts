@@ -288,6 +288,9 @@ export type FeatureId =
   | 'cluster.slot-stats-deferred-length'
   | 'cluster.myshardid'
   | 'cluster.migrateslots'
+  | 'script.number-arg-integers'
+  | 'script.set-repl-one-argument'
+  | 'script.replicate-commands-always-true'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

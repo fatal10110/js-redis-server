@@ -53,6 +53,26 @@ export function formatRedisDouble(
 }
 
 /**
+ * A number argument of a script's call, as `redis.acl_check_cmd` reads it; the
+ * engine writes those of `redis.call` the same way. Without
+ * `script.number-arg-integers`, `fpconv_dtoa` writes integers too (`1e+15`);
+ * with it `-0` is an integer, `0`.
+ */
+export function formatScriptNumber(
+  value: number,
+  profile: DoubleFormatProfile,
+): string {
+  if (profile.has('script.number-arg-integers')) {
+    return formatRedisDouble(value === 0 ? 0 : value, profile)
+  }
+  return profile.has('reply.double-fpconv') &&
+    Number.isFinite(value) &&
+    value !== 0
+    ? fpconvDtoa(value)
+    : formatRedisDouble(value, profile)
+}
+
+/**
  * `ld2string(…, LD_STR_AUTO)` of a double, the score text ZSCAN gives for a
  * skiplist on every version (#512): `%.17Lg` of the double promoted exactly
  * to `long double`, which prints the same digits as `%.17g`; `inf`, `-inf`,

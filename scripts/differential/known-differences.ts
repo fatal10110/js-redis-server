@@ -45,19 +45,7 @@ export type KnownDifference = {
 
 const isError = (reply: string) => /^-[A-Z]+ /.test(reply)
 
-export const KNOWN_DIFFERENCES: readonly KnownDifference[] = [
-  {
-    issue: 540,
-    what: 'error() with a table in a script',
-    profiles: ['redis-6.2'],
-    sameState: true,
-    matches: ({ real, mock }) =>
-      isError(real) &&
-      real.includes('@err_handler_def:') &&
-      isError(mock) &&
-      mock.includes('@user_script:'),
-  },
-]
+export const KNOWN_DIFFERENCES: readonly KnownDifference[] = []
 
 /** Whether a case can go on after `difference`, which `known` explains. */
 export function leavesSameState(
@@ -73,16 +61,18 @@ export function profileName({ flavor, version }: CompatibilityProfile): string {
   return `${flavor}-${version.split('.').slice(0, 2).join('.')}`
 }
 
-export function knownFor(profile: CompatibilityProfile): KnownDifference[] {
+export function knownFor(
+  profile: CompatibilityProfile,
+  known = KNOWN_DIFFERENCES,
+): KnownDifference[] {
   const name = profileName(profile)
-  return KNOWN_DIFFERENCES.filter(
-    ({ profiles }) => !profiles || profiles.includes(name),
-  )
+  return known.filter(({ profiles }) => !profiles || profiles.includes(name))
 }
 
 export function knownDifference(
   profile: CompatibilityProfile,
   difference: Difference,
+  known = KNOWN_DIFFERENCES,
 ): KnownDifference | undefined {
-  return knownFor(profile).find(({ matches }) => matches(difference))
+  return knownFor(profile, known).find(({ matches }) => matches(difference))
 }
