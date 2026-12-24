@@ -1,14 +1,13 @@
 import { afterEach, describe, test } from 'node:test'
 import assert from 'node:assert'
 import { setImmediate as nextLoop } from 'node:timers/promises'
-import { createByteCluster, type ByteClient } from './valkey-cluster'
+import { createByteCluster, masterIds, type ByteClient } from './valkey-cluster'
 
 // What becomes of the keys the old owner still holds when CLUSTER SETSLOT NODE
 // reaches the new owner only (#884). Every reply was captured from real
 // clusters of three masters and a replica (redis 6.2.14, 7.0.15, 7.2.4, 7.4.4,
 // 8.0.0, valkey 8.0.0, 9.0.0; the blocked XREADGROUP on 7.2.17, as 7.2.4
-// crashes there). `{b}...` hashes to slot 3300 (master-0), `{c}` to 7365
-// (master-0).
+// crashes there). `{b}...` hashes to slot 3300 (A), `{c}` to 7365 (A).
 
 const profiles = [
   'redis-6.2',
@@ -25,10 +24,11 @@ type Profile = (typeof profiles)[number]
 const silent = (profile: Profile) =>
   profile === 'redis-6.2' || profile === 'redis-7.0'
 
+const [A, B] = masterIds
 const moved = '-MOVED 3300 127.0.0.1:7001\r\n'
-const toB = 'CLUSTER SETSLOT 3300 NODE master-1'
-const toA = 'CLUSTER SETSLOT 3300 NODE master-0'
-const importing = 'CLUSTER SETSLOT 3300 IMPORTING master-0'
+const toB = `CLUSTER SETSLOT 3300 NODE ${B}`
+const toA = `CLUSTER SETSLOT 3300 NODE ${A}`
+const importing = `CLUSTER SETSLOT 3300 IMPORTING ${A}`
 
 const open: { close(): void }[] = []
 
@@ -43,14 +43,8 @@ function createCluster(profile: Profile, databasesPerNode?: number) {
     ...(databasesPerNode && { databasesPerNode }),
   })
   open.push(cluster)
-  const node = (id: string) => {
-    const found = cluster.nodes.find(candidate => candidate.id === id)
-    assert.ok(found)
-    return found
-  }
-  const [a, b, replica] = ['master-0', 'master-1', 'replica-0-master-0'].map(
-    node,
-  )
+  // The replica is a's: the masters come first, then their replicas in order.
+  const [a, b, replica] = cluster.nodes
   return { ...cluster, a, b, replica }
 }
 
@@ -227,7 +221,7 @@ test('the source, told next, is not refused for keys it has lost', async () => {
   const { a, b, connect } = cluster
   await send(connect(a), 'SET {b}k v')
   await send(connect(b), importing)
-  await send(connect(a), 'CLUSTER SETSLOT 3300 MIGRATING master-1')
+  await send(connect(a), `CLUSTER SETSLOT 3300 MIGRATING ${B}`)
   await send(connect(b), toB)
   // No wait: the deletion is ahead of the next command the source gets.
   const client = connect(a)
