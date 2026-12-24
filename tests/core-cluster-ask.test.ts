@@ -74,15 +74,15 @@ async function dumpOn(
 /** A migrating 3300 to B, B importing it from A, `b` and `{b}k2` on A. */
 async function createResharding(compatibility?: CompatibilitySpec) {
   const cluster = createCluster(compatibility)
-  const { onA, onB } = cluster
+  const { a, b, onA, onB } = cluster
   assert.strictEqual(await onA('SET', 'b', '1'), '+OK')
   assert.strictEqual(await onA('SET', '{b}k2', '2'), '+OK')
   assert.strictEqual(
-    await onB('CLUSTER', 'SETSLOT', '3300', 'IMPORTING', 'master-0'),
+    await onB('CLUSTER', 'SETSLOT', '3300', 'IMPORTING', a.id),
     '+OK',
   )
   assert.strictEqual(
-    await onA('cluster', 'setslot', '3300', 'migrating', 'master-1'),
+    await onA('cluster', 'setslot', '3300', 'migrating', b.id),
     '+OK',
   )
   return cluster
@@ -177,12 +177,12 @@ describe('cluster slot migration: the MIGRATING source (#85)', () => {
   })
 
   test('EXEC routes its queue whatever the slot state: a slot that moved is MOVED', async () => {
-    const { a, onA, connect } = createCluster()
+    const { a, b, onA, connect } = createCluster()
     const other = connect(a)
     assert.strictEqual(await onA('MULTI'), '+OK')
     assert.strictEqual(await onA('SET', 'b', 'x'), '+QUEUED')
     assert.strictEqual(
-      await other('CLUSTER', 'SETSLOT', '3300', 'NODE', 'master-1'),
+      await other('CLUSTER', 'SETSLOT', '3300', 'NODE', b.id),
       '+OK',
     )
     assert.strictEqual(await onA('EXEC'), '-MOVED 3300 127.0.0.1:7001')
@@ -196,7 +196,7 @@ describe('cluster slot migration: the MIGRATING source (#85)', () => {
       replicasPerMaster: 1,
       basePort: 7200,
     })
-    const replica = nodes.find(node => node.id === 'replica-0-master-0')!
+    const replica = nodes[2]
     const session = new ClientSession({
       server: replica.state,
       executor: replica.executor,
@@ -341,7 +341,7 @@ describe('cluster slot migration: the IMPORTING target and ASKING (#85, #616)', 
 
 describe('CLUSTER SETSLOT / KEYSLOT / COUNTKEYSINSLOT / GETKEYSINSLOT (#85)', () => {
   test('SETSLOT refusals', async () => {
-    const { onA, onB } = createCluster()
+    const { b, onA, onB } = createCluster()
     const rows: Array<[typeof onA, string[], string]> = [
       [
         onA,
@@ -350,7 +350,7 @@ describe('CLUSTER SETSLOT / KEYSLOT / COUNTKEYSINSLOT / GETKEYSINSLOT (#85)', ()
       ],
       [
         onA,
-        ['15495', 'MIGRATING', 'master-1'],
+        ['15495', 'MIGRATING', b.id],
         "-ERR I'm not the owner of hash slot 15495",
       ],
       [
@@ -480,27 +480,27 @@ describe('CLUSTER SETSLOT / KEYSLOT / COUNTKEYSINSLOT / GETKEYSINSLOT (#85)', ()
   })
 
   test("CLUSTER NODES marks the open slots on the node's own line", async () => {
-    const { onA, onB } = await createResharding()
+    const { a, b, onA, onB } = await createResharding()
     const ownLine = (nodes: string, id: string) =>
       nodes.split('\n').find(line => line.startsWith(`${id} `)) ?? ''
     const fromA = await onA('CLUSTER', 'NODES')
     assert.match(
-      ownLine(fromA, 'master-0'),
-      / connected 0-8191 \[3300->-master-1\]$/,
+      ownLine(fromA, a.id),
+      new RegExp(` connected 0-8191 \\[3300->-${b.id}\\]$`),
     )
-    assert.match(ownLine(fromA, 'master-1'), / connected 8192-16383$/)
+    assert.match(ownLine(fromA, b.id), / connected 8192-16383$/)
     const fromB = await onB('CLUSTER', 'NODES')
     assert.match(
-      ownLine(fromB, 'master-1'),
-      / connected 8192-16383 \[3300-<-master-0\]$/,
+      ownLine(fromB, b.id),
+      new RegExp(` connected 8192-16383 \\[3300-<-${a.id}\\]$`),
     )
-    assert.match(ownLine(fromB, 'master-0'), / connected 0-8191$/)
+    assert.match(ownLine(fromB, a.id), / connected 0-8191$/)
   })
 
   test('SETSLOT NODE moves the slot once its keys are gone', async () => {
-    const { a, onA, onB } = await createResharding()
+    const { a, b, onA, onB } = await createResharding()
     assert.strictEqual(
-      await onA('CLUSTER', 'SETSLOT', '3300', 'NODE', 'master-1'),
+      await onA('CLUSTER', 'SETSLOT', '3300', 'NODE', b.id),
       "-ERR Can't assign hashslot 3300 to a different node while I still hold keys for this hash slot.",
     )
     // Move the keys as redis-cli --cluster reshard does without MIGRATE:
@@ -517,21 +517,27 @@ describe('CLUSTER SETSLOT / KEYSLOT / COUNTKEYSINSLOT / GETKEYSINSLOT (#85)', ()
     )
     assert.strictEqual(await onA('GET', 'b'), ask)
     assert.strictEqual(
-      await onB('CLUSTER', 'SETSLOT', '3300', 'NODE', 'master-1'),
+      await onB('CLUSTER', 'SETSLOT', '3300', 'NODE', b.id),
       '+OK',
     )
     assert.strictEqual(
-      await onA('CLUSTER', 'SETSLOT', '3300', 'NODE', 'master-1'),
+      await onA('CLUSTER', 'SETSLOT', '3300', 'NODE', b.id),
       '+OK',
     )
     assert.strictEqual(await onA('GET', 'b'), '-MOVED 3300 127.0.0.1:7001')
     assert.strictEqual(await onB('GET', 'b'), 'moved')
     const nodes = await onA('CLUSTER', 'NODES')
-    assert.match(nodes, /master-0 [^\n]* connected 0-3299 3301-8191\n/)
-    assert.match(nodes, /master-1 [^\n]* connected 3300 8192-16383\n/)
+    assert.match(
+      nodes,
+      new RegExp(`${a.id} [^\n]* connected 0-3299 3301-8191\n`),
+    )
+    assert.match(
+      nodes,
+      new RegExp(`${b.id} [^\n]* connected 3300 8192-16383\n`),
+    )
     assert.strictEqual(
       await onA('CLUSTER', 'SLOTS'),
-      '[[:0,:3299,[127.0.0.1,:7000,master-0,{}]],[:3300,:3300,[127.0.0.1,:7001,master-1,{}]],[:3301,:8191,[127.0.0.1,:7000,master-0,{}]],[:8192,:16383,[127.0.0.1,:7001,master-1,{}]]]',
+      `[[:0,:3299,[127.0.0.1,:7000,${a.id},{}]],[:3300,:3300,[127.0.0.1,:7001,${b.id},{}]],[:3301,:8191,[127.0.0.1,:7000,${a.id},{}]],[:8192,:16383,[127.0.0.1,:7001,${b.id},{}]]]`,
     )
   })
 })

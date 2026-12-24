@@ -1,13 +1,14 @@
 import { afterEach, describe, test } from 'node:test'
 import assert from 'node:assert'
-import { createByteCluster } from './valkey-cluster'
+import { createByteCluster, masterIds } from './valkey-cluster'
 
 // #807: valkey 9.0 refuses MOVE, and COPY to another database, while the slot
 // is open for resharding, whether or not the key exists (valkey@9.0.0
 // cluster.c:1192-1210). Captured from real clusters of valkey 9.0.0 (one and
-// four databases), 8.0.0 and redis 8.0.0. `k` hashes to slot 7629 (master-0),
+// four databases), 8.0.0 and redis 8.0.0. `k` hashes to slot 7629 (A),
 // `{k}...` too.
 
+const [A, B] = masterIds
 const tryAgain = '-TRYAGAIN Multiple keys request during rehashing of slot\r\n'
 const ask = '-ASK 7629 127.0.0.1:7001\r\n'
 const movedToA = '-MOVED 7629 127.0.0.1:7000\r\n'
@@ -34,8 +35,8 @@ async function createResharding(
   const onB = cluster.connect(b)
   await onA('SET k v')
   const start = async () => {
-    await onB('CLUSTER SETSLOT 7629 IMPORTING master-0')
-    await onA('CLUSTER SETSLOT 7629 MIGRATING master-1')
+    await onB(`CLUSTER SETSLOT 7629 IMPORTING ${A}`)
+    await onA(`CLUSTER SETSLOT 7629 MIGRATING ${B}`)
   }
   return { onA, onB, start, connectA: () => cluster.connect(a) }
 }

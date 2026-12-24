@@ -1,13 +1,15 @@
 import { afterEach, describe, test } from 'node:test'
 import assert from 'node:assert'
 import { setImmediate as nextLoop } from 'node:timers/promises'
-import { createByteCluster, type ByteClient } from './valkey-cluster'
+import { createByteCluster, masterIds, type ByteClient } from './valkey-cluster'
 import { parseKeyspaceNotifyFlags } from '../src/state'
 
 // #845: CLUSTER MIGRATESLOTS, GETSLOTMIGRATIONS and CANCELSLOTMIGRATIONS of
 // Valkey 9.0. Every reply, event and push was captured from real valkey 9.0.0
 // clusters (two masters with a replica each, four databases). `bar` and
-// `{bar}...` hash to slot 5061 (master-0), `foo` to 12182 (master-1).
+// `{bar}...` hash to slot 5061 (A), `foo` to 12182 (B).
+
+const [A, B, C] = masterIds
 
 const open: { close(): void }[] = []
 
@@ -23,17 +25,17 @@ function createCluster(options: { masters?: number } = {}) {
     ...options,
   })
   open.push(cluster)
-  const node = (id: string) => {
-    const found = cluster.nodes.find(candidate => candidate.id === id)
-    assert.ok(found)
-    return found
+  const replicaOf = (id: string) => {
+    const { nodes } = cluster.topology
+    return cluster.nodes[nodes.findIndex(({ masterId }) => masterId === id)]
   }
+  const [a, b] = cluster.nodes
   return {
     ...cluster,
-    a: node('master-0'),
-    b: node('master-1'),
-    replicaOfA: node('replica-0-master-0'),
-    replicaOfB: node('replica-0-master-1'),
+    a,
+    b,
+    replicaOfA: replicaOf(a.id),
+    replicaOfB: replicaOf(b.id),
   }
 }
 
@@ -54,7 +56,7 @@ const bulk = (text: string) => `$${Buffer.byteLength(text)}\r\n${text}\r\n`
 const error = (text: string) => `-ERR ${text}\r\n`
 const OK = '+OK\r\n'
 const QUEUED = '+QUEUED\r\n'
-const migrate = 'CLUSTER MIGRATESLOTS SLOTSRANGE 5061 5061 NODE master-1'
+const migrate = `CLUSTER MIGRATESLOTS SLOTSRANGE 5061 5061 NODE ${B}`
 const moved = '-MOVED 5061 127.0.0.1:7001\r\n'
 const NONE = error('No migrations ongoing')
 
@@ -63,7 +65,7 @@ function entry(
   operation: 'EXPORT' | 'IMPORT',
   ranges: string,
   state: string,
-  { message = '', tracking = false, target = 'master-1', resp3 = false } = {},
+  { message = '', tracking = false, target = B, resp3 = false } = {},
 ): string {
   const head = resp3 ? `%${tracking ? 9 : 11}` : `*${tracking ? 18 : 22}`
   return [
@@ -72,7 +74,7 @@ function entry(
     bulk('operation') + bulk(operation),
     bulk('slot_ranges') + bulk(ranges),
     tracking ? '' : bulk('target_node') + bulk(target),
-    tracking ? '' : bulk('source_node') + bulk('master-0'),
+    tracking ? '' : bulk('source_node') + bulk(A),
     bulk('create_time') + '<time>',
     bulk('last_update_time') + '<time>',
     bulk('last_ack_time') + '<time>',
@@ -84,7 +86,7 @@ function entry(
 
 const masked = (reply: string) =>
   reply
-    .replace(/\$40\r\n[0-9a-f]{40}\r\n/g, '<name>')
+    .replace(/(?<=\$4\r\nname\r\n)\$40\r\n[0-9a-f]{40}\r\n/g, '<name>')
     .replace(/_time\r\n:\d{10}\r\n/g, '_time\r\n<time>')
 
 async function assertJobs(run: ByteClient, entries: string[]) {
@@ -128,24 +130,24 @@ describe('CLUSTER MIGRATESLOTS arguments (valkey-9.0)', () => {
         error('Start slot number 2 is greater than end slot number 1.'),
       ],
       [
-        `${go} SLOTSRANGE 0 1 1 2 NODE master-1`,
+        `${go} SLOTSRANGE 0 1 1 2 NODE ${B}`,
         error('Slot range 1-2 overlaps with previous range 0-1.'),
       ],
       [`${go} SLOTSRANGE 0 1`, syntax],
       [`${go} SLOTSRANGE 0 1 NODE`, syntax],
       [`${go} SLOTSRANGE 0 1 FOO x`, syntax],
-      [`${go} SLOTSRANGE 0 1 NODE master-1 x`, syntax],
-      [`${go} SLOTSRANGE 0 1 NODE master-1 SLOTSRANGE`, none],
+      [`${go} SLOTSRANGE 0 1 NODE ${B} x`, syntax],
+      [`${go} SLOTSRANGE 0 1 NODE ${B} SLOTSRANGE`, none],
       [
-        `${go} SLOTSRANGE 0 16383 NODE master-1`,
+        `${go} SLOTSRANGE 0 16383 NODE ${B}`,
         error('Requested slots span multiple shards'),
       ],
       [
-        `${go} SLOTSRANGE 12182 12182 NODE master-0`,
+        `${go} SLOTSRANGE 12182 12182 NODE ${A}`,
         error('Slots are not served by this node.'),
       ],
       [
-        `${go} SLOTSRANGE 0 1 NODE master-1 SLOTSRANGE 1 2 NODE master-1`,
+        `${go} SLOTSRANGE 0 1 NODE ${B} SLOTSRANGE 1 2 NODE ${B}`,
         error('Slot ranges in migrations overlap'),
       ],
       [`${go} SLOTSRANGE 0 1 NODE nosuch`, error('Invalid node name: nosuch')],
@@ -162,11 +164,11 @@ describe('CLUSTER MIGRATESLOTS arguments (valkey-9.0)', () => {
         error(`Unknown node name: ${unknown}`),
       ],
       [
-        `${go} SLOTSRANGE 0 1 NODE master-0`,
+        `${go} SLOTSRANGE 0 1 NODE ${A}`,
         error('Target node can not be this node.'),
       ],
       [
-        `${go} SLOTSRANGE 0 1 NODE master-1 SLOTSRANGE 2 3 NODE nosuch`,
+        `${go} SLOTSRANGE 0 1 NODE ${B} SLOTSRANGE 2 3 NODE nosuch`,
         error('Invalid node name: nosuch'),
       ],
     ])
@@ -185,9 +187,9 @@ describe('CLUSTER MIGRATESLOTS arguments (valkey-9.0)', () => {
       ['CLUSTER CANCELSLOTMIGRATIONS', NONE],
     ])
     await assertReplies(connect(a), [
-      ['CLUSTER SETSLOT 7 MIGRATING master-1', OK],
+      [`CLUSTER SETSLOT 7 MIGRATING ${B}`, OK],
       [migrate, error('Slots are being manually migrated')],
-      ['CLUSTER SETSLOT 12182 IMPORTING master-1', OK],
+      [`CLUSTER SETSLOT 12182 IMPORTING ${B}`, OK],
       [migrate, error('Slots are being manually imported')],
     ])
   })
@@ -198,7 +200,7 @@ describe('CLUSTER MIGRATESLOTS arguments (valkey-9.0)', () => {
       open.push(cluster)
       const run = cluster.connect()
       for (const name of [
-        'MIGRATESLOTS SLOTSRANGE 0 1 NODE master-0',
+        `MIGRATESLOTS SLOTSRANGE 0 1 NODE ${A}`,
         'GETSLOTMIGRATIONS',
         'CANCELSLOTMIGRATIONS',
       ]) {
@@ -270,14 +272,14 @@ describe('CLUSTER MIGRATESLOTS (valkey-9.0)', () => {
     const run = connect(a)
     await assertReplies(run, [
       [
-        'cluster migrateslots slotsrange 7 7 2 3 node master-1 slotsrange 9 9 node master-2 slotsrange 5 5 node master-1',
+        `cluster migrateslots slotsrange 7 7 2 3 node ${B} slotsrange 9 9 node ${C} slotsrange 5 5 node ${B}`,
         OK,
       ],
     ])
     await settle()
     await assertJobs(run, [
       entry('EXPORT', '7-7 2-3', 'success'),
-      entry('EXPORT', '9-9', 'success', { target: 'master-2' }),
+      entry('EXPORT', '9-9', 'success', { target: C }),
       entry('EXPORT', '5-5', 'success'),
     ])
     // A real target lists them in the order they reached it: this or 5-5 first.
@@ -287,41 +289,33 @@ describe('CLUSTER MIGRATESLOTS (valkey-9.0)', () => {
     ])
     assert.deepStrictEqual(
       [1, 2, 3, 4, 5, 7, 9].map(slot => topology.getSlotOwner(slot)?.id),
-      [
-        'master-0',
-        'master-1',
-        'master-1',
-        'master-0',
-        'master-1',
-        'master-1',
-        'master-2',
-      ],
+      [A, B, B, A, B, B, C],
     )
   })
 
   test('two nodes trade slots at the same time', async () => {
     const { a, b, connect, topology } = createCluster()
     await Promise.all([
-      connect(a)('CLUSTER MIGRATESLOTS SLOTSRANGE 1 1 NODE master-1'),
-      connect(b)('CLUSTER MIGRATESLOTS SLOTSRANGE 12182 12182 NODE master-0'),
+      connect(a)(`CLUSTER MIGRATESLOTS SLOTSRANGE 1 1 NODE ${B}`),
+      connect(b)(`CLUSTER MIGRATESLOTS SLOTSRANGE 12182 12182 NODE ${A}`),
     ])
     await settle()
-    assert.strictEqual(topology.getSlotOwner(1)?.id, 'master-1')
-    assert.strictEqual(topology.getSlotOwner(12182)?.id, 'master-0')
+    assert.strictEqual(topology.getSlotOwner(1)?.id, B)
+    assert.strictEqual(topology.getSlotOwner(12182)?.id, A)
   })
 
   test('the new owner has the greatest config epoch', async () => {
     const { a, b, connect } = createCluster()
     const epochs = async (run: ByteClient) =>
       (await run('CLUSTER INFO')).match(/(current|my)_epoch:\d+/g)
-    // master-1 has it already.
-    await connect(a)('CLUSTER MIGRATESLOTS SLOTSRANGE 1 1 NODE master-1')
+    // B has it already.
+    await connect(a)(`CLUSTER MIGRATESLOTS SLOTSRANGE 1 1 NODE ${B}`)
     await settle()
     assert.deepStrictEqual(await epochs(connect(b)), [
       'current_epoch:2',
       'my_epoch:2',
     ])
-    await connect(b)('CLUSTER MIGRATESLOTS SLOTSRANGE 1 1 NODE master-0')
+    await connect(b)(`CLUSTER MIGRATESLOTS SLOTSRANGE 1 1 NODE ${A}`)
     await settle()
     assert.deepStrictEqual(await epochs(connect(a)), [
       'current_epoch:3',
@@ -332,7 +326,7 @@ describe('CLUSTER MIGRATESLOTS (valkey-9.0)', () => {
   test('a target that refuses fails the job', async () => {
     const { a, b, replicaOfB, connect, topology } = createCluster()
     const run = connect(a)
-    const failed = (why: string, target = 'master-1') =>
+    const failed = (why: string, target = B) =>
       entry('EXPORT', '1-1', 'failed', {
         message: `Received error during handshake to target: -ERR ${why}\r\n`,
         target,
@@ -340,12 +334,12 @@ describe('CLUSTER MIGRATESLOTS (valkey-9.0)', () => {
     const go = 'CLUSTER MIGRATESLOTS SLOTSRANGE 1 1 NODE'
     await assertReplies(run, [[`${go} ${replicaOfB.id}`, OK]])
     await settle()
-    await connect(b)('CLUSTER SETSLOT 100 IMPORTING master-0')
-    await assertReplies(run, [[`${go} master-1`, OK]])
+    await connect(b)(`CLUSTER SETSLOT 100 IMPORTING ${A}`)
+    await assertReplies(run, [[`${go} ${B}`, OK]])
     await settle()
     await connect(b)('CLUSTER SETSLOT 100 STABLE')
-    await connect(b)('CLUSTER SETSLOT 12182 MIGRATING master-0')
-    await assertReplies(run, [[`${go} master-1`, OK]])
+    await connect(b)(`CLUSTER SETSLOT 12182 MIGRATING ${A}`)
+    await assertReplies(run, [[`${go} ${B}`, OK]])
     await settle()
     await assertJobs(run, [
       failed('Slots are being manually migrated'),
@@ -356,7 +350,7 @@ describe('CLUSTER MIGRATESLOTS (valkey-9.0)', () => {
       ),
     ])
     await assertJobs(connect(b), [])
-    assert.strictEqual(topology.getSlotOwner(1)?.id, 'master-0')
+    assert.strictEqual(topology.getSlotOwner(1)?.id, A)
   })
 
   test('is in progress until its EXEC is over', async () => {
@@ -377,7 +371,7 @@ describe('CLUSTER MIGRATESLOTS (valkey-9.0)', () => {
     )
     await settle()
     await assertJobs(run, [entry('EXPORT', '5061-5061', 'cancelled')])
-    assert.strictEqual(topology.getSlotOwner(5061)?.id, 'master-0')
+    assert.strictEqual(topology.getSlotOwner(5061)?.id, A)
 
     await run('CONFIG SET cluster-slot-migration-log-max-len 0')
     await assertJobs(run, [])
@@ -391,7 +385,7 @@ describe('CLUSTER MIGRATESLOTS (valkey-9.0)', () => {
       entry('EXPORT', '5061-5061', 'failed', { message: 'Data was flushed' }),
     ])
     await settle()
-    assert.strictEqual(topology.getSlotOwner(5061)?.id, 'master-0')
+    assert.strictEqual(topology.getSlotOwner(5061)?.id, A)
     await run('CONFIG SET cluster-slot-migration-log-max-len 0')
     await assertJobs(run, [])
 
@@ -408,7 +402,7 @@ describe('CLUSTER MIGRATESLOTS (valkey-9.0)', () => {
       `*6\r\n${OK}*1\r\n${connecting}${error('I am already migrating slot 5061.')}${busy}${busy}${OK}`,
     )
     await settle()
-    assert.strictEqual(topology.getSlotOwner(5061)?.id, 'master-1')
+    assert.strictEqual(topology.getSlotOwner(5061)?.id, B)
     await assertReplies(run, [['CLUSTER SETSLOT 1 STABLE', OK]])
     await assertReplies(connect(b), [['CLUSTER SETSLOT 1 STABLE', OK]])
   })
@@ -453,7 +447,7 @@ describe('CLUSTER MIGRATESLOTS (valkey-9.0)', () => {
 
 describe('what the clients see of a migration (valkey-9.0)', () => {
   test('keyspace events, on the target and the replicas only', async () => {
-    const { nodes, a, b, connect } = createCluster()
+    const { nodes, a, b, replicaOfA, replicaOfB, connect } = createCluster()
     const run = connect(a)
     const many = (count: number, item: (index: number) => string) =>
       Array.from({ length: count }, (_, index) => item(index)).join(' ')
@@ -512,10 +506,10 @@ describe('what the clients see of a migration (valkey-9.0)', () => {
       ),
       ...['new', 'set'].map(event => `1__:${event} {bar}1`),
     ]
-    assert.deepStrictEqual(events.get('master-0'), [])
-    assert.deepStrictEqual(events.get('master-1'), imported)
-    assert.deepStrictEqual(events.get('replica-0-master-1'), imported)
-    assert.deepStrictEqual(events.get('replica-0-master-0'), [
+    assert.deepStrictEqual(events.get(A), [])
+    assert.deepStrictEqual(events.get(B), imported)
+    assert.deepStrictEqual(events.get(replicaOfB.id), imported)
+    assert.deepStrictEqual(events.get(replicaOfA.id), [
       ...['', 't', 'l', 's', 'z', 'h', 'hx', 'x', 'xe'].map(
         name => `0__:del ${name ? `{bar}${name}` : 'bar'}`,
       ),
@@ -754,11 +748,11 @@ describe('the databases of a cluster node (valkey-9.0)', () => {
     await run('SET bar 1')
     await assertReplies(run, [
       ['SELECT 0', OK],
-      ['CLUSTER SETSLOT 5061 NODE master-1', held],
-      ['CLUSTER SETSLOT 5061 MIGRATING master-1', OK],
-      ['CLUSTER SETSLOT 5061 NODE master-1', held],
+      [`CLUSTER SETSLOT 5061 NODE ${B}`, held],
+      [`CLUSTER SETSLOT 5061 MIGRATING ${B}`, OK],
+      [`CLUSTER SETSLOT 5061 NODE ${B}`, held],
       ['CLUSTER FLUSHSLOT 5061', OK],
-      ['CLUSTER SETSLOT 5061 NODE master-1', OK],
+      [`CLUSTER SETSLOT 5061 NODE ${B}`, OK],
     ])
   })
 })

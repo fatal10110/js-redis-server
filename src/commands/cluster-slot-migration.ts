@@ -154,7 +154,7 @@ function parseMigrations(
     }
 
     const id = asCString(args[next + 1])
-    // Ahead of the length check: the ids of this package are shorter.
+    // Ahead of the length check: a topology built by hand may have shorter ids.
     const target = topology.getNode(id.toString())
     if (!target) {
       const reason =
