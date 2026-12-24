@@ -287,6 +287,7 @@ const SAMPLES: Record<string, string[]> = {
   vinfo: ['k1'],
   vsim: ['k1', 'ELE', 'e'],
   vlinks: ['k1', 'e'],
+  vismember: ['k1', 'e'],
 }
 
 describe('schema key range agrees with keys(args) (#370)', () => {

@@ -393,6 +393,15 @@ export const vgetattrCommand = moduleCommand({
     bulk(findElement(ctx.db.readVectorSet(key), element)?.attributes ?? null),
 })
 
+export const vismemberCommand = moduleCommand({
+  name: 'VISMEMBER',
+  schema: elementArgs('VISMEMBER'),
+  flags: ['readonly'],
+  keys: args => [args.key],
+  execute: ({ key, element }, ctx) =>
+    bool(findElement(ctx.db.readVectorSet(key), element) !== undefined),
+})
+
 export const vembCommand = moduleCommand({
   name: 'VEMB',
   schema: moduleArgs('VEMB', 2, Infinity, ([key, element, ...options]) => {
@@ -691,4 +700,5 @@ export const vectorsCommands = [
   vinfoCommand,
   vsimCommand,
   vlinksCommand,
+  vismemberCommand,
 ]
