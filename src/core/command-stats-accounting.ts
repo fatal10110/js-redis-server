@@ -149,6 +149,7 @@ export function accountCommandStats(
       const usec = Number(busyNanos / 1000n)
       command.usec += usec
       if (parked === 'timed-out' && !reexecutes) return
+      if (!stats.latencyTracking) return
       const bucket = latencyBucket(usec)
       command.latencies.set(bucket, (command.latencies.get(bucket) ?? 0) + 1)
     },

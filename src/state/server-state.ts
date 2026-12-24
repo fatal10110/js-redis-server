@@ -608,6 +608,7 @@ export class RedisServerState {
     this.resetAclUsers()
     this.aclLog.reset()
     this.slotStats.enabled = false
+    this.stats.resetSettings()
   }
 
   sweepExpired(now = this.clock.now()): number {
