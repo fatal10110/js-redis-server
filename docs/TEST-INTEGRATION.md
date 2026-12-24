@@ -126,7 +126,7 @@ Give it a server of its own, never the shared stack: every case runs `FLUSHALL` 
 - **Generated cases** (`generate.ts`): random options, option combinations and edge values from the argument grammar `COMMAND DOCS` gives for each command, in RESP2 or RESP3, plain, inside `MULTI` or from a script. Each compares every reply, the keyspace events, and the whole keyspace of every database at the end. A seed always gives the same cases. CI runs seed 726; look for new differences with `--seed <n>` and `--cases <n>`.
 - **Scenarios** (`scenarios.ts`): several connections (`WATCH`, blocked commands, pub/sub, tracking), scripts, functions, arity.
 - **Keyspace events** (`keyspace-events.ts`): the inputs that show which events each write command publishes. A new write command needs a row; `tests/differential/generate.test.ts` fails without one.
-- **Noise masks** (`masks.ts`) hide what differs between two equal servers: ids, addresses, the clock, random picks, the order of sets.
+- **Noise masks** (`masks.ts`) hide what differs between two equal servers: ids, addresses, the clock, random picks, the order of sets. `PTTL` and `HPTTL` replies count as equal when less than a second apart. A key `SET` wrote with a past deadline is read right after it, so both servers publish `expired` before events are compared.
 - **Exclusions** (`exclusions.ts`) are inputs that are never generated. Those marked `unsafe` hang or crash a real server, and the run refuses to send them.
 - **Known differences** (`known-differences.ts`): each names the open issue that tracks it. The run stays green on them and fails once a listed one no longer shows, so remove the entry with the fix.
 

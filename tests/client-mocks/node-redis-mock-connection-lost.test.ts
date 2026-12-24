@@ -37,6 +37,20 @@ function settle(ms = 20): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms))
 }
 
+/**
+ * Once `client` is through the next loss of its connection: ready again, or
+ * given up. Call it before the loss. A timer could end before either.
+ */
+function recovered(client: NodeRedisMockClient): Promise<void> {
+  return new Promise(resolve => {
+    client.on('error', () => {
+      if (!client.isOpen) resolve()
+      // Only from here: a new client still has its first 'ready' to emit.
+      else client.once('ready', () => resolve())
+    })
+  })
+}
+
 describe('node-redis mock: the server closes the connection', () => {
   const openClients: NodeRedisMockClient[] = []
 
@@ -113,9 +127,10 @@ describe('node-redis mock: the server closes the connection', () => {
         openClients.push(publisher)
         const messages: string[] = []
         await client.subscribe('ch', message => messages.push(message))
+        const back = recovered(client)
         await client.sendCommand(['QUIT'])
         assert.strictEqual(await publisher.publish('ch', 'lost'), 0)
-        await settle()
+        await back
         assert.strictEqual(await publisher.publish('ch', 'kept'), 1)
         await settle()
         assert.deepStrictEqual(messages, ['kept'])
@@ -131,8 +146,9 @@ describe('node-redis mock: the server closes the connection', () => {
         async function receivedAfter(
           client: NodeRedisMockClient,
           received: string[],
+          through: Promise<void>,
         ): Promise<string[]> {
-          await settle()
+          await through
           await client.connect()
           const publisher = client.duplicate()
           openClients.push(publisher)
@@ -159,14 +175,16 @@ describe('node-redis mock: the server closes the connection', () => {
             await (i === 3
               ? client.pSubscribe('c*', listener)
               : client.subscribe('ch', listener))
+            const through = recovered(client)
             await client.sendCommand(['QUIT'])
             await assert.rejects(
               unsubscribe(client, listener),
               SocketClosedUnexpectedlyError,
             )
-            assert.deepStrictEqual(await receivedAfter(client, received), [
-              'message',
-            ])
+            assert.deepStrictEqual(
+              await receivedAfter(client, received, through),
+              ['message'],
+            )
           }
         })
 
@@ -198,6 +216,7 @@ describe('node-redis mock: the server closes the connection', () => {
             })
             // Settles while QUIT is still awaited.
             issued.catch(() => undefined)
+            const through = recovered(client)
             await client.sendCommand(['QUIT'])
             if (gaveUp) {
               await assert.rejects(issued, SocketClosedUnexpectedlyError)
@@ -205,7 +224,7 @@ describe('node-redis mock: the server closes the connection', () => {
               await issued
             }
             assert.deepStrictEqual(
-              await receivedAfter(client, received),
+              await receivedAfter(client, received, through),
               subscribed === gaveUp ? ['message'] : [],
             )
           }
@@ -250,8 +269,9 @@ describe('node-redis mock: the server closes the connection', () => {
     for (const name of ['error', 'reconnecting', 'connect', 'ready']) {
       client.once(name, () => replies.push(client.ping()))
     }
+    const back = recovered(client)
     await client.sendCommand(['QUIT'])
-    await settle()
+    await back
     assert.deepStrictEqual(await Promise.all(replies), [
       'PONG',
       'PONG',
@@ -283,6 +303,7 @@ describe('node-redis mock: the server closes the connection', () => {
 
   test('CLIENT KILL of itself inside MULTI', async () => {
     const { client, events } = await open()
+    const back = recovered(client)
     // Last in the queue: EXEC still answers in full.
     assert.deepStrictEqual(
       await client
@@ -292,7 +313,7 @@ describe('node-redis mock: the server closes the connection', () => {
         .exec(),
       ['OK', 1],
     )
-    await settle()
+    await back
     assert.deepStrictEqual(events, RECONNECTED)
     // Then a command after it: the reply is cut short, but all of them ran.
     await assert.rejects(
@@ -325,8 +346,9 @@ describe('node-redis mock: the server closes the connection', () => {
     await client.select(1)
     await client.set('k', 'db1')
     await client.watch('k')
+    const back = recovered(client)
     await client.sendCommand(['QUIT'])
-    await settle()
+    await back
     assert.strictEqual(await client.get('k'), 'db1')
     await assert.rejects(client.multi().set('k', '1').exec(), WatchError)
   })
@@ -340,8 +362,9 @@ describe('node-redis mock: the server closes the connection', () => {
       return () => other.sendCommand(['CLIENT', 'KILL', 'ID', id])
     }
 
+    const back = recovered(client)
     assert.strictEqual(await (await kill())(), 1)
-    await settle()
+    await back
     assert.strictEqual(await client.ping(), 'PONG')
     assert.deepStrictEqual(events, RECONNECTED)
 
@@ -386,8 +409,9 @@ describe('node-redis mock: the server closes the connection', () => {
     test('connect() opens it again', async () => {
       const { client } = await open(NO_RECONNECT)
       await client.set('k', '1')
+      const gaveUp = recovered(client)
       await client.sendCommand(['QUIT'])
-      await settle()
+      await gaveUp
       await client.connect()
       assert.strictEqual(await client.get('k'), '1')
     })
@@ -399,9 +423,9 @@ describe('node-redis mock: the server closes the connection', () => {
         [client.duplicate({ socket: {} }), true],
       ] as const) {
         openClients.push(duplicate)
-        duplicate.on('error', () => undefined)
+        const through = recovered(duplicate)
         await duplicate.sendCommand(['QUIT'])
-        await settle()
+        await through
         assert.strictEqual(duplicate.isOpen, staysOpen)
       }
     })
@@ -421,8 +445,9 @@ describe('node-redis mock: the server closes the connection', () => {
           },
         },
       })
+      const through = recovered(client)
       await client.sendCommand(['QUIT'])
-      await settle()
+      await through
       return events
     }
 

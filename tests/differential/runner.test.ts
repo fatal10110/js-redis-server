@@ -5,14 +5,15 @@ import {
   resolveCompatibilityProfile,
   type CompatibilitySpec,
 } from '../../src/core/compatibility'
-import { createRedisServer } from '../../src/mock'
+import { createRedisMock, type RedisMock } from '../../src/mock'
 import type { Case } from '../../scripts/differential/case'
 import {
   knownDifference,
   type Difference,
   type KnownDifference,
 } from '../../scripts/differential/known-differences'
-import { maskNoise } from '../../scripts/differential/masks'
+import { alignNoise, maskNoise } from '../../scripts/differential/masks'
+import { keyspaceEventCases } from '../../scripts/differential/keyspace-events'
 import { parseReply, renderReply } from '../../scripts/differential/reply'
 import { allCases } from '../../scripts/differential/run'
 import { DifferentialRunner } from '../../scripts/differential/runner'
@@ -35,12 +36,12 @@ function testCase(...lines: string[]): Case {
 async function between(
   real: CompatibilitySpec & string,
   mock: CompatibilitySpec & string,
-  body: (runner: DifferentialRunner) => Promise<void>,
+  body: (runner: DifferentialRunner, mock: RedisMock) => Promise<void>,
   timeoutMs?: number,
 ): Promise<void> {
   const servers = [
-    await createRedisServer({ compatibility: real }),
-    await createRedisServer({ compatibility: mock }),
+    await createRedisMock({ compatibility: real }),
+    await createRedisMock({ compatibility: mock }),
   ]
   const runner = await DifferentialRunner.create(
     resolveCompatibilityProfile(real),
@@ -48,7 +49,7 @@ async function between(
     timeoutMs,
   )
   try {
-    await body(runner)
+    await body(runner, servers[1])
   } finally {
     runner.close()
     for (const server of servers) await server.close()
@@ -81,8 +82,6 @@ describe('differential run: replies', () => {
       masked('LRANGE l 0 -1', '*2\r\n$1\r\nb\r\n$1\r\na\r\n'),
       '*2[$"b" $"a"]',
     )
-    assert.strictEqual(masked('PTTL k', ':99990\r\n'), '!"<100s>"')
-    assert.strictEqual(masked('PTTL k', ':-1\r\n'), ':-1')
     assert.strictEqual(
       masked('XADD x * a 1', `$15\r\n${now}-0\r\n`),
       '!"<now-ms>-0"',
@@ -96,6 +95,39 @@ describe('differential run: replies', () => {
       '*1[!"<random>"]',
     )
     assert.strictEqual(masked('ZRANDMEMBER z 1', '*0\r\n'), '*0[]')
+  })
+
+  test('milliseconds left: the time between the two asks is no difference', () => {
+    // What the mock's reply is compared as, next to the real one.
+    const aligned = (args: string, real: string, mock: string) =>
+      renderReply(alignNoise(args.split(' '), parse(real), parse(mock)))
+    for (const [real, mock, compared] of [
+      // Either side of where whole seconds would round apart.
+      [':2304381597500', ':2304381597499', ':2304381597500'],
+      [':100000', ':99001', ':100000'],
+      [':1', ':0', ':1'],
+      // Further apart, or not a time left.
+      [':100000', ':99000', ':99000'],
+      [':99000', ':100000', ':100000'],
+      [':-1', ':-2', ':-2'],
+      [':-1', ':5', ':5'],
+      [':5', ':-2', ':-2'],
+    ]) {
+      assert.strictEqual(
+        aligned('PTTL k', `${real}\r\n`, `${mock}\r\n`),
+        compared,
+        `${real} ${mock}`,
+      )
+    }
+    assert.strictEqual(
+      aligned(
+        'HPTTL h FIELDS 3 a b c',
+        '*3\r\n:5000\r\n:9000\r\n:-2\r\n',
+        '*3\r\n:4999\r\n:2000\r\n:-1\r\n',
+      ),
+      '*3[:5000 :2000 :-1]',
+    )
+    assert.strictEqual(aligned('TTL k', ':100\r\n', ':99\r\n'), ':99')
   })
 })
 
@@ -240,5 +272,52 @@ describe('differential run: known differences', () => {
     assert.strictEqual(issue('redis-7.2', {}), 1)
     assert.strictEqual(issue('redis-7.0', {}), undefined)
     assert.strictEqual(issue('redis-7.2', { mock: ':1' }), undefined)
+  })
+})
+
+describe('differential run: time', () => {
+  test('PTTL replies are reported only when further apart than two asks', async () => {
+    for (const [ahead, reported] of [
+      [500, 0],
+      [5_000, 1],
+    ]) {
+      await between('redis-8.0', 'redis-8.0', async (runner, mock) => {
+        await mock.advanceTime(ahead)
+        const { differences } = await runner.run(
+          testCase(
+            'SET k v',
+            'PEXPIREAT k 4102444800000',
+            'MULTI',
+            'PTTL k',
+            'EXEC',
+          ),
+        )
+        // Asked inside a transaction, as in the run that failed.
+        assert.strictEqual(differences.length > 0, reported > 0, `${ahead}`)
+      })
+    }
+  })
+
+  // The server expires such a key when it next looks: at a read, or in its own
+  // time. The read makes that the same on both sides.
+  test('the key of SET PXAT in the past is read before events are compared', async () => {
+    const found = keyspaceEventCases(
+      resolveCompatibilityProfile('redis-8.0'),
+    ).find(({ name }) => name.includes('PXAT 1'))
+    assert.ok(found)
+    const queued = testCase('MULTI', 'SET k v PXAT 1', 'EXEC')
+    await between('redis-8.0', 'redis-8.0', async runner => {
+      for (const given of [found, queued]) {
+        assert.deepStrictEqual((await runner.run(given)).differences, [])
+      }
+    })
+    // Valkey never writes such a key: its events differ, and show the real ones.
+    await between('redis-8.0', 'valkey-8.0', async runner => {
+      for (const given of [found, queued]) {
+        const [first] = (await runner.run(given)).differences
+        assert.strictEqual(first.events, true)
+        assert.match(first.real, /:set".*:expire".*:expired"/)
+      }
+    })
   })
 })

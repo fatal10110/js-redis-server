@@ -8,7 +8,7 @@ import {
   type Difference,
   type KnownDifference,
 } from './known-differences'
-import { commandName, effectiveArgs, maskNoise } from './masks'
+import { alignNoise, commandName, effectiveArgs, maskNoise } from './masks'
 import { isFault, renderReply, timedOut, type Reply } from './reply'
 
 /** One of the two servers, as one case sees it. */
@@ -44,8 +44,14 @@ class Side {
     return side
   }
 
-  /** Sends one step and returns what it made the server write. */
-  async run({ conn = 0, args, blocks }: Step): Promise<Reply[]> {
+  /**
+   * Sends one step and returns what it made the server write. Then reads the
+   * keys of `expiring` on the same connection, which is in the same database.
+   */
+  async run(
+    { conn = 0, args, blocks }: Step,
+    expiring: readonly string[],
+  ): Promise<Reply[]> {
     const connection = await this.connection(conn)
     const frames: Reply[] = []
     if (this.blocked.delete(conn)) frames.push(...(await connection.replies()))
@@ -65,6 +71,11 @@ class Side {
       frames.push(...(await connection.drain()))
     } else {
       frames.push(...(await connection.replies()))
+    }
+    for (const key of expiring) {
+      connection.send(['EXISTS', key])
+      // Only what the read pushed stays, ahead of the step's reply.
+      frames.splice(-1, 0, ...(await connection.replies()).slice(0, -1))
     }
     return frames
   }
@@ -96,6 +107,24 @@ class Side {
     }
     return this.connections[index]
   }
+}
+
+/**
+ * The keys `commands` SET with a deadline already past. Such a key is written,
+ * and the server expires it when it next looks: at a read, or in its own time.
+ * Reading it makes `expired` come with the step on both sides.
+ */
+function pastDeadlineKeys(commands: readonly (readonly string[])[]): string[] {
+  return commands.map(effectiveArgs).flatMap(args => {
+    if (commandName(args) !== 'SET') return []
+    const past = args.some((option, i) => {
+      const unit = /^(ex|px)at$/i.exec(option)?.[1]
+      if (i < 3 || !unit) return false
+      const at = Number(args[i + 1]) * (unit.toLowerCase() === 'ex' ? 1000 : 1)
+      return at > 0 && at <= Date.now()
+    })
+    return past ? [args[1]] : []
+  })
 }
 
 async function setEvents(admin: DiffConnection, on: boolean): Promise<void> {
@@ -232,14 +261,17 @@ export class DifferentialRunner {
     for (const [at, step] of testCase.steps.entries()) {
       this.commands++
       const { conn = 0, args } = step
+      const name = commandName(args)
+      const queued = queues.get(conn)
+      // What this step runs: nothing while it only queues.
+      const runs = name === 'EXEC' ? (queued ?? []) : queued ? [] : [args]
+      const expiring = testCase.events ? pastDeadlineKeys(runs) : []
       const [realFrames, mockFrames] = await Promise.all([
-        real.run(step),
-        mock.run(step),
+        real.run(step, expiring),
+        mock.run(step, expiring),
       ])
       await this.checkAlive(realFrames, testCase, args)
 
-      const name = commandName(args)
-      const queued = queues.get(conn)
       if (name === 'EXEC' || name === 'DISCARD' || name === 'RESET') {
         queues.delete(conn)
       }
@@ -330,10 +362,14 @@ export class DifferentialRunner {
       answers: Difference['replies'],
       ...sides: [Reply[], Reply[]]
     ): Difference[] => {
-      const [left, right] = sides.map(replies => {
-        const lines = replies.map(reply =>
-          renderReply(events ? reply : maskNoise(of, reply)),
-        )
+      const [a, b] = sides.map(replies =>
+        events ? replies : replies.map(reply => maskNoise(of, reply)),
+      )
+      const aligned = events
+        ? b
+        : b.map((reply, i) => (a[i] ? alignNoise(of, a[i], reply) : reply))
+      const [left, right] = [a, aligned].map(replies => {
+        const lines = replies.map(renderReply)
         return (unordered ? lines.sort() : lines).join(' ')
       })
       return left === right
