@@ -927,6 +927,12 @@ failure is pending, and sets the executor's `holdReply` while a delay is: the
 session awaits it after the command has run and released its turn. Unused, the
 policy chain is as it was.
 
+`commands()`, `on('command')` and `waitForBlocked()` are
+[`MockInspector`](../src/mock-inspector.ts), which sets two more hooks of the
+shared executor while they are needed: the session calls `onCommand` before it
+runs a client's command and `onBlock` when one parks. `blockedClients()` and
+`watchedKeys()` read the connected sessions when they are called.
+
 [`createInMemoryClient`](../src/in-memory-client.ts) returns an
 `InMemoryRedisClient` — a socketless client (the bespoke-client sibling of
 `createIoredisMock` / `createNodeRedisMock`) that drives the **same** pipeline by

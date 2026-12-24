@@ -20,9 +20,11 @@ use `seed()` and `flush()` explicitly when needed; data is not reset automatical
 | `addresses()`           | `{ host, port }[]` — one entry standalone, every node for cluster. Client-agnostic. |
 | `seed(entries)`         | Preload data (see [Seeding](#seeding)).                                             |
 | `flush()`               | Clear all keyspace data between tests.                                              |
-| `reset()`               | `flush()`, plus `CONFIG SET` values back to those at startup (a moved `port` included), the script cache emptied, the `ACL SETUSER` users removed, a `CLIENT PAUSE` lifted, a moved clock back at the real time and `failNext()` / `delay()` forgotten. |
+| `reset()`               | `flush()`, plus `CONFIG SET` values back to those at startup (a moved `port` included), the script cache emptied, the `ACL SETUSER` users removed, a `CLIENT PAUSE` lifted, a moved clock back at the real time and `failNext()` / `delay()` and the recorded `commands()` forgotten. |
 | `advanceTime(ms)`, `setTime(time)` | Move the clock of the mock: see [Moving time without waiting](#moving-time-without-waiting). |
 | `failNext(command, error)`, `delay(command, ms)` | Make a command fail once, or answer late: see [Failing and delaying commands](API.md#failing-and-delaying-commands). |
+| `commands()`, `on('command', listener)` | The commands the clients sent: see [Recording commands](API.md#recording-commands). |
+| `waitForBlocked(key)`, `blockedClients()`, `watchedKeys()` | Who waits for what: see [Waiting for blocked clients](API.md#waiting-for-blocked-clients). |
 | `disconnectClients()`   | Drop every connection; the mock keeps listening and keeps its data.                 |
 | `restart()`             | Close and start again on the same port(s), [data kept](API.md#disconnecting-and-restarting). |
 | `close()`               | Shut down the server / cluster, dropping clients still connected.                   |
@@ -226,11 +228,11 @@ time it had left. What takes real time still does: `DEBUG SLEEP`, the
 connections of `MIGRATE` and a cluster's `replicaUpdateDelayMs`.
 
 A blocking command times out only if it has reached the mock before the move.
-Ask a second client whether it has:
+[Wait until it has](API.md#waiting-for-blocked-clients):
 
 ```typescript
 const pending = redis.blpop('jobs', 30)
-while (!(await other.info('clients')).includes('blocked_clients:1')) {}
+await mock.waitForBlocked('jobs')
 await mock.advanceTime(30_000)
 assert.strictEqual(await pending, null)
 ```
@@ -239,7 +241,8 @@ The [socketless mocks](#experimental-socketless-client-mocks) below return a
 client, which has only the methods of the real one. Create a `MockClock` and pass
 it as `clock` to `createInMemoryClient`, `createInMemoryRedis`,
 `createIoredisMock` or `createNodeRedisMock`, standalone or cluster. Its
-`advanceTime()` and `setTime()` do the same as the mock's:
+`advanceTime()` and `setTime()` do the same as the mock's. Ask a second client
+whether a command is blocked:
 
 ```typescript
 import { createIoredisMock, MockClock } from 'js-redis-server'
@@ -361,6 +364,7 @@ createRedisMock(options?: CreateRedisMockOptions): Promise<RedisMock>
 | `requirepass` | `string` | `undefined` | Password clients must `AUTH` with; `CONFIG SET requirepass` changes it. |
 | `luaInstructionLimit` | `number` | `50000000` | Lua instructions a script may run before it is ended with an error. |
 | `randomSeed` | `number` | `undefined` | Makes `SPOP`, `SRANDMEMBER`, `math.random`, ... repeatable ([details](API.md#random-seed)). |
+| `recordCommands` | `boolean` | `false` | Keep the commands clients send, for [`commands()`](API.md#recording-commands). |
 | `port`          | `number`                                 | `0`           | Standalone bind port (`0` = OS-assigned).                    |
 | `basePort`      | `number`                                 | `0`           | Cluster base port (`0` = each node OS-assigned).             |
 | `logger`        | `Pick<Logger, 'error'>`                  | `undefined`   | Internal errors; else `console.error`.                       |

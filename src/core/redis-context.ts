@@ -218,6 +218,8 @@ export interface RedisClientSession {
   readonly clientInfoMultiCount: number
   /** Keys under WATCH (`watch=`). */
   readonly watchedKeyCount: number
+  /** The keys {@link watchedKeyCount} counts, in the order they were watched. */
+  watchedKeys(): readonly { database: number; key: Buffer }[]
 }
 
 /**

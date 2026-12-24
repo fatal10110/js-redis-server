@@ -23,7 +23,11 @@ import {
   WrongNumberOfArgumentsError,
 } from './redis-error'
 import { handleInternalError } from './internal-error'
-import type { ParkHandler, RedisExecutionContext } from './redis-context'
+import type {
+  ParkHandler,
+  RedisClientSession,
+  RedisExecutionContext,
+} from './redis-context'
 import { RedisResult } from './redis-result'
 import type { RedisDatabase } from '../state/database'
 import type { RedisMonitorCommandEvent } from '../state/monitor-feed'
@@ -84,6 +88,20 @@ export class CommandExecutor {
     rawArgs: readonly Buffer[],
     signal: AbortSignal,
   ) => Promise<void> | undefined
+  /**
+   * Set while a test records commands (`RedisMock.commands`, `RedisMock.on`):
+   * told of each command a client sends, just before it runs or is refused.
+   */
+  onCommand?: (
+    rawCommand: Buffer | string,
+    rawArgs: readonly Buffer[],
+    ctx: RedisExecutionContext,
+  ) => void
+  /**
+   * Set while a test waits for a blocked client (`RedisMock.waitForBlocked`):
+   * told of each client whose command parks, on keys or for another reason.
+   */
+  onBlock?: (session: RedisClientSession) => void
 
   constructor(options: CommandExecutorOptions) {
     this.registry = options.registry
