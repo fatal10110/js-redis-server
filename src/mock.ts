@@ -9,6 +9,13 @@ import { connectableHost, formatHostPort } from './core/network-address'
 import { Resp2Server } from './core/transports/resp2/server'
 import type { Logger } from './logger'
 import { MockFaults } from './mock-faults'
+import {
+  MockInspector,
+  type BlockedClient,
+  type CommandListener,
+  type RecordedCommand,
+  type WatchedKey,
+} from './mock-inspector'
 import type { SeedEntry } from './seed'
 import type { EnableDebugCommand, RedisServerState } from './state'
 
@@ -173,6 +180,11 @@ export type CreateRedisMockOptions = TcpServerOptions & {
   basePort?: number
   /** Cluster-only: databases per node (defaults to 1). */
   databasesPerNode?: number
+  /**
+   * Keep every command the clients send, for {@link RedisMock.commands}. Off by
+   * default: the list grows until {@link RedisMock.reset}.
+   */
+  recordCommands?: boolean
 }
 
 /**
@@ -210,7 +222,8 @@ export interface RedisMock {
    * forget the saved RDB file (`SAVE`, `BGSAVE`, `DEBUG RELOAD`), remove the
    * users `ACL SETUSER` made, closing their connections, lift a `CLIENT PAUSE`,
    * put a moved clock back to the real time and forget what
-   * {@link RedisMock.failNext} and {@link RedisMock.delay} set.
+   * {@link RedisMock.failNext} and {@link RedisMock.delay} set and what
+   * {@link RedisMock.commands} recorded.
    */
   reset(): Promise<void>
   /**
@@ -250,6 +263,48 @@ export interface RedisMock {
    * delay `EVAL` or `EXEC`. `0` ends the delay and sends the replies it holds.
    */
   delay(command: string, ms: number): void
+  /**
+   * The commands the clients sent since the mock was created or last
+   * {@link RedisMock.reset}, on every node, in the order the mock took them.
+   * Throws unless the mock was created with `recordCommands: true`.
+   *
+   * It is what the clients sent, whatever the answer: refused and unknown
+   * commands, a library's own (`HELLO`, `CLIENT SETINFO`) and passwords
+   * (`AUTH`) included. What a script or `EXEC` runs is not in it; the commands
+   * queued in `MULTI` are, once.
+   */
+  commands(): RecordedCommand[]
+  /**
+   * Call `listener` with each command a client sends, as
+   * {@link RedisMock.commands} would record it, just before it runs. Needs no
+   * option. Returns a function that removes the listener.
+   */
+  on(event: 'command', listener: CommandListener): () => void
+  /**
+   * The clients that wait in a blocking command (`BLPOP`, `XREAD BLOCK`,
+   * `WAIT`, ...) now, on every node. In `MULTI` and in scripts such a command
+   * does not block. A promise, so that a client which a write or the clock has
+   * just woken is out of the list.
+   */
+  blockedClients(): Promise<BlockedClient[]>
+  /**
+   * The keys under `WATCH` now, one entry per client and key, on every node.
+   * A write to a watched key ends all watches of its client, whose `EXEC` is
+   * bound to fail. {@link RedisMock.flush}, `FLUSHALL`, `FLUSHDB` and `SWAPDB`
+   * make the `EXEC` fail too, but the client keeps its watches until then.
+   */
+  watchedKeys(): WatchedKey[]
+  /**
+   * Resolves once a client is blocked on `key`, in any database: at once when
+   * one is already. Write to the key after it, and the client is served.
+   * Rejects when the mock is closed, or closes before that.
+   *
+   * @example
+   * const job = consumer.blpop('jobs', 0)
+   * await mock.waitForBlocked('jobs')
+   * await producer.rpush('jobs', 'a')
+   */
+  waitForBlocked(key: string | Buffer): Promise<void>
   /**
    * Drop every client connection, on every node, as a network failure does:
    * blocked commands, transactions and subscriptions end with it. The mock goes
@@ -295,12 +350,13 @@ export async function createRedisMock(
   if (options.cluster) {
     const cluster = await listenCluster(backend, options)
     return {
-      ...mockFacade(backend, () =>
-        cluster.nodes.map(({ host, port }) => ({ host, port })),
+      ...mockFacade(
+        backend,
+        options,
+        () => cluster.nodes.map(({ host, port }) => ({ host, port })),
+        cluster,
       ),
       disconnectClients: () => cluster.disconnectClients(),
-      restart: () => cluster.restart(),
-      close: () => cluster.close(),
       nodes: cluster.nodes,
     }
   }
@@ -308,10 +364,11 @@ export async function createRedisMock(
   const { host, state, server } = await listenStandalone(backend, options)
   return {
     // `state.port`, not the one at startup: CONFIG SET port moves the listener.
-    ...mockFacade(backend, () => [{ host, port: state.port }]),
+    ...mockFacade(backend, options, () => [{ host, port: state.port }], {
+      restart: () => server.restart(() => backend.forgetProcessState()),
+      close: () => server.close(),
+    }),
     disconnectClients: () => server.disconnectClients(),
-    restart: () => server.restart(() => backend.forgetProcessState()),
-    close: () => server.close(),
     state,
   }
 }
@@ -322,14 +379,19 @@ export const createValkeyMock = createRedisMock
 /** What a mock does the same way standalone and as a cluster. */
 function mockFacade(
   backend: Backend,
+  { recordCommands = false }: CreateRedisMockOptions,
   addresses: () => RedisAddress[],
-): Omit<
-  RedisMock,
-  'disconnectClients' | 'restart' | 'close' | 'state' | 'nodes'
-> {
+  listener: Pick<RedisMock, 'restart' | 'close'>,
+): Omit<RedisMock, 'disconnectClients' | 'state' | 'nodes'> {
   const [{ host, port }] = addresses()
   // The nodes of a cluster share one executor.
-  const faults = new MockFaults(backend.nodes[0].executor)
+  const { executor } = backend.nodes[0]
+  const faults = new MockFaults(executor)
+  const inspector = new MockInspector(
+    backend.nodes.map(({ state }) => state),
+    executor,
+    recordCommands,
+  )
   return {
     host,
     port,
@@ -337,13 +399,33 @@ function mockFacade(
     addresses,
     seed: entries => backend.seed(entries),
     flush: () => backend.flush(),
-    reset: () => {
+    reset: async () => {
       faults.clear()
-      return backend.reset()
+      await backend.reset()
+      inspector.clear()
     },
     advanceTime: ms => backend.moveTime(clock => clock.advance(ms)),
     setTime: time => backend.moveTime(clock => clock.setTime(time)),
     failNext: (command, error) => faults.failNext(command, error),
     delay: (command, ms) => faults.delay(command, ms),
+    commands: () => inspector.commands(),
+    on: (event, listener) => inspector.on(event, listener),
+    blockedClients: () => inspector.blockedClients(),
+    watchedKeys: () => inspector.watchedKeys(),
+    waitForBlocked: key => inspector.waitForBlocked(key),
+    restart: async () => {
+      inspector.reopen()
+      try {
+        await listener.restart()
+      } catch (err) {
+        // A restart that fails leaves the mock closed.
+        inspector.close()
+        throw err
+      }
+    },
+    close: () => {
+      inspector.close()
+      return listener.close()
+    },
   }
 }

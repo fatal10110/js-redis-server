@@ -59,6 +59,8 @@ type TurnAccess = {
 
 type WatchRegistration = {
   db: RedisDatabase
+  /** The database number `db` had when WATCH ran. */
+  database: number
   key: Buffer
   /**
    * The key was past its deadline, but not removed yet, when WATCH ran, or
@@ -363,6 +365,10 @@ export class ClientSession implements RedisClientSession {
 
   get watchedKeyCount(): number {
     return this.watches.size
+  }
+
+  watchedKeys(): readonly { database: number; key: Buffer }[] {
+    return [...this.watches.values()]
   }
 
   get isAuthenticated(): boolean {
@@ -856,6 +862,7 @@ export class ClientSession implements RedisClientSession {
       })
       const watch: WatchRegistration = {
         db,
+        database,
         key: Buffer.from(key),
         expiredAtWatch: ignoresExpired && db.isExpired(key),
         unsubscribe: () => {
@@ -1314,6 +1321,7 @@ export class ClientSession implements RedisClientSession {
         false,
         inlineRequest,
       )
+      this.executor.onCommand?.(rawCommand, rawArgs, ctx)
       const droppedFromStart = dropsReply(this)
       const wasInTransaction = this.sessionMode === 'transaction'
       startOffset = this.server.replication.offset
@@ -1675,6 +1683,7 @@ export class ClientSession implements RedisClientSession {
       this.parkedCommands += 1
       try {
         for (const listener of [...this.parkListeners]) listener()
+        this.executor.onBlock?.(this)
 
         const turn = turnAccess.get()
         if (!turn) {

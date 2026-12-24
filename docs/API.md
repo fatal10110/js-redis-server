@@ -552,6 +552,84 @@ Both take a command name in any case, or one subcommand as `'CONFIG|GET'`, and
 throw for a command the mock does not have. `reset()` forgets all failures and
 delays; `flush()`, `disconnectClients()` and `restart()` keep them.
 
+#### Recording commands
+
+A `createRedisMock()` handle, standalone or cluster, can tell which commands your
+application sent. `commands()` lists them when the mock is created with
+`recordCommands: true`, and throws when it is not:
+
+```typescript
+const mock = await createRedisMock({ recordCommands: true })
+const client = new Redis(mock.url, { connectionName: 'cache' }) // ioredis
+await client.set('greeting', 'hello', 'EX', 60)
+
+const sets = mock.commands().filter(({ command }) => command === 'SET')
+assert.deepStrictEqual(sets[0].args, ['greeting', 'hello', 'EX', '60'])
+assert.strictEqual(sets[0].client.name, 'cache')
+```
+
+Each entry has:
+
+| Field      | Content                                                                  |
+| :--------- | :----------------------------------------------------------------------- |
+| `command`  | The name in upper case: `SET`, `CONFIG`                                  |
+| `args`     | The arguments as strings; a subcommand is the first one                  |
+| `rawArgs`  | The arguments as `Buffer`s, for binary values                            |
+| `database` | The database the client had selected                                     |
+| `client`   | `id` (`CLIENT ID`), `name` (`CLIENT SETNAME`, or `null`), `address`, and `nodePort`, the port of the node. Ids are per node |
+
+- The list has what the clients sent, whatever the answer: commands that were
+  refused or are unknown, those a client library sends by itself (`HELLO`,
+  `CLIENT SETINFO`, `INFO`), and `AUTH` with its password. Filter it by `command`
+  or `client`.
+- A command queued in `MULTI` is in it once. What a script runs is not.
+- The commands are in the order in which the mock took them, over all nodes.
+- `reset()` empties the list; `flush()`, `disconnectClients()` and `restart()`
+  keep it.
+
+`on('command', listener)` calls `listener` with each such entry, just before the
+command runs. It does not need the option. It returns a function that removes the
+listener:
+
+```typescript
+const stop = mock.on('command', ({ command, args }) => {
+  console.log(command, ...args)
+})
+await client.get('greeting') // GET greeting
+stop()
+```
+
+`reset()` keeps the listeners. An error that a listener throws is an uncaught
+exception, which fails the test; the command still runs.
+
+#### Waiting for blocked clients
+
+`waitForBlocked(key)` resolves once a client is blocked on `key`, so a test can
+write after its consumer blocked, without sleeping:
+
+```typescript
+const job = consumer.blpop('jobs', 0)
+await mock.waitForBlocked('jobs')
+await producer.rpush('jobs', 'a')
+assert.deepStrictEqual(await job, ['jobs', 'a'])
+```
+
+It resolves at once if a client is blocked on the key already. It looks at every
+node and every database, and has no timeout of its own. It rejects when the mock
+is closed, or closes while it waits; `restart()` does not end it.
+
+- `await mock.blockedClients()` lists the clients that are blocked now, each with
+  `command`, `keys`, `database` and `client` (as above). `keys` is empty for
+  `WAIT` and `WAITAOF`.
+- `mock.watchedKeys()` lists the keys under `WATCH`, one entry per client and key,
+  each with `key`, `database` and `client`. A write to a watched key takes its
+  client off the list: the server drops all its watches, as its `EXEC` can only
+  fail. After `mock.flush()`, `FLUSHALL`, `FLUSHDB` or `SWAPDB` the `EXEC` fails
+  too, but the client stays on the list until then.
+
+A blocking command in `MULTI` or in a script does not block, and `CLIENT PAUSE`
+holds a client without blocking it on a key: neither counts.
+
 ---
 
 ### `createRedisCluster`

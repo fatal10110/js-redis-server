@@ -21,6 +21,13 @@ export {
   type RedisMockClusterOptions,
   type RedisServerHandle,
 } from './mock'
+export type {
+  BlockedClient,
+  CommandListener,
+  MockClient,
+  RecordedCommand,
+  WatchedKey,
+} from './mock-inspector'
 export { seedCluster, seedStandalone, type SeedEntry } from './seed'
 export { MockClock } from './mock-clock'
 
