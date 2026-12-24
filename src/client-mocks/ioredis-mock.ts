@@ -63,7 +63,8 @@ export type CreateIoredisMockOptions =
  * TCP socket and no port bind.
  *
  * Each client closes on its own, `duplicate()`s included, as clients of one real
- * server do; the in-memory server closes with the last of them.
+ * server do; the in-memory server closes with the last of them, and opens again
+ * with the first that connects, by `connect()` or as a new `duplicate()`.
  *
  * `ioredis` is an optional peer dependency, imported lazily, so the core stays
  * dependency-free.
@@ -107,9 +108,10 @@ export async function createIoredisMock(
   const client = cluster
     ? createClusterClient(ioredis, backend, Connector)
     : createStandaloneClient(ioredis, backend, Connector)
-  closeWithLastClient(client, async () => {
-    await tracker.closeAll()
-    backend.close()
+  closeWithLastClient(client, {
+    drain: () => tracker.closeAll(),
+    close: () => backend.close(),
+    reopen: () => backend.reopen(),
   })
   return client
 }
@@ -327,27 +329,44 @@ function connectSubscribersInMemory(
   }
 }
 
+/** The in-memory server, as {@link closeWithLastClient} closes and reopens it. */
+type MockServer = {
+  /** Ends the connections that are still open. */
+  drain(): Promise<void>
+  close(): void
+  /** Undoes {@link close}; does nothing while the server is open. */
+  reopen(): void
+}
+
 /**
- * Run `teardown` once `client` and every `duplicate()` made from it, directly or
+ * Close `server` once `client` and every `duplicate()` made from it, directly or
  * not, are closed. Until then a closing client only ends its own connections,
  * which ioredis does itself. Both `quit()` and `disconnect()` are wrapped, so
  * the virtual connections and server state are torn down no matter which path
- * the consumer (or ioredis itself) takes.
+ * the consumer (or ioredis itself) takes. A client that connects again, by the
+ * consumer or by ioredis' own reconnect, opens the server again, and so does a
+ * `duplicate()` of a closed client.
  */
 function closeWithLastClient(
   client: RedisClient | RedisCluster,
-  teardown: () => Promise<unknown>,
+  server: MockServer,
 ): void {
   const open = new Set<RedisClient | RedisCluster>()
 
   const release = async (closed: RedisClient | RedisCluster) => {
-    if (open.delete(closed) && open.size === 0) {
-      await teardown()
+    if (!open.delete(closed) || open.size > 0) {
+      return
+    }
+    await server.drain()
+    // A client may have connected again while the old connections ended.
+    if (open.size === 0) {
+      server.close()
     }
   }
 
   const track = (tracked: RedisClient | RedisCluster) => {
     open.add(tracked)
+    let connects = 0
 
     const originalQuit = tracked.quit.bind(tracked)
     const originalDisconnect = tracked.disconnect.bind(tracked)
@@ -357,13 +376,17 @@ function closeWithLastClient(
     ) => RedisClient | RedisCluster
 
     tracked.quit = (async (...args: unknown[]) => {
+      const connectsBefore = connects
       try {
         return await (originalQuit as (...a: unknown[]) => Promise<unknown>)(
           ...args,
         )
       } finally {
-        // Also when it rejects: the connection was already gone.
-        await release(tracked)
+        // Also when it rejects: the connection was already gone. Not when a
+        // connect() overtook it (a cluster client takes one while it quits).
+        if (connects === connectsBefore) {
+          await release(tracked)
+        }
       }
     }) as typeof tracked.quit
 
@@ -372,15 +395,38 @@ function closeWithLastClient(
       void release(tracked)
     }) as typeof tracked.disconnect
 
-    // A closed client can be connected again.
+    // A closed client can be connected again. ioredis refuses to while it still
+    // counts as connected, as right after a standalone disconnect(); such a
+    // client stays released. The status changes before connect() returns.
     tracked.connect = ((...args: unknown[]) => {
-      open.add(tracked)
-      return (originalConnect as (...a: unknown[]) => Promise<void>)(...args)
+      const wasConnecting = tracked.status === 'connecting'
+      const connected = (originalConnect as (...a: unknown[]) => Promise<void>)(
+        ...args,
+      )
+      if (!wasConnecting && tracked.status === 'connecting') {
+        connects += 1
+        open.add(tracked)
+        server.reopen()
+      }
+      return connected
     }) as typeof tracked.connect
+
+    // A connect() that fails leaves nobody to close the client. The event comes
+    // a tick after the status, which a connect() may have changed again.
+    tracked.on('end', () => {
+      if (tracked.status === 'end') {
+        void release(tracked)
+      }
+    })
 
     tracked.duplicate = ((...args: unknown[]) => {
       const duplicate = originalDuplicate(...args)
       track(duplicate)
+      // It connects from its constructor, before its connect() is wrapped; a
+      // lazy one calls the wrapped connect() later.
+      if (duplicate.status === 'connecting') {
+        server.reopen()
+      }
       return duplicate
     }) as typeof tracked.duplicate
   }

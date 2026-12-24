@@ -480,7 +480,8 @@ await redis.quit() // tears down the in-memory state
 ```
 
 A `duplicate()` shares the keyspace and closes on its own: the in-memory state
-goes with the last client that is still open, so close every duplicate too.
+goes with the last client that is still open, so close every duplicate too. A
+`connect()` after that finds the data again, and expired keys are removed again.
 
 Pass `cluster` for a real `Cluster` client; keyed commands follow `MOVED`
 in-process across the synthetic nodes:
