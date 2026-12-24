@@ -276,30 +276,82 @@ export type CommandPlan<TArgs = unknown> =
       deferredError: RedisCommandError
     })
 
+type Same<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
+    ? true
+    : false
+
+type IsReadonly<T, K extends keyof T> = Same<
+  { [P in K]: T[P] },
+  { readonly [P in K]: T[P] }
+>
+
 /**
- * Builds a command definition, pinning `TArgs` from the schema so `keys` and
- * `execute` get their arguments typed without a manual annotation, and
- * lowercasing the declared name.
- *
- * It returns a **copy**. That is unobservable for the idiomatic literal form —
- * `export const getCommand = defineCommand({ ... })`, where nothing else ever
- * held the argument — but it is not unobservable in general:
- *
- *  - a definition you already hold a reference to comes back as a *different*
- *    object, so metadata keyed off the one you authored will not match the one
- *    that ends up registered;
- *  - a class instance loses the `keys`/`execute` that live on its prototype,
- *    because a spread copies own enumerable properties only. This type-checks —
- *    `CommandDefinition` is an interface — and fails at the first invocation.
- *
- * Register those with {@link CommandRegistry.register} directly: it stores by
- * reference, at the cost of leaving the name's casing alone.
+ * Accepts only the type an object literal gets under a `const` type parameter,
+ * where every property is `readonly`, methods included. A class cannot declare
+ * a readonly method, so an instance fails on its `keys` and `execute`, and so
+ * does a value that is already typed `CommandDefinition`. The second part stands
+ * in for the excess property check, which inferring `T` turns off.
  */
-export function defineCommand<TArgs>(
-  definition: CommandDefinition<TArgs>,
+type LiteralOnly<T> = {
+  [P in keyof T]: IsReadonly<T, P> extends true
+    ? unknown
+    : 'defineCommand takes an object literal'
+} & { [P in Exclude<keyof T, keyof CommandDefinition>]: never }
+
+/**
+ * Builds a command definition from an object literal, pinning `TArgs` from the
+ * schema so `keys` and `execute` get their arguments typed without a manual
+ * annotation. It lowercases the declared name, the one place that does: all
+ * other code reads `definition.name` as it is.
+ *
+ * It returns a **copy**, which would drop the prototype of a class instance
+ * and with it the `keys` / `execute` that live there (#390). So only a literal
+ * compiles, and anything but a plain object throws a `TypeError`. The run-time
+ * check also covers what the type lets through: a call with an explicit
+ * `TArgs`, and a class whose members are all readonly fields.
+ *
+ * Give a class instance to {@link CommandRegistry.register} directly: it stores
+ * the object itself.
+ */
+export function defineCommand<
+  TArgs,
+  const TDefinition = Readonly<CommandDefinition<TArgs>>,
+>(
+  definition: CommandDefinition<TArgs> & TDefinition & LiteralOnly<TDefinition>,
 ): CommandDefinition<TArgs> {
-  return {
-    ...definition,
-    name: asciiLowerCase(definition.name),
+  assertPlainObject(definition)
+  const literal: CommandDefinition<TArgs> = definition
+  return { ...literal, name: asciiLowerCase(literal.name) }
+}
+
+/**
+ * A plain object has no prototype, or `Object.prototype`: recognized by its
+ * shape, as one from another realm (`node:vm`, Jest) is a different object.
+ */
+function assertPlainObject(value: unknown): void {
+  if (typeof value !== 'object' || value === null) {
+    throw new TypeError(
+      `defineCommand takes a plain object, got ${value === null ? 'null' : typeof value}`,
+    )
   }
+
+  const prototype: unknown = Object.getPrototypeOf(value)
+  if (
+    prototype === null ||
+    (Object.getPrototypeOf(prototype) === null &&
+      Object.hasOwn(prototype as object, 'isPrototypeOf'))
+  ) {
+    return
+  }
+
+  const className = (value as { constructor?: { name?: unknown } }).constructor
+    ?.name
+  throw new TypeError(
+    'defineCommand takes a plain object, got ' +
+      (typeof className === 'string' && className !== 'Object'
+        ? `an instance of ${className}`
+        : 'an object with a prototype of its own') +
+      ': register it with CommandRegistry.register instead',
+  )
 }

@@ -6,7 +6,14 @@ import { WrongNumberOfArgumentsError, errors } from '../../core/redis-error'
 import { RedisValue } from '../../core/redis-value'
 import { RedisResult } from '../../core/redis-result'
 import type { RedisSortedSetMember } from '../../state/data-types'
-import { array, integer, parseClampedInt64Token, scorePairs } from '../helpers'
+import { deferredLength } from '../../core/deferred-length'
+import {
+  array,
+  deferredArray,
+  integer,
+  parseClampedInt64Token,
+  scorePairs,
+} from '../helpers'
 import { getSortedMembers } from './helpers'
 import {
   membersInScoreRange,
@@ -88,9 +95,11 @@ function buildScoreRangeResult(
   withScores: boolean,
 ): RedisResult {
   if (withScores) {
-    return RedisResult.create(scorePairs(members))
+    return RedisResult.create(deferredLength(scorePairs(members)))
   }
-  return array(members.map(entry => RedisValue.bulkString(entry.member)))
+  return deferredArray(
+    members.map(entry => RedisValue.bulkString(entry.member)),
+  )
 }
 
 /** Both bounds, which are parsed before the key is looked up. */

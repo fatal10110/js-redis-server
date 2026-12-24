@@ -1,5 +1,6 @@
 import { RedisValue } from '../core/redis-value'
 import { RedisResult } from '../core/redis-result'
+import { deferredLength } from '../core/deferred-length'
 import {
   formatRedisDouble,
   type DoubleFormatProfile,
@@ -74,6 +75,11 @@ export function verbatimText(text: string | Buffer): RedisResult {
 
 export function array(items: RedisValue[]): RedisResult {
   return RedisResult.create(RedisValue.array(items))
+}
+
+/** An {@link array} whose length the server fills in last. */
+export function deferredArray(items: RedisValue[]): RedisResult {
+  return RedisResult.create(deferredLength(RedisValue.array(items)))
 }
 
 /** A RESP3 set (`~`); a plain array (`*`) on RESP2. */

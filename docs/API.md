@@ -314,6 +314,11 @@ import {
 Core also exports every command definition by name (`getCommand`, `hsetCommand`,
 `lpushCommand`, ...) and all of them as `redisCommandDefinitions`.
 
+`defineCommand` takes an object literal and lowercases its `name`. Anything else
+(a class instance, a variable) does not compile, and a class instance throws a
+`TypeError` at run time. Give a class instance to `CommandRegistry.register`
+instead, which stores the object itself; its `name` must be lowercase.
+
 A `RedisServerState` is called `state` in some places and `server` in others:
 
 | Name     | Where                                                                                          |

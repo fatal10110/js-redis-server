@@ -4,6 +4,7 @@ import assert from 'node:assert'
 import { TestRunner } from '../test-config'
 import { activeProfile, commandFrame, randomKey } from '../utils'
 import { RawRedisConnection } from '../raw-tcp/raw-connection'
+import { TrackingClient, invalidate } from '../raw-tcp/tracking-client'
 
 /**
  * Keyspace notifications for the connection that runs the command (#587): a
@@ -21,6 +22,9 @@ import { RawRedisConnection } from '../raw-tcp/raw-connection'
  * of the EXEC array itself, so the MULTI/EXEC case runs only where the reply
  * comes first.
  *
+ * What CLIENT TRACKING sends a client about its own write comes after all of
+ * these on every version (`trackingHandlePendingKeyInvalidations`).
+ *
  * Checked against redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and
  * valkey-server 8.0.0, 9.0.0.
  */
@@ -33,6 +37,8 @@ const replyFirst = !['redis-6.2', 'redis-7.0'].includes(profile)
 // A database no other suite selects, so no other test's events reach the
 // `__keyevent@` pattern.
 const DB = '11'
+// The tracking clients' own, so `conn` gets no events of theirs.
+const TRACKING_DB = '10'
 
 const bulk = (value: string) => `$${Buffer.byteLength(value)}\r\n${value}\r\n`
 
@@ -216,6 +222,75 @@ describe(`keyspace pushes vs the command reply (${testRunner.getBackendName()}, 
       }
     } finally {
       other.close()
+    }
+  })
+
+  /**
+   * A tracker that wrote a key it had read, plain and in MULTI / EXEC, while
+   * subscribed to the key's events: `last` ends what it is sent.
+   */
+  async function expectTrackingPushLast(
+    client: TrackingClient,
+    key: string,
+    last: string,
+  ): Promise<void> {
+    const channel = `__keyspace@${TRACKING_DB}__:${key}`
+    const event = `>3\r\n${bulk('message')}${bulk(channel)}${bulk('set')}`
+    assert.strictEqual(await client.call('SET', key, '1'), '+OK\r\n')
+    await client.call('SUBSCRIBE', channel)
+    assert.strictEqual(await client.call('GET', key), '$1\r\n1\r\n')
+    // SET notifies ahead of its reply on 6.2 / 7.0.
+    assert.deepStrictEqual(await client.callFrames(3, 'SET', key, '2'), [
+      ...(replyFirst ? ['+OK\r\n', event] : [event, '+OK\r\n']),
+      last,
+    ])
+    if (!replyFirst) {
+      return
+    }
+    assert.strictEqual(await client.call('GET', key), '$1\r\n2\r\n')
+    assert.strictEqual(await client.call('MULTI'), '+OK\r\n')
+    assert.strictEqual(await client.call('SET', key, '3'), '+QUEUED\r\n')
+    assert.deepStrictEqual(await client.callFrames(3, 'EXEC'), [
+      '*1\r\n+OK\r\n',
+      event,
+      last,
+    ])
+  }
+
+  test("CLIENT TRACKING: a client's own invalidation comes last", async () => {
+    const key = `${run}:tracked`
+    const client = await TrackingClient.open(port, true, TRACKING_DB)
+    try {
+      await client.call('CLIENT', 'TRACKING', 'ON')
+      await expectTrackingPushLast(client, key, invalidate(key))
+    } finally {
+      client.close()
+    }
+  })
+
+  test('CLIENT TRACKING: tracking-redir-broken for an own write comes last', async () => {
+    const key = `${run}:redirected`
+    const target = await TrackingClient.open(port, true, TRACKING_DB)
+    const client = await TrackingClient.open(port, true, TRACKING_DB)
+    try {
+      const id = await target.id()
+      await client.call('CLIENT', 'TRACKING', 'ON', 'REDIRECT', id)
+      target.close()
+      const deadline = Date.now() + 5000
+      while (
+        (await client.call('CLIENT', 'LIST', 'ID', id)).includes(`id=${id} `)
+      ) {
+        assert.ok(Date.now() < deadline, `client ${id} never left`)
+        await delay(10)
+      }
+      await expectTrackingPushLast(
+        client,
+        key,
+        `>2\r\n${bulk('tracking-redir-broken')}:${id}\r\n`,
+      )
+    } finally {
+      target.close()
+      client.close()
     }
   })
 })

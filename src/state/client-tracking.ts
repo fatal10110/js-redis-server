@@ -3,6 +3,7 @@ import type { RedisClientSession } from '../core/redis-context'
 import { RedisCommandError } from '../core/redis-error'
 import { RedisResult } from '../core/redis-result'
 import { RedisValue } from '../core/redis-value'
+import { encodeRedisResult } from '../core/resp-encoder'
 import type { RedisMutationEvent } from './mutation-events'
 
 /** CLIENT TRACKING ON's options, parsed (`REDIRECT 0` never gets here). */
@@ -353,9 +354,27 @@ export class ClientTrackingTable {
       for (const payload of pending) {
         // Past the reply: skip the holds that would queue them behind the
         // command's other held pushes.
-        this.send(session, payload === null ? null : [payload], true, closes)
+        this.send(session, payload === null ? null : [payload], true, {
+          closes,
+        })
       }
     }
+  }
+
+  /**
+   * The bytes {@link afterCommand} will send `session` itself: Valkey sends
+   * them before it counts the command (`afterCommand`, valkey@9.0.0
+   * server.c:4048).
+   */
+  pendingBytes(session: RedisClientSession): number {
+    let bytes = 0
+    for (const payload of this.pending.get(session) ?? []) {
+      const message = this.messageFor(session, payload && [payload])
+      if (message?.target === session) {
+        bytes += encodeRedisResult(message.push, { version: 3 }).length
+      }
+    }
+    return bytes
   }
 
   private stateOf(session: RedisClientSession): ClientState {
@@ -511,19 +530,42 @@ export class ClientTrackingTable {
   }
 
   /**
-   * `sendTrackingMessage`: deliver to `tracker`, or to its REDIRECT client.
-   * A RESP3 connection gets an `invalidate` push; a RESP2 redirect target
-   * subscribed to anything gets it as a `__redis__:invalidate` message; any
-   * other RESP2 connection gets nothing. A flush's null is spelled in the
-   * tracker's protocol, whoever receives it. With `redirectOnly`, `tracker`
-   * itself gets nothing.
+   * `sendTrackingMessage`: deliver to `tracker`, or to its REDIRECT client. An
+   * `afterCommand` delivery is of what the tracker's own command caused, which
+   * {@link pendingBytes} has counted; when that command `closes` the
+   * connection only the REDIRECT client gets it.
    */
   private send(
     tracker: RedisClientSession,
     keys: InvalidationPayload,
     beforeReply = false,
-    redirectOnly = false,
+    afterCommand?: { closes: boolean },
   ): void {
+    const message = this.messageFor(tracker, keys)
+    if (!message) {
+      return
+    }
+    const { target, push } = message
+    if (target !== tracker) {
+      target.sendPush(push)
+    } else if (!afterCommand) {
+      target.sendPush(push, beforeReply)
+    } else if (!afterCommand.closes) {
+      target.enqueuePush(push, beforeReply)
+    }
+  }
+
+  /**
+   * Who gets an invalidation of `tracker`'s, and as what. A RESP3 connection
+   * gets an `invalidate` push; a RESP2 redirect target subscribed to anything
+   * gets it as a `__redis__:invalidate` message; any other RESP2 connection
+   * gets nothing. A flush's null is spelled in the tracker's protocol, whoever
+   * receives it.
+   */
+  private messageFor(
+    tracker: RedisClientSession,
+    keys: InvalidationPayload,
+  ): { target: RedisClientSession; push: RedisResult } | undefined {
     const state = this.states.get(tracker)
     const trackerProtocol = tracker.protocolVersion
     let target = tracker
@@ -532,49 +574,48 @@ export class ClientTrackingTable {
       const redirect = findClientById(this.connectedClients(), state.redirect)
       if (!redirect) {
         state.brokenRedirect = true
-        if (trackerProtocol === 3 && !redirectOnly) {
-          tracker.enqueuePush(
-            RedisResult.create(
-              RedisValue.push('tracking-redir-broken', [
-                RedisValue.integer(state.redirect),
-              ]),
-            ),
-          )
-        }
-        return
+        return trackerProtocol === 3
+          ? {
+              target: tracker,
+              push: RedisResult.create(
+                RedisValue.push('tracking-redir-broken', [
+                  RedisValue.integer(state.redirect),
+                ]),
+              ),
+            }
+          : undefined
       }
       target = redirect
       redirected = true
-    } else if (redirectOnly) {
-      return
     }
 
     const payload = encodePayload(keys, trackerProtocol)
     if (target.protocolVersion === 3) {
       const header = Buffer.from(`>2\r\n$10\r\n${INVALIDATE}\r\n`)
-      target.enqueuePush(
-        RedisResult.preEncoded(
+      return {
+        target,
+        push: RedisResult.preEncoded(
           RedisValue.push(INVALIDATE, [payload.value]),
           Buffer.concat([header, payload.bytes]),
         ),
-        beforeReply && target === tracker,
-      )
-      return
+      }
     }
     if (redirected && target.pubsubSubscriptionCount > 0) {
       const header = Buffer.from(
         `*3\r\n$7\r\nmessage\r\n$${TRACKING_CHANNEL.length}\r\n${TRACKING_CHANNEL.toString()}\r\n`,
       )
-      target.enqueuePush(
-        RedisResult.preEncoded(
+      return {
+        target,
+        push: RedisResult.preEncoded(
           RedisValue.push('message', [
             RedisValue.bulkString(Buffer.from(TRACKING_CHANNEL)),
             payload.value,
           ]),
           Buffer.concat([header, payload.bytes]),
         ),
-      )
+      }
     }
+    return undefined
   }
 }
 

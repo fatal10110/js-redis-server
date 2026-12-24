@@ -132,7 +132,11 @@ describe('Resp2CommandDecoder inline cap', () => {
     const d = decoder()
     d.push(Buffer.from('PING\r\n'))
     d.push(Buffer.alloc(64 * 1024, 0x61))
-    assert.deepStrictEqual(d.next(), { command: Buffer.from('PING'), args: [] })
+    assert.deepStrictEqual(d.next(), {
+      command: Buffer.from('PING'),
+      args: [],
+      inline: true,
+    })
     assert.strictEqual(d.next(), null)
   })
 
@@ -143,6 +147,7 @@ describe('Resp2CommandDecoder inline cap', () => {
     assert.deepStrictEqual(d.next(), {
       command: Buffer.from('ECHO'),
       args: [value],
+      inline: true,
     })
   })
 
@@ -152,8 +157,13 @@ describe('Resp2CommandDecoder inline cap', () => {
     assert.deepStrictEqual(d.next(), {
       command: Buffer.from('ECHO'),
       args: [Buffer.from('hi')],
+      inline: true,
     })
-    assert.deepStrictEqual(d.next(), { command: Buffer.from('PING'), args: [] })
+    assert.deepStrictEqual(d.next(), {
+      command: Buffer.from('PING'),
+      args: [],
+      inline: true,
+    })
   })
 })
 
@@ -216,7 +226,11 @@ describe('Resp2CommandDecoder inline argument splitting (sdssplitargs)', () => {
   test('a line of blanks alone is skipped', () => {
     const d = decoder()
     d.push(Buffer.from('  \t \r\n\v\f\r\nPING\r\n'))
-    assert.deepStrictEqual(d.next(), { command: Buffer.from('PING'), args: [] })
+    assert.deepStrictEqual(d.next(), {
+      command: Buffer.from('PING'),
+      args: [],
+      inline: true,
+    })
   })
 
   // Valkey 9.0's `sdsparsearg`: a closing quote ends the quoted section, not

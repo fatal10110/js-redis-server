@@ -3,6 +3,7 @@ import { xreadGetKeys } from '../../core/key-specs'
 import { t, type ParseContext } from '../../core/command-schema'
 import type { RedisExecutionContext } from '../../core/redis-context'
 import { RedisResult } from '../../core/redis-result'
+import { deferredLength } from '../../core/deferred-length'
 import { RedisValue } from '../../core/redis-value'
 import type { StreamId } from '../../state/data-types'
 import { RedisCommandError } from '../../core/redis-error'
@@ -170,12 +171,12 @@ function readGroupEntries(
       ctx,
     )
     if (entries.length > 0 || id !== '>') {
-      results.push([bulkString(key), RedisValue.array(entries)])
+      results.push([bulkString(key), deferredLength(RedisValue.array(entries))])
     }
   }
 
   return results.length > 0
-    ? RedisResult.create(RedisValue.mapPairs(results))
+    ? RedisResult.create(deferredLength(RedisValue.mapPairs(results)))
     : null
 }
 

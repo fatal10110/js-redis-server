@@ -7,10 +7,10 @@ export type ClusterSlotUsage = {
 
 /**
  * The client command being accounted (`server.current_client`): the slot it
- * counts for (`c->slot`, -1 for none) and its reply bytes so far
- * (`c->net_output_bytes_curr_cmd`).
+ * counts for (`c->slot`, -1 for none), and whether it is an EXEC whose reply
+ * is being written, command by command.
  */
-export type ClusterSlotStatsCaller = { slot: number; bytesOut: number }
+export type ClusterSlotStatsCaller = { slot: number; replying: boolean }
 
 /**
  * A node's per-slot counters (`server.cluster->slot_stats`, Valkey 8.0+),

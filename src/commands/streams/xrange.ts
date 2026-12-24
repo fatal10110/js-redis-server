@@ -4,6 +4,7 @@ import { t, type ParseContext } from '../../core/command-schema'
 import { errors, WrongNumberOfArgumentsError } from '../../core/redis-error'
 import type { RedisExecutionContext } from '../../core/redis-context'
 import { RedisResult } from '../../core/redis-result'
+import { deferredLength } from '../../core/deferred-length'
 import { RedisValue } from '../../core/redis-value'
 import type { StreamId } from '../../state/data-types'
 import { parseClampedInt64Token } from '../helpers'
@@ -73,7 +74,7 @@ function rangeReply(
     .slice(from, Math.max(from, to))
     .map(entry => entryToReply(entry.id, entry.fields))
   if (reverse) items.reverse()
-  return RedisResult.create(RedisValue.array(items))
+  return RedisResult.create(deferredLength(RedisValue.array(items)))
 }
 
 export const xrangeCommand = defineCommand({

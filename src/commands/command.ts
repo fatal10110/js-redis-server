@@ -502,9 +502,8 @@ function createCommandInfo(
   definition: CommandDefinition<unknown>,
   ctx: RedisExecutionContext,
 ): CommandInfo {
-  const name = definition.name.toLowerCase()
   return createCommandInfoFromIntrospection(
-    name,
+    definition.name,
     definition.flags,
     definition.introspection,
     ctx,

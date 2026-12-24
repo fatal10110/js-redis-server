@@ -1,7 +1,7 @@
 import { defineCommand } from '../../core/command-definition'
 import { t } from '../../core/command-schema'
 import { RedisValue } from '../../core/redis-value'
-import { array, integer } from '../helpers'
+import { array, deferredArray, integer } from '../helpers'
 import {
   createLexRangeSchema,
   membersInLexRange,
@@ -25,7 +25,7 @@ export const zrangebylexCommand = defineCommand({
     const zset = ctx.db.readSortedSet(args.key)
     if (!zset) return array([])
     const matched = membersInLexRange(zset, min, max, { limit: args.limit })
-    return array(matched.map(m => RedisValue.bulkString(m.member)))
+    return deferredArray(matched.map(m => RedisValue.bulkString(m.member)))
   },
 })
 
@@ -44,7 +44,7 @@ export const zrevrangebylexCommand = defineCommand({
       rev: true,
       limit: args.limit,
     })
-    return array(matched.map(m => RedisValue.bulkString(m.member)))
+    return deferredArray(matched.map(m => RedisValue.bulkString(m.member)))
   },
 })
 

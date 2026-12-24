@@ -3,6 +3,7 @@ import type { CommandDispatch } from './execution-policies'
 import type { ParkHandler, RedisExecutionContext } from './redis-context'
 import type { RedisResult } from './redis-result'
 import { dropsReply } from './client-reply'
+import { deferredBytes } from './deferred-length'
 import { encodeRedisResult, type RespVersion } from './resp-encoder'
 import type { ClusterSlotStatsCaller } from '../state/cluster-slot-stats'
 
@@ -29,15 +30,18 @@ export interface SlotStatsAccount {
  * - EXEC counts for its queue's slot. After each queued command
  *   (`afterCommand`) the reply built so far is counted, then once more as EXEC
  *   ends, so a transaction's bytes out are more than its reply's.
+ * - The pushes a client was sent since its last command, by its own command or
+ *   by others, count with its reply (`RedisClientSession.outputBytes`).
  * - A script's command counts its reply for its own slot, and the script then
  *   counts for that slot, or for none when it may cross slots
  *   (`clusterSlotStatsInvalidateSlotIfApplicable`).
  *
- * Not counted: the replication stream, in or out, and the invalidations a
- * client gets for its own write. An inline request counts as its RESP form.
- * Replies count whole, as from Valkey 8.1: 8.0 leaves out the header of one
- * whose length it fills in at the end (SMEMBERS, ZRANGEBYSCORE, XRANGE, XREAD,
- * a script's table; `setDeferredReply`, valkey@8.0.0 networking.c:801).
+ * Valkey 8.0 leaves out the header of a reply whose length it fills in last
+ * (`cluster.slot-stats-deferred-length`). Of the replies made without a key,
+ * which count in an EXEC only, just KEYS is marked so.
+ *
+ * Not counted: the replication stream, in or out. The mock replicates changes,
+ * not the commands a real master sends (SET ... KEEPTTL for INCRBYFLOAT).
  */
 export function accountSlotStats(
   plan: CommandPlan,
@@ -62,7 +66,7 @@ function clientCommand(
   dispatch: CommandDispatch,
 ): SlotStatsAccount {
   const { slotStats } = ctx.server
-  const caller: ClusterSlotStatsCaller = { slot: -1, bytesOut: 0 }
+  const caller: ClusterSlotStatsCaller = { slot: -1, replying: false }
   let ran = false
   let timedOut = false
   let resumedAt = 0
@@ -92,7 +96,7 @@ function clientCommand(
     finish(result) {
       if (!ran) {
         slotStats.add(dispatch.slot ?? -1, {
-          networkBytesIn: requestBytes(plan),
+          networkBytesIn: requestBytes(plan, ctx.inlineRequest),
         })
         return
       }
@@ -101,33 +105,39 @@ function clientCommand(
       }
       busyMs += performance.now() - resumedAt
       const counted = !timedOut
+      const { session, server } = ctx
+      if (!caller.replying) {
+        session.outputBytes += clientReplyBytes(result, ctx)
+      }
+      session.outputBytes += server.clientTracking.pendingBytes(session)
       slotStats.add(caller.slot, {
         cpuUsec: Math.ceil(busyMs * 1000),
-        networkBytesIn: counted ? requestBytes(plan) : 0,
-        networkBytesOut:
-          counted && !dropsReply(ctx.session)
-            ? replyBytes(result, ctx, ctx.session.protocolVersion)
-            : 0,
+        networkBytesIn: counted ? requestBytes(plan, ctx.inlineRequest) : 0,
+        networkBytesOut: counted ? session.outputBytes : 0,
       })
     },
   }
 }
 
 function queuedCommand(ctx: RedisExecutionContext): SlotStatsAccount {
-  const { slotStats } = ctx.server
+  const { session, server } = ctx
+  const { caller } = server.slotStats
+  if (caller && !caller.replying) {
+    caller.replying = true
+    if (!dropsReply(session)) {
+      session.outputBytes += `*${session.queuedCommandCount}\r\n`.length
+    }
+  }
   return {
     called() {},
     watchPark: park => park,
     finish(result) {
-      const { caller } = slotStats
-      if (!caller || dropsReply(ctx.session)) {
-        return
+      if (caller) {
+        session.outputBytes += clientReplyBytes(result, ctx)
+        server.slotStats.add(caller.slot, {
+          networkBytesOut: session.outputBytes,
+        })
       }
-      if (caller.bytesOut === 0) {
-        caller.bytesOut = `*${ctx.session.queuedCommandCount}\r\n`.length
-      }
-      caller.bytesOut += replyBytes(result, ctx, ctx.session.protocolVersion)
-      slotStats.add(caller.slot, { networkBytesOut: caller.bytesOut })
     },
   }
 }
@@ -157,18 +167,32 @@ function scriptCommand(
   }
 }
 
-/** The request as RESP (`c->net_input_bytes_curr_cmd`). */
-function requestBytes({
-  definition,
-  rawCommand,
-  rawArgs,
-}: CommandPlan): number {
+/**
+ * The request (`c->net_input_bytes_curr_cmd`). An inline one counts its
+ * arguments as parsed, one byte between two of them and two for the newline
+ * (`processInlineBuffer`), whatever quotes and spaces were sent.
+ */
+function requestBytes(
+  { definition, rawCommand, rawArgs }: CommandPlan,
+  inline = false,
+): number {
   const args = [rawCommand, ...rawArgs]
+  const multi = definition.name === 'exec' ? MULTI_REQUEST_BYTES : 0
   return args.reduce(
-    (bytes, { length }) => bytes + `$${length}\r\n`.length + length + 2,
-    `*${args.length}\r\n`.length +
-      (definition.name === 'exec' ? MULTI_REQUEST_BYTES : 0),
+    (bytes, { length }) =>
+      bytes + length + (inline ? 1 : `$${length}\r\n`.length + 2),
+    multi + (inline ? 1 : `*${args.length}\r\n`.length),
   )
+}
+
+/** What CLIENT REPLY lets through of a client's reply. */
+function clientReplyBytes(
+  result: RedisResult,
+  ctx: RedisExecutionContext,
+): number {
+  return dropsReply(ctx.session) && !result.options?.push
+    ? 0
+    : replyBytes(result, ctx, ctx.session.protocolVersion)
 }
 
 function replyBytes(
@@ -179,6 +203,9 @@ function replyBytes(
   if (result.options?.omitReply) {
     return 0
   }
-  return encodeRedisResult(result, { version, profile: ctx.server.profile })
-    .length
+  const { profile } = ctx.server
+  const { length } = encodeRedisResult(result, { version, profile })
+  return profile.has('cluster.slot-stats-deferred-length')
+    ? length
+    : length - deferredBytes(result.value, { version, profile })
 }

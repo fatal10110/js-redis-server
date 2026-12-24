@@ -1,3 +1,4 @@
+import { deferredLength } from './deferred-length'
 import {
   load,
   WasmFault,
@@ -923,7 +924,7 @@ export function luaReplyToRedisValue(
   }
 
   if (Array.isArray(value)) {
-    return RedisValue.array(value.map(convert))
+    return deferredLength(RedisValue.array(value.map(convert)))
   }
 
   if ('ok' in value) {
@@ -963,11 +964,13 @@ export function luaReplyToRedisValue(
   }
 
   if ('map' in value) {
-    return RedisValue.map(value.map.map(([k, v]) => [convert(k), convert(v)]))
+    return deferredLength(
+      RedisValue.map(value.map.map(([k, v]) => [convert(k), convert(v)])),
+    )
   }
 
   if ('set' in value) {
-    return RedisValue.set(value.set.map(convert))
+    return deferredLength(RedisValue.set(value.set.map(convert)))
   }
 
   return RedisValue.bulkString(Buffer.from(String(value)))

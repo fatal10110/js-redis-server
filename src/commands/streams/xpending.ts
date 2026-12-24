@@ -2,9 +2,10 @@ import { asciiUpperToken } from '../../core/ascii-case'
 import { defineCommand } from '../../core/command-definition'
 import { t, type ParseContext } from '../../core/command-schema'
 import { errors, WrongNumberOfArgumentsError } from '../../core/redis-error'
+import { deferredLength } from '../../core/deferred-length'
 import { RedisValue } from '../../core/redis-value'
 import type { StreamId } from '../../state/data-types'
-import { array, parseClampedInt64Token } from '../helpers'
+import { array, deferredArray, parseClampedInt64Token } from '../helpers'
 import {
   consumerPendingCount,
   pendingEntriesSorted,
@@ -107,28 +108,33 @@ export const xpendingCommand = defineCommand({
         streamIdValue(pending[pending.length - 1].id),
         // The consumers with something pending, by name in byte order, each
         // with its count as a bulk string (real Redis' addReplyBulkLongLong).
-        RedisValue.array(
-          Array.from(group.consumers.entries())
-            .sort(([, a], [, b]) => Buffer.compare(a.name, b.name))
-            .flatMap(([consumerId, consumer]) => {
-              const count = consumerPendingCount(group, consumerId)
-              return count === 0
-                ? []
-                : [
-                    RedisValue.array([
-                      bulkString(consumer.name),
-                      bulkString(String(count)),
-                    ]),
-                  ]
-            }),
+        deferredLength(
+          RedisValue.array(
+            Array.from(group.consumers.entries())
+              .sort(([, a], [, b]) => Buffer.compare(a.name, b.name))
+              .flatMap(([consumerId, consumer]) => {
+                const count = consumerPendingCount(group, consumerId)
+                return count === 0
+                  ? []
+                  : [
+                      RedisValue.array([
+                        bulkString(consumer.name),
+                        bulkString(String(count)),
+                      ]),
+                    ]
+              }),
+          ),
         ),
       ])
     }
 
-    if (command.count <= 0) return array([])
+    const consumerId = command.consumer ? bufferId(command.consumer) : null
+    if (consumerId !== null && !group.consumers.has(consumerId)) {
+      return array([])
+    }
+    if (command.count <= 0) return deferredArray([])
 
     const now = ctx.server.clock.now()
-    const consumerId = command.consumer ? bufferId(command.consumer) : null
     const replies: RedisValue[] = []
     for (const pending of pendingEntriesSorted(group)) {
       if (!isIdInRange(pending.id, command.start, command.end)) continue
@@ -149,6 +155,6 @@ export const xpendingCommand = defineCommand({
       if (replies.length >= command.count) break
     }
 
-    return array(replies)
+    return deferredArray(replies)
   },
 })
