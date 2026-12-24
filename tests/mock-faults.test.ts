@@ -173,6 +173,23 @@ describe('mock.failNext() (#723)', { timeout: 20_000 }, () => {
     assert.strictEqual(await call(client, 'EXISTS', 'k'), ':0\r\n')
   })
 
+  test('in MULTI a failed command that is never queued aborts EXEC too (#938)', async t => {
+    const mock = await startMock(t)
+    const client = await openClient(t, mock.port)
+    for (const command of [['DISCARD'], ['WATCH', 'k'], ['MULTI'], ['RESET']]) {
+      await call(client, 'MULTI')
+      await call(client, 'SET', 'k', 'v')
+      mock.failNext(command[0], LOADING)
+      assert.strictEqual(await call(client, ...command), `-${LOADING}\r\n`)
+      assert.strictEqual(
+        await call(client, 'EXEC'),
+        '-EXECABORT Transaction discarded because of previous errors.\r\n',
+        command[0],
+      )
+    }
+    assert.strictEqual(await call(client, 'EXISTS', 'k'), ':0\r\n')
+  })
+
   test('fails a command that is queued already when EXEC runs it', async t => {
     const mock = await startMock(t)
     const client = await openClient(t, mock.port)
