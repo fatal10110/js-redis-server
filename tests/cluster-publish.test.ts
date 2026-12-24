@@ -14,9 +14,10 @@ function createCluster() {
     basePort: 7000,
   })
   const received: string[] = []
-  for (const { id, state } of nodes) {
+  const names = ['A', 'B', 'replica of A', 'replica of B']
+  for (const [i, { state }] of nodes.entries()) {
     const record = (kind: string) => (event: { message: Buffer }) =>
-      received.push(`${id} ${kind} ${event.message}`)
+      received.push(`${names[i]} ${kind} ${event.message}`)
     state.pubsubBroker.subscribe(Buffer.from('b'), record('channel'))
     state.pubsubBroker.ssubscribe(Buffer.from('b'), record('shard'))
     state.pubsubBroker.psubscribe(Buffer.from('__key*'), record('keyspace'))
@@ -43,10 +44,10 @@ describe('cluster PUBLISH fan-out', () => {
     )
     await nextLoop()
     assert.deepStrictEqual(received, [
-      'master-0 channel hi',
-      'master-1 channel hi',
-      'replica-0-master-0 channel hi',
-      'replica-0-master-1 channel hi',
+      'A channel hi',
+      'B channel hi',
+      'replica of A channel hi',
+      'replica of B channel hi',
     ])
   })
 
@@ -59,13 +60,13 @@ describe('cluster PUBLISH fan-out', () => {
     await run('SET', 'b', '1')
     await nextLoop()
     assert.deepStrictEqual(received, [
-      'master-0 shard hi',
-      'replica-0-master-0 shard hi',
-      'master-0 keyspace set',
-      'master-0 keyspace b',
+      'A shard hi',
+      'replica of A shard hi',
+      'A keyspace set',
+      'A keyspace b',
       // The replica's own, for the write it replicates (#752).
-      'replica-0-master-0 keyspace set',
-      'replica-0-master-0 keyspace b',
+      'replica of A keyspace set',
+      'replica of A keyspace b',
     ])
   })
 
@@ -76,14 +77,11 @@ describe('cluster PUBLISH fan-out', () => {
     await run('PUBLISH', 'b', '1')
     await run('PUBLISH', 'b', '2')
     await nextLoop()
-    const fromOther = () => received.filter(line => line.startsWith(other.id))
+    const fromOther = () => received.filter(line => line.startsWith('B '))
     assert.deepStrictEqual(fromOther(), [])
 
     turn.release()
     await nextLoop()
-    assert.deepStrictEqual(fromOther(), [
-      'master-1 channel 1',
-      'master-1 channel 2',
-    ])
+    assert.deepStrictEqual(fromOther(), ['B channel 1', 'B channel 2'])
   })
 })

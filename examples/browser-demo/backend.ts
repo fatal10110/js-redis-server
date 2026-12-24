@@ -13,6 +13,7 @@ import type { CompatibilitySpec } from '../../src/core/compatibility'
 import { formatReply, type Reply } from './format'
 
 export interface NodeInfo {
+  /** The demo's name for the node: its real id is 40 hex digits. */
   id: string
   role: 'master' | 'replica'
   host: string
@@ -216,14 +217,15 @@ export function createClusterBackend(
     compatibility,
   })
   const byAddr = new Map<string, string>()
-  for (const node of nodes) {
-    byAddr.set(`${node.host}:${node.port}`, node.id)
-  }
-  const defaultNode = nodes[0].id
+  const names = nodes.map((_, i) => `master-${i}`)
+  nodes.forEach((node, i) => {
+    byAddr.set(`${node.host}:${node.port}`, names[i])
+  })
+  const defaultNode = names[0]
   let lastServed: string | undefined
 
-  const nodeInfo: NodeInfo[] = topology.nodes.map(n => ({
-    id: n.id,
+  const nodeInfo: NodeInfo[] = topology.nodes.map((n, i) => ({
+    id: names[i],
     role: n.role,
     host: n.host,
     port: n.port,
@@ -235,9 +237,9 @@ export function createClusterBackend(
     topology: () => nodeInfo,
     openConnection: () => {
       const conns = new Map<string, InMemoryRedisClient>()
-      for (const node of nodes) {
+      for (const [i, node] of nodes.entries()) {
         conns.set(
-          node.id,
+          names[i],
           new InMemoryRedisClient({
             server: node.state,
             executor: node.executor,

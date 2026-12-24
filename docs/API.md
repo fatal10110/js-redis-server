@@ -61,6 +61,26 @@ await cluster.close()
 > [`createRedisCluster()`](#createrediscluster) builder returns an un-started
 > `RedisCluster` you call `.listen()` on yourself.
 
+### Cluster node ids
+
+A node's id is 40 lowercase hex digits, random for every node of every cluster,
+as on a real server. `nodes[i].id` of a cluster handle or mock is the id that
+`CLUSTER MYID`, `NODES`, `SLOTS` and `SHARDS` answer, and the one to pass to a
+CLUSTER subcommand:
+
+```typescript
+const [source, target] = cluster.nodes
+await client.cluster('SETSLOT', 3300, 'MIGRATING', target.id)
+```
+
+- `nodes` lists the masters first, then the replicas of the first master, of the
+  second, and so on.
+- `restart()` keeps the ids. With [`randomSeed`](#random-seed), clusters of the
+  same shape and seed have the same ids.
+- **Breaking:** earlier versions named the nodes `master-0`, `replica-0-master-0`
+  and so on. Code that has such a name written down has to read `nodes[i].id`
+  instead.
+
 ## CLI
 
 ```bash
@@ -427,7 +447,8 @@ const mock = await createRedisMock({ randomSeed: 42 })
 which some of them take to preload keys.
 
 - `VRANDMEMBER`, the LFU counter of `OBJECT FREQ` and Valkey 9.0's `LOLWUT`
-  follow the seed too. Generated ids (`CLUSTER MYID`, `INFO`'s `master_replid`) and
+  follow the seed too, and so do the [ids of cluster nodes](#cluster-node-ids).
+  Other generated ids (`CLUSTER MYSHARDID`, `INFO`'s `master_replid`) and
   `ACL GENPASS` do not.
 - `math.random` starts as after `math.randomseed(randomSeed)`: on Redis 6.2
   before every script, which real 6.2 starts with 0, and later once per server,
@@ -478,7 +499,7 @@ keeps when it is shut down cleanly (`SIGTERM`) and started again:
 
 | Kept                                             | Lost                                                                |
 | :----------------------------------------------- | :------------------------------------------------------------------ |
-| Keys with their TTLs, functions, a cluster's slots | Connections, with their transactions, subscriptions and blocked commands |
+| Keys with their TTLs, functions, a cluster's slots and node ids | Connections, with their transactions, subscriptions and blocked commands |
 | The options the mock was created with            | Scripts (`EVALSHA` answers `NOSCRIPT`)                              |
 | A clock moved by `advanceTime()` or `setTime()`  | `CONFIG SET` parameters, a moved `port` included, and `ACL SETUSER` users |
 

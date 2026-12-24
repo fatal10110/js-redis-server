@@ -32,7 +32,7 @@ describe('CLUSTER SETSLOT ... TIMEOUT', () => {
   for (const profile of ['valkey-8.0', 'valkey-9.0'] as const) {
     test(`is checked after the action (${profile})`, async t => {
       const cluster = open(t, profile, { masters: 2 })
-      const [, other] = cluster.nodes
+      const [own, other] = cluster.nodes
       const run = cluster.connect()
       const notInteger = '-ERR timeout is not an integer or out of range\r\n'
       await assertReplies(run, [
@@ -70,8 +70,8 @@ describe('CLUSTER SETSLOT ... TIMEOUT', () => {
         [`CLUSTER SETSLOT 1 MIGRATING ${other.id} TIMEOUT x`, notInteger],
         [`CLUSTER SETSLOT 1 NODE ${other.id} TIMEOUT x`, notInteger],
       ])
-      assert.deepStrictEqual(cluster.topology.openSlots('master-0'), [])
-      assert.strictEqual(cluster.topology.getSlotOwner(1)?.id, 'master-0')
+      assert.deepStrictEqual(cluster.topology.openSlots(own.id), [])
+      assert.strictEqual(cluster.topology.getSlotOwner(1)?.id, own.id)
       await assertReplies(run, [
         [`CLUSTER SETSLOT 1 MIGRATING ${other.id} TIMEOUT 5`, '+OK\r\n'],
         [`CLUSTER SETSLOT 1 NODE ${other.id} TIMEOUT 5`, '+OK\r\n'],
@@ -272,7 +272,9 @@ describe('CLUSTER REPLICATE NO ONE', () => {
 
     assert.match(
       await run('CLUSTER NODES'),
-      /replica-0-master-0 127\.0\.0\.1:7001@17001 myself,master - 0 \d+ 0 connected\n/,
+      new RegExp(
+        `${replica.id} 127\\.0\\.0\\.1:7001@17001 myself,master - 0 \\d+ 0 connected\\n`,
+      ),
     )
     const clusterInfo = await onMaster('CLUSTER INFO')
     assert.match(clusterInfo, /cluster_known_nodes:3\r\ncluster_size:1\r\n/)
@@ -307,8 +309,11 @@ describe('CLUSTER REPLICATE NO ONE', () => {
     assert.deepStrictEqual(await epochs(), ['1 1', '1 0', '1 1'])
     // Both would be at 0: the one with the smaller id moves.
     await runs[2]('CLUSTER REPLICATE NO ONE')
-    assert.ok(cluster.nodes[1].id < cluster.nodes[2].id)
-    assert.deepStrictEqual(await epochs(), ['2 1', '2 2', '2 0'])
+    const [, first, second] = cluster.nodes
+    assert.deepStrictEqual(
+      await epochs(),
+      first.id < second.id ? ['2 1', '2 2', '2 0'] : ['2 1', '2 0', '2 2'],
+    )
   })
 
   test('EXEC does not route the rest of its queue again', async t => {
