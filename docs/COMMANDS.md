@@ -1046,6 +1046,17 @@ order, as Redis does; a repeated clause is allowed and the last one wins.
 it replaces both FROM and BY, and distances are in meters from the centroid of
 the vertices.
 
+Known differences from Redis:
+
+- About 0.3% of the distances that `STOREDIST` writes as scores
+  (`GEOSEARCHSTORE`, `GEORADIUS`, `GEORADIUSBYMEMBER`) differ from a real server
+  in the last digit: Redis takes `sin` / `cos` / `asin` from glibc, which rounds
+  a small share of arguments the other way from the correctly rounded values
+  computed here. The 4-decimal replies of `GEODIST` and `WITHDIST` showed no
+  difference in the measurements
+  ([#746](https://github.com/fatal10110/js-redis-server/issues/746)). Compare
+  stored distances with a tolerance.
+
 ## 20. Vector Set Commands (Redis 8.0+)
 
 Vector sets store elements with an associated embedding vector for

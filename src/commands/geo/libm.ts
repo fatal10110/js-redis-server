@@ -5,8 +5,9 @@
  * the arguments, and Math.atan2 for 17%, where glibc's are nearly always
  * correctly rounded, and STOREDIST stores every digit of the distance. These
  * compute the value in double-double arithmetic (about 106 bits) and round
- * once: they agree with glibc for 99.9% of the arguments (glibc itself rounds
- * the rest the other way, #746).
+ * once: they agree with glibc for 99.9% of the arguments. glibc itself rounds
+ * the rest the other way, a known difference that is kept (docs/COMMANDS.md,
+ * "Geo Commands").
  */
 
 /** An unevaluated sum `hi + lo`, with `lo` below half a unit of `hi`. */
