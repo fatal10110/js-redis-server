@@ -47,7 +47,7 @@ export type ReplicaReplay =
       readonly kind: 'update'
       /**
        * How many elements the value had. None: the steps start from nothing.
-       * A replica whose own value has another number has lost track of it
+       * A replica whose own list has another number has lost track of it
        * (DEBUG RELOAD NOSAVE loads an old one), so it takes the master's.
        */
       readonly from: number

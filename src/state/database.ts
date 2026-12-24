@@ -1567,11 +1567,14 @@ function replayedValue(
   }
 
   const value = replay.from === 0 ? createCollection(valueType) : current
-  if (value?.type !== valueType || elementCount(value) !== replay.from) {
+  if (value?.type !== valueType) return undefined
+  // The steps of a list go by index.
+  if (value.type === 'list' && value.values.length !== replay.from) {
     return undefined
   }
   const rules = replica.encodingRules()
   for (const step of replay.steps) step(value, rules)
+  if (isEmptyCollection(value)) return undefined
   return value
 }
 

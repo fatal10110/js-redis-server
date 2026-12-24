@@ -411,11 +411,18 @@ describe('the encodings of a replica (#930)', () => {
         ])
         if (profile === 'redis-7.4') return
 
+        // A time already past is an HDEL there of the fields that existed.
         await shard.run([
           'HSET _o a 1 b 2',
           'HSETEX _o EXAT 1 FIELDS 1 a 12345',
+          'HSET _p a 1 b 2',
+          'HSETEX _p EXAT 1 FIELDS 2 a 12345 new 1',
         ])
-        assert.strictEqual(await encodingOf(shard.replica, 'o'), 'listpack')
+        for (const key of 'op') {
+          assert.strictEqual(await encodingOf(shard.replica, key), 'listpack')
+          const left = await shard.replica(`HGETALL {r}${key}`)
+          assert.strictEqual(left, '*2\r\n$1\r\nb\r\n$1\r\n2\r\n')
+        }
       } finally {
         shard.close()
       }
