@@ -86,6 +86,7 @@ that implements it at all (see [command coverage](COMMANDS.md)).
 | `vemb` | - | - | - | - | yes | - | - | [#347](https://github.com/fatal10110/js-redis-server/issues/347) |
 | `vgetattr` | - | - | - | - | yes | - | - | [#347](https://github.com/fatal10110/js-redis-server/issues/347) |
 | `vinfo` | - | - | - | - | yes | - | - | [#347](https://github.com/fatal10110/js-redis-server/issues/347) |
+| `vismember` | - | - | - | - | yes | - | - | [#853](https://github.com/fatal10110/js-redis-server/issues/853) |
 | `vlinks` | - | - | - | - | yes | - | - | [#350](https://github.com/fatal10110/js-redis-server/issues/350) |
 | `vrandmember` | - | - | - | - | yes | - | - | [#347](https://github.com/fatal10110/js-redis-server/issues/347) |
 | `vrem` | - | - | - | - | yes | - | - | [#347](https://github.com/fatal10110/js-redis-server/issues/347) |
@@ -405,6 +406,5 @@ Known version differences of the real servers that no profile reproduces.
 | Item | Real servers that have it | Issue |
 | --- | --- | --- |
 | Redis Stack module commands bundled with Redis 8.0 (`FT.*`, `JSON.*`, `bf.*`, `cf.*`, `cms.*`, `topk.*`, `tdigest.*`, `TS.*`), and their `HELLO` `modules` entries | redis 8.0.0 | out of scope |
-| `VISMEMBER` | redis 8.0.0 | [#853](https://github.com/fatal10110/js-redis-server/issues/853) |
 | `COMMANDLOG` | valkey 9.0.0 (new in 8.1) | [#300](https://github.com/fatal10110/js-redis-server/issues/300) |
 | The takeover by a replica after `SHUTDOWN FAILOVER` on a cluster master (the option itself is accepted) | valkey 9.0.0 | [#829](https://github.com/fatal10110/js-redis-server/issues/829) |

@@ -2174,6 +2174,18 @@ export const REDIS_80: Readonly<Record<string, CommandTableEntry>> = {
       },
     ],
   },
+  vismember: {
+    flags: ['readonly', 'module'],
+    categories: [],
+    keySpecs: [
+      {
+        flags: ['RW', 'access', 'update'],
+        beginSearchIndex: 1,
+        lastKey: 0,
+        keyStep: 1,
+      },
+    ],
+  },
   vlinks: {
     flags: ['readonly', 'module', 'fast'],
     categories: [],
@@ -2740,6 +2752,7 @@ export const REDIS_74: CommandTableDelta = {
   vemb: null,
   vgetattr: null,
   vinfo: null,
+  vismember: null,
   vlinks: null,
   vrandmember: null,
   vrem: null,
