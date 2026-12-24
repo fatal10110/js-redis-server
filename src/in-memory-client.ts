@@ -25,6 +25,7 @@ import {
 } from './core/redis-error'
 import type { RedisValue } from './core/redis-value'
 import { RedisResult } from './core/redis-result'
+import type { MockClock } from './mock-clock'
 import type { SeedEntry } from './seed'
 import type { EnableDebugCommand, RedisServerState } from './state'
 
@@ -302,6 +303,8 @@ export type CreateInMemoryRedisOptions = {
    * by default: random, and `math.random` as on a real server.
    */
   randomSeed?: number
+  /** The time the mock goes by, for a test to move; see {@link MockClock}. */
+  clock?: MockClock
 }
 
 /** Per-connection options for {@link InMemoryRedis.connect}. */
@@ -353,6 +356,7 @@ export async function createInMemoryRedis(
     enableDebugCommand: options.enableDebugCommand,
     compatibility: options.compatibility,
     randomSeed: options.randomSeed,
+    clock: options.clock?.serverClock,
   })
   if (options.seed) {
     await backend.seed(options.seed)

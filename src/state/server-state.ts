@@ -211,6 +211,7 @@ export class RedisServerState {
   private nextVectorSetUid = 0
   private activeExpiryTimer: ReturnType<typeof setTimeout> | null = null
   private closed = false
+  private stopSweeping: (() => void) | undefined
   private activeExpiryIntervalMs: number | false | undefined
   private luaRuntimePromise: Promise<RedisLuaRuntime> | null = null
   private luaRuntime: RedisLuaRuntime | null = null
@@ -298,6 +299,7 @@ export class RedisServerState {
 
     this.activeExpiryIntervalMs = options?.activeExpiryIntervalMs
     this.startActiveExpiry(this.activeExpiryIntervalMs)
+    this.sweepWithClock()
   }
 
   /**
@@ -645,6 +647,7 @@ export class RedisServerState {
 
   close(): void {
     this.closed = true
+    this.stopSweeping?.()
     // Lifts a CLIENT PAUSE so its timer cannot keep the process alive.
     this.clientPause.unpause()
     if (this.activeExpiryTimer) {
@@ -694,6 +697,12 @@ export class RedisServerState {
     }
     this.closed = false
     this.startActiveExpiry(this.activeExpiryIntervalMs)
+    this.sweepWithClock()
+  }
+
+  /** Until {@link close}: a clock may outlive the servers that go by it. */
+  private sweepWithClock(): void {
+    this.stopSweeping = this.clock.onSweep(() => this.runActiveExpiry())
   }
 
   private startActiveExpiry(intervalMs: number | false | undefined): void {
@@ -741,7 +750,7 @@ export class RedisServerState {
       return
     }
 
-    // One turn per tick sweeps every database.
+    // One turn per sweep of every database.
     const turn = await this.turnQueue.waitTurn()
     try {
       if (this.closed) {

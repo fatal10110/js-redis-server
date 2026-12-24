@@ -538,9 +538,12 @@ no such set, and its lookups are no access.
 Every deadline, idle time and timestamp is read from the server's
 [`ServerClock`](../src/core/clock.ts) (`server.clock`, `db.clock`), one per server
 and shared by the nodes of a cluster: `Date.now()` plus the offset
-`mock.advanceTime()` / `setTime()` change. Waits with a timer (the park handler,
-`ClientPauseState`) subscribe with `onMove()` to set it again. ESLint refuses
-`Date.now()` elsewhere in `src/`, except where real time is meant.
+`mock.advanceTime()` / `setTime()` change, or those of the
+[`MockClock`](../src/mock-clock.ts) given to a socketless mock. After a move
+`sweep()` expires what is due on every open server of the clock. Waits with a
+timer (the park handler, `ClientPauseState`) subscribe with `onMove()` to set it
+again. ESLint refuses `Date.now()` elsewhere in `src/`, except where real time is
+meant.
 
 Every random answer is drawn from the server's
 [`RandomSource`](../src/core/random-source.ts) (`server.random`): `Math.random()`,
