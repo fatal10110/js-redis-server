@@ -8,6 +8,7 @@ import type { CompatibilitySpec } from './core/compatibility'
 import { connectableHost, formatHostPort } from './core/network-address'
 import { Resp2Server } from './core/transports/resp2/server'
 import type { Logger } from './logger'
+import { MockFaults } from './mock-faults'
 import type { SeedEntry } from './seed'
 import type { EnableDebugCommand, RedisServerState } from './state'
 
@@ -207,8 +208,9 @@ export interface RedisMock {
    * {@link RedisMock.flush}, and also put the `CONFIG SET` parameters back to
    * their startup values (a moved `port` included), empty the script cache,
    * forget the saved RDB file (`SAVE`, `BGSAVE`, `DEBUG RELOAD`), remove the
-   * users `ACL SETUSER` made, closing their connections, lift a `CLIENT PAUSE`
-   * and put a moved clock back to the real time.
+   * users `ACL SETUSER` made, closing their connections, lift a `CLIENT PAUSE`,
+   * put a moved clock back to the real time and forget what
+   * {@link RedisMock.failNext} and {@link RedisMock.delay} set.
    */
   reset(): Promise<void>
   /**
@@ -225,6 +227,29 @@ export interface RedisMock {
    * further away then.
    */
   setTime(time: number | Date): Promise<void>
+  /**
+   * Answer the next `command` of any client, on any node, with `error` instead
+   * of running it. Calls add up: two make the next two fail. `command` is a
+   * name (`GET`, `CONFIG`) or `container|subcommand` (`CONFIG|GET`), in any
+   * case; `error` is the error's code and message, `ERR` being the code when it
+   * does not start with one.
+   *
+   * It acts where a real server refuses a command (`LOADING`, `BUSY`): in
+   * `MULTI` the command is not queued and `EXEC` aborts, in a script the
+   * `redis.call()` fails. A command refused for another reason (`NOAUTH`,
+   * `MOVED`, a wrong number of arguments) is not the next one.
+   *
+   * @example mock.failNext('GET', 'LOADING Redis is loading the dataset in memory')
+   */
+  failNext(command: string, error: string): void
+  /**
+   * From now on, send the reply to each `command` (named as for
+   * {@link RedisMock.failNext}) `ms` milliseconds of real time late. The command
+   * runs at once and other clients are served meanwhile; later commands of the
+   * same connection wait. Commands that a script or `EXEC` runs are not delayed:
+   * delay `EVAL` or `EXEC`. `0` ends the delay and sends the replies it holds.
+   */
+  delay(command: string, ms: number): void
   /**
    * Drop every client connection, on every node, as a network failure does:
    * blocked commands, transactions and subscriptions end with it. The mock goes
@@ -303,6 +328,8 @@ function mockFacade(
   'disconnectClients' | 'restart' | 'close' | 'state' | 'nodes'
 > {
   const [{ host, port }] = addresses()
+  // The nodes of a cluster share one executor.
+  const faults = new MockFaults(backend.nodes[0].executor)
   return {
     host,
     port,
@@ -310,8 +337,13 @@ function mockFacade(
     addresses,
     seed: entries => backend.seed(entries),
     flush: () => backend.flush(),
-    reset: () => backend.reset(),
+    reset: () => {
+      faults.clear()
+      return backend.reset()
+    },
     advanceTime: ms => backend.moveTime(clock => clock.advance(ms)),
     setTime: time => backend.moveTime(clock => clock.setTime(time)),
+    failNext: (command, error) => faults.failNext(command, error),
+    delay: (command, ms) => faults.delay(command, ms),
   }
 }

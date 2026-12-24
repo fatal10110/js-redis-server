@@ -1355,10 +1355,39 @@ export class ClientSession implements RedisClientSession {
       }
     }
 
+    if (this.executor.holdReply) {
+      await this.waitForHeldReply(rawCommand, rawArgs)
+    }
+
     return this.deliverTrackingAfter(
       this.deliverHeldPushesAfter(result, releaseHeld),
       deliverTracking,
     )
+  }
+
+  /**
+   * Wait out {@link CommandExecutor.holdReply}. The client counts as parked, so
+   * its socket is read on and a hang-up ends the wait.
+   */
+  private async waitForHeldReply(
+    rawCommand: Buffer | string,
+    rawArgs: readonly Buffer[],
+  ): Promise<void> {
+    const held = this.executor.holdReply?.(
+      rawCommand,
+      rawArgs,
+      AbortSignal.any([this.signal, this.inputEnd.signal]),
+    )
+    if (!held) {
+      return
+    }
+    this.parkedCommands += 1
+    try {
+      for (const listener of [...this.parkListeners]) listener()
+      await held
+    } finally {
+      this.parkedCommands -= 1
+    }
   }
 
   /**

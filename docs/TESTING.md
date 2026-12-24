@@ -20,8 +20,9 @@ use `seed()` and `flush()` explicitly when needed; data is not reset automatical
 | `addresses()`           | `{ host, port }[]` — one entry standalone, every node for cluster. Client-agnostic. |
 | `seed(entries)`         | Preload data (see [Seeding](#seeding)).                                             |
 | `flush()`               | Clear all keyspace data between tests.                                              |
-| `reset()`               | `flush()`, plus `CONFIG SET` values back to those at startup (a moved `port` included), the script cache emptied, the `ACL SETUSER` users removed, a `CLIENT PAUSE` lifted and a moved clock back at the real time. |
+| `reset()`               | `flush()`, plus `CONFIG SET` values back to those at startup (a moved `port` included), the script cache emptied, the `ACL SETUSER` users removed, a `CLIENT PAUSE` lifted, a moved clock back at the real time and `failNext()` / `delay()` forgotten. |
 | `advanceTime(ms)`, `setTime(time)` | Move the clock of the mock: see [Moving time without waiting](#moving-time-without-waiting). |
+| `failNext(command, error)`, `delay(command, ms)` | Make a command fail once, or answer late: see [Failing and delaying commands](API.md#failing-and-delaying-commands). |
 | `disconnectClients()`   | Drop every connection; the mock keeps listening and keeps its data.                 |
 | `restart()`             | Close and start again on the same port(s), [data kept](API.md#disconnecting-and-restarting). |
 | `close()`               | Shut down the server / cluster, dropping clients still connected.                   |

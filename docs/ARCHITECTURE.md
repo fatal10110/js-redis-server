@@ -921,6 +921,12 @@ the clock), `advanceTime()` / `setTime()` (move the shared `ServerClock`, then
 sweep every node), and `state`/`nodes` escape hatches. The `Backend` does the
 work, under each server's turn (`state.runInTurn`).
 
+`failNext()` and `delay()` are [`MockFaults`](../src/mock-faults.ts). It adds a
+policy to the shared executor (`insertPolicy`, ahead of `client-pause`) while a
+failure is pending, and sets the executor's `holdReply` while a delay is: the
+session awaits it after the command has run and released its turn. Unused, the
+policy chain is as it was.
+
 [`createInMemoryClient`](../src/in-memory-client.ts) returns an
 `InMemoryRedisClient` — a socketless client (the bespoke-client sibling of
 `createIoredisMock` / `createNodeRedisMock`) that drives the **same** pipeline by
