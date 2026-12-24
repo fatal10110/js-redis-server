@@ -728,7 +728,7 @@ a key holding the waiter's type wakes it, and the key must still hold that type
 when the waiter is served. `XREADGROUP` is the
 exception: it wakes on every change to its keys, so a stream overwritten with
 another type unblocks it with WRONGTYPE, and one deleted unblocks it with
-NOGROUP, as in real Redis. `XGROUP DESTROY` wakes it too, through
+NOGROUP, as in real Redis. `XGROUP DESTROY` wakes it and `XREAD` too, through
 `RedisDatabase.signalKeyReady` (real Redis' `signalKeyAsReady`): a wake that is
 not a mutation, so no WATCH is dirtied. That is 7.2+, where a woken command is
 re-executed over all its keys. Before it (no `blocking.reexecute-on-wake`),

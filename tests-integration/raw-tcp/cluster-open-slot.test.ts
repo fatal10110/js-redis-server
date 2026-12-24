@@ -261,23 +261,28 @@ describe(suite, needsCluster, () => {
     process.env.REDIS_CLUSTER_PORTS === undefined
   const blocking = { skip: crashes && 'redis 7.2.4 crashes' }
 
-  /** A connection blocked in `command`, once the node counts it as blocked. */
+  /**
+   * Block `conn` in `command`, and return once the node counts it as blocked.
+   * The function returned asserts that it still does.
+   */
   async function block(
     conn: RawRedisConnection,
     port: number,
     command: string[],
-  ): Promise<void> {
+  ): Promise<() => Promise<void>> {
     const name = `blocked:${randomKey()}`
     await expectReply(conn, ['CLIENT', 'SETNAME', name], OK)
     conn.write(commandFrame(...command))
     const admin = await connect(port)
-    await eventually(async () => {
+    const isBlocked = async () => {
       admin.write(commandFrame('CLIENT', 'LIST'))
       const line = respText(await admin.readFrame())
         .split('\n')
         .find(client => client.includes(`name=${name} `))
       assert.match(line ?? '', / flags=[a-zA-Z]*b/)
-    })
+    }
+    await eventually(isBlocked)
+    return isBlocked
   }
 
   const readGroup = (...keys: string[]) => [
@@ -369,20 +374,56 @@ describe(suite, needsCluster, () => {
       const add = (id: string) =>
         send(slot.onSource, ['XADD', stream, id, 'f', 'v'])
       await add('1-1')
+      const createGroup = () =>
+        expectReply(slot.onSource, ['XGROUP', 'CREATE', stream, 'g', '$'], OK)
       const blocked = await connect(slot.source.port)
-      await block(blocked, slot.source.port, read(stream, missing))
+      const stillBlocked = await block(
+        blocked,
+        slot.source.port,
+        read(stream, missing),
+      )
       await slot.open()
       try {
-        // Neither makes the stream ready, so the command does not run again.
+        // None makes the stream ready, so the command does not run again.
         await expectReply(
           slot.onSource,
           ['XTRIM', stream, 'MAXLEN', '0'],
           ':1\r\n',
         )
         await expectReply(slot.onSource, ['EXPIRE', stream, '100'], ':1\r\n')
+        await createGroup()
+        await stillBlocked()
         await add('2-1')
         assert.strictEqual(
           await readText(blocked),
+          reexecutes ? TRYAGAIN : entry(stream, '2-1'),
+        )
+      } finally {
+        await slot.close()
+      }
+
+      // Destroying a group makes the stream ready too.
+      await add('1-1')
+      await createGroup()
+      const reader = await connect(slot.source.port)
+      const readerBlocked = await block(
+        reader,
+        slot.source.port,
+        read(stream, missing),
+      )
+      await slot.open()
+      try {
+        await expectReply(
+          slot.onSource,
+          ['XGROUP', 'DESTROY', stream, 'g'],
+          ':1\r\n',
+        )
+        if (!reexecutes) {
+          await readerBlocked()
+          await add('2-1')
+        }
+        assert.strictEqual(
+          await readText(reader),
           reexecutes ? TRYAGAIN : entry(stream, '2-1'),
         )
       } finally {

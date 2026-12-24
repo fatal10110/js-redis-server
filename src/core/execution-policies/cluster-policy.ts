@@ -240,19 +240,18 @@ export function createClusterPolicy(): ExecutionPolicy {
     },
     // The server processes the command again from the start, so it is routed
     // again: its slot can have been opened, or given away, while it waited.
-    refuseRerun(plan, ctx, peek) {
+    refuseRerun(plan, ctx) {
       const { clusterNode: localNode } = ctx.server
       if (!localNode || ctx.transactionReplay) {
         return
       }
 
-      const queue = queues.get(ctx.session)
       try {
         if (
           plan.definition.name === 'exec' &&
           ctx.session.mode === 'transaction'
         ) {
-          routeExec(queue, localNode, ctx)
+          routeExec(queues.get(ctx.session), localNode, ctx)
         } else {
           routeCommand(plan, localNode, ctx)
         }
@@ -260,13 +259,16 @@ export function createClusterPolicy(): ExecutionPolicy {
         if (!(err instanceof RedisCommandError)) {
           throw err
         }
-        // Refused as it was to be queued, it is no part of the queue.
-        if (!peek && queue?.commands.at(-1)?.plan === plan) {
-          queue.commands.pop()
-        }
         return err
       }
       return undefined
+    },
+    // Refused as it was to be queued, it is no part of the queue.
+    onRerunRefused(plan, ctx) {
+      const queue = queues.get(ctx.session)
+      if (queue?.commands.at(-1)?.plan === plan) {
+        queue.commands.pop()
+      }
     },
   }
 }

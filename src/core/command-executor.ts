@@ -537,7 +537,13 @@ export class CommandExecutor {
   ): RedisCommandError | undefined {
     for (const policy of this.policies) {
       const refusal = policy.refuseRerun?.(plan, ctx, peek)
-      if (refusal) return refusal
+      if (!refusal) continue
+      if (!peek) {
+        for (const { onRerunRefused } of this.policies) {
+          onRerunRefused?.(plan, ctx)
+        }
+      }
+      return refusal
     }
     return undefined
   }

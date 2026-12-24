@@ -141,11 +141,11 @@ export function serveReadyKeys(server: RedisServerState): void {
 export type BlockOnKeysOptions<TResult> = {
   keys: readonly Buffer[]
   /**
-   * Only a write or a SWAPDB that leaves one of `keys` holding this type wakes
-   * the waiter, as in real Redis: a key overwritten with another type (`SET k
-   * foo` on a key a `BLPOP` waits on) keeps the client blocked instead of
-   * waking it into a WRONGTYPE reply. The key must still hold it when the
-   * waiter is served.
+   * Only a write, a SWAPDB or a `signalKeyReady` that leaves one of `keys`
+   * holding this type wakes the waiter, as in real Redis: a key overwritten
+   * with another type (`SET k foo` on a key a `BLPOP` waits on) keeps the
+   * client blocked instead of waking it into a WRONGTYPE reply. The key must
+   * still hold it when the waiter is served.
    *
    * Omit it to wake on any modified-key event (write, delete, expiry, flush,
    * ...) that `wakesOn` takes, and on any `signalKeyReady` or SWAPDB, on the
@@ -262,6 +262,7 @@ export async function blockOnKeys<TResult>(
     }
     if (type !== undefined) {
       return [
+        db.subscribeKeyReady(key, signal),
         // `valueType`, never `value`: reading that clones the whole value.
         db.subscribeKey(key, event => {
           if (event.type !== 'write' || event.valueType !== type) return

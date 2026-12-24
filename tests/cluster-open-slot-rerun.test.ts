@@ -179,6 +179,25 @@ for (const compatibility of PROFILES) {
       }
     })
 
+    test('a held command the ACL refuses now is not in the queue', async () => {
+      for (const before of [[], ['GET', '{b}here'], ['GET', 'c']]) {
+        const cluster = createCluster()
+        const client = cluster.connect(cluster.source)
+        const admin = cluster.connect(cluster.source)
+        await client('SET', '{b}here', '1')
+        await client('MULTI')
+        if (before.length > 0) {
+          assert.strictEqual(await client(...before), '+QUEUED')
+        }
+        const reply = await held(cluster, client, ['SET', '{b}k', '1'], () => {
+          void admin('ACL', 'SETUSER', 'default', '-set')
+          cluster.open()
+        })
+        assert.match(reply, /^-NOPERM /)
+        assert.strictEqual(await client('EXEC'), EXECABORT)
+      }
+    })
+
     test('EXEC of a slot given away after a touched WATCH', async () => {
       for (const touched of [false, true]) {
         const cluster = createCluster()
