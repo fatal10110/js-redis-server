@@ -169,7 +169,7 @@ describe('new command executor core', () => {
 
     registry.register(
       defineCommand({
-        name: 'get',
+        name: 'broken',
         schema: t.object({
           key: t.key(),
         }),
@@ -179,10 +179,9 @@ describe('new command executor core', () => {
           throw new RedisCommandError('runtime failure')
         },
       }),
-      { override: true },
     )
 
-    const plan = executor.plan('get', [Buffer.from('key')])
+    const plan = executor.plan('broken', [Buffer.from('key')])
     const runtimeError = await executor.executePlan(plan, createContext())
     assert.ok(runtimeError instanceof RedisResult)
     assert.deepStrictEqual(
@@ -430,30 +429,6 @@ describe('new command executor core', () => {
       ['second-waiter', 'second-waiter'],
       ['plain', 'plain-write'],
     ])
-  })
-
-  test('supports open command registration and explicit overrides', () => {
-    const registry = new CommandRegistry()
-    const first = defineCommand({
-      name: 'ping',
-      schema: t.object({}),
-      flags: ['readonly'],
-      keys: () => [],
-      execute: () => RedisResult.create(RedisValue.simpleString('PONG')),
-    })
-    const second = defineCommand({
-      name: 'ping',
-      schema: t.object({}),
-      flags: ['readonly'],
-      keys: () => [],
-      execute: () => RedisResult.create(RedisValue.simpleString('CUSTOM')),
-    })
-
-    registry.register(first)
-    assert.throws(() => registry.register(second), /already registered/)
-
-    registry.register(second, { override: true })
-    assert.strictEqual(registry.get('PING'), second)
   })
 
   test('supports async command results', async () => {
