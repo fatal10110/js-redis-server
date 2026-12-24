@@ -25,6 +25,7 @@ import { SlotMigrations } from './slot-migrations'
 import { ServerStats } from './server-stats'
 import { ClientTrackingTable } from './client-tracking'
 import type { RedisClientSession } from '../core/redis-context'
+import type { MigrateSocketCache } from '../commands/migrate-socket'
 import {
   assertLuaInstructionLimit,
   createRedisLuaRuntime,
@@ -200,6 +201,15 @@ export class RedisServerState {
    * a field of their own here; one that is missing has its default.
    */
   readonly configValues = new Map<string, string>()
+  /**
+   * PFDEBUG SIMD ON | OFF. The mock has nothing to switch: only the replies of
+   * PFDEBUG SIMD tell.
+   */
+  hllSimd = true
+  /** MIGRATE's cached target connections, from the first one until {@link close}. */
+  migrateSockets?: MigrateSocketCache
+  private readonly objectAddresses = new WeakMap<object, string>()
+  private nextObjectAddress = 0x7f0000000000
   /** This server's node id in {@link clusterTopology}; none on a standalone one. */
   private readonly clusterNodeId?: string
   /** The state of every node of this server's cluster, by node id. */
@@ -640,6 +650,20 @@ export class RedisServerState {
     this.aclLog.reset()
     this.slotStats.enabled = false
     this.stats.resetSettings()
+  }
+
+  /**
+   * The made-up pointer DEBUG OBJECT prints for a stored value: the same for as
+   * long as the value object lives.
+   */
+  objectAddress(value: object): string {
+    let address = this.objectAddresses.get(value)
+    if (address === undefined) {
+      address = `0x${this.nextObjectAddress.toString(16)}`
+      this.nextObjectAddress += 16
+      this.objectAddresses.set(value, address)
+    }
+    return address
   }
 
   sweepExpired(now = this.clock.now()): number {

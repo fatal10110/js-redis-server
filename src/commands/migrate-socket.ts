@@ -292,20 +292,18 @@ export class MigrateSocketCache {
   }
 }
 
-const caches = new WeakMap<RedisServerState, MigrateSocketCache>()
-
 /** The socket cache of `server`, closed with it. */
 export function migrateSocketCache(
   server: RedisServerState,
 ): MigrateSocketCache {
-  let cache = caches.get(server)
+  let cache = server.migrateSockets
   if (!cache) {
     const created = new MigrateSocketCache()
     cache = created
-    caches.set(server, created)
+    server.migrateSockets = created
     server.onClose(() => {
       created.closeAll()
-      caches.delete(server)
+      server.migrateSockets = undefined
     })
   }
   return cache

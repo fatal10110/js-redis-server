@@ -195,7 +195,7 @@ function describeObject(
   )
 
   const fields = [
-    `Value at:${objectAddress(value)}`,
+    `Value at:${server.objectAddress(value)}`,
     `refcount:${referenceCount(value, ctx)}`,
     `encoding:${encoding}`,
   ]
@@ -263,18 +263,4 @@ function accessFields(
   const minutes =
     minute >= accessed ? minute - accessed : 0xffff - accessed + minute
   return { lru, idle, frequency: Math.max(0, (lru & 0xff) - minutes) }
-}
-
-const addresses = new WeakMap<object, string>()
-let nextAddress = 0x7f0000000000
-
-/** A made-up pointer, the same for as long as the value object lives. */
-function objectAddress(value: object): string {
-  let address = addresses.get(value)
-  if (address === undefined) {
-    address = `0x${nextAddress.toString(16)}`
-    nextAddress += 16
-    addresses.set(value, address)
-  }
-  return address
 }
