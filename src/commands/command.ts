@@ -31,7 +31,7 @@ import {
 import type { RedisExecutionContext } from '../core/redis-context'
 import { RedisResult } from '../core/redis-result'
 import { RedisValue } from '../core/redis-value'
-import type { CompatibilityProfile, FeatureId } from '../core/compatibility'
+import type { CompatibilityProfile } from '../core/compatibility'
 import { commandDocsEntry } from '../core/compatibility/command-docs'
 import { containerSubcommandExists } from '../core/compatibility/subcommand-gates'
 import {
@@ -58,21 +58,6 @@ type CommandInfo = {
   keySpecs: readonly CommandKeySpec[]
   subcommands: readonly CommandInfo[]
   docs: CommandDocumentation
-}
-
-const SUBCOMMAND_FEATURES: Record<string, FeatureId> = {
-  'acl|dryrun': 'acl.dryrun',
-  'command|docs': 'command.docs',
-  'command|getkeysandflags': 'command.getkeysandflags',
-  'client|capa': 'client.capa',
-  'client|no-evict': 'client.no-evict',
-  'client|no-touch': 'client.no-touch',
-  'client|setinfo': 'client.setinfo',
-  'pubsub|shardchannels': 'pubsub.sharded',
-  'pubsub|shardnumsub': 'pubsub.sharded',
-  'script|show': 'script.show',
-  'cluster|slot-stats': 'cluster.slot-stats',
-  'cluster|flushslot': 'cluster.flushslot',
 }
 
 // Tokens GETKEYS / GETKEYSANDFLAGS need after the subcommand. Only 7.0 wants
@@ -553,7 +538,7 @@ function createCommandInfoFromIntrospection(
       ? (introspection?.subcommands ?? [])
       : []
     )
-      .filter(subcommand => subcommandAvailable(subcommand, ctx))
+      .filter(subcommand => subcommandAvailable(subcommand, ctx.server.profile))
       .map(subcommand => {
         if (!subcommand.name) {
           throw new Error('Synthetic command introspection is missing a name')
@@ -594,15 +579,15 @@ export function keySpecsKeyRange(
 }
 
 function subcommandAvailable(
-  introspection: CommandIntrospection,
-  ctx: RedisExecutionContext,
+  { name }: CommandIntrospection,
+  profile: CompatibilityProfile,
 ): boolean {
-  if (!introspection.name) {
+  if (!name) {
     return true
   }
-
-  const feature = SUBCOMMAND_FEATURES[introspection.name.toLowerCase()]
-  return feature === undefined || ctx.server.profile.has(feature)
+  const [container, subcommand] = name.split('|')
+  // `undefined` is a container of `extraCommands`.
+  return containerSubcommandExists(container, subcommand, profile) !== false
 }
 
 function commandInfo(

@@ -817,6 +817,7 @@ Known differences from Redis:
 - [x] `CLUSTER SLOTS` - Get array of slot ranges with assigned nodes
 - [x] `CLUSTER SHARDS` - Get array of shards with their slot ranges and nodes (RESP3 maps / RESP2 flat arrays)
 - [x] `CLUSTER MYID` - Return the node's own ID
+- [x] `CLUSTER MYSHARDID` - Redis 7.2+, Valkey. The ID of the node's shard, the same on a master and its replicas; `REPLICATE NO ONE` gives the replica a new one
 - [x] `READONLY` - Allow read-only commands against a direct replica connection for slots served by its master
 - [x] `READWRITE` - Disable replica read mode on the current connection
 - [x] `CLUSTER KEYSLOT key` / `COUNTKEYSINSLOT slot` / `GETKEYSINSLOT slot count` - The slot of a key; the node's own keys in a slot (any node answers, owner or not)

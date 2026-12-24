@@ -23,23 +23,6 @@ import { expectReply } from '../raw-tcp/helpers'
  */
 const testRunner = new TestRunner()
 
-function omitted(container: string, subcommands: string): string[] {
-  return subcommands.split(' ').map(name => `${container}|${name}`)
-}
-
-/**
- * Entries the mock's COMMAND INFO leaves out although the profile has them,
- * because this package does not implement the subcommand (#864).
- */
-const MOCK_OMITS = new Set([
-  ...omitted('client', 'import-source'),
-  ...omitted(
-    'cluster',
-    'addslots addslotsrange bumpepoch cancelslotmigrations count-failure-reports delslots delslotsrange failover flushslots forget getslotmigrations help links meet migrateslots myshardid replicas reset saveconfig set-config-epoch slaves syncslots',
-  ),
-])
-const real = testRunner.getBackendName() === 'Real Redis Server'
-
 const matrix = readFileSync(
   path.join(__dirname, '../../docs/COMPATIBILITY-MATRIX.md'),
   'utf8',
@@ -98,13 +81,7 @@ describe(`command availability (${activeProfile}, ${testRunner.getBackendName()}
       assert.ok(Array.isArray(reply), `COMMAND INFO ${name}`)
       known.push([name, reply[0] !== null])
     }
-    assert.deepStrictEqual(
-      known,
-      expected.map(([name, has]) => [
-        name,
-        has && (real || !MOCK_OMITS.has(name)),
-      ]),
-    )
+    assert.deepStrictEqual(known, expected)
   }
 
   test('Root commands of the matrix', async () => {

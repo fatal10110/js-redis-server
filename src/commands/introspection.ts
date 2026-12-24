@@ -23,12 +23,16 @@ export function commandKeySpec(
  * A declared `container|subcommand` entry: its name and arity. Its flags,
  * categories, tips and key specs come from the real command table
  * (`commandTableEntry`), its documentation from `commandDocsEntry`.
+ * `uncaptured` is what a real server reports for a subcommand its captured
+ * table lacks: a custom `{ flavor, version }` profile newer than the capture.
+ * Its documentation goes in command-docs-uncaptured.ts.
  */
 export function commandSubcommandInfo(
   name: string,
   arity: CommandIntrospection['arity'],
+  uncaptured?: Pick<CommandIntrospection, 'flags' | 'categories' | 'tips'>,
 ): CommandIntrospection {
-  return { name, arity }
+  return { name, arity, ...uncaptured }
 }
 
 /**

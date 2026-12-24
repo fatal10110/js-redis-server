@@ -49,14 +49,12 @@ describe('containerSubcommandIsAdmin', () => {
   })
 
   test('flags the admin subcommands without a captured entry (#613)', () => {
-    const redis80 = resolveCompatibilityProfile('redis-8.0')
-    for (const name of [
-      'cluster|meet',
-      'cluster|count-failure-reports',
-      'cluster|addslots',
-      'cluster|forget',
-    ]) {
-      assert.strictEqual(commandTableEntry(name, redis80), undefined, name)
+    const redis84 = resolveCompatibilityProfile({
+      flavor: 'redis',
+      version: '8.4.0',
+    })
+    for (const name of ['cluster|migration', 'cluster|syncslots']) {
+      assert.strictEqual(commandTableEntry(name, redis84), undefined, name)
       const [container, subcommand] = name.split('|')
       assert.strictEqual(
         containerSubcommandIsAdmin(container, subcommand),

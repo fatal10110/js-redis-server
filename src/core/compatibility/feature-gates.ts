@@ -1299,4 +1299,7 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // error before. Probed on redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0
   // and valkey-server 8.0.0, 9.0.0 (#829).
   'shutdown.failover': { valkey: '9.0.0' },
+  // CLUSTER MYSHARDID (redis@7.2.0 cluster.c). Probed on redis-server 7.0.15,
+  // 7.2.4 and valkey-server 9.0.0 cluster nodes (#864).
+  'cluster.myshardid': { redis: '7.2.0', valkey: '7.2.0' },
 }

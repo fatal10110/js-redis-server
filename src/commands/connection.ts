@@ -1310,6 +1310,11 @@ export const clientCommand = defineCommand({
     subcommands: [
       commandSubcommandInfo('client|capa', -3),
       commandSubcommandInfo('client|id', 2),
+      // Not implemented. Valkey 8.1.0 has it, before the captured 9.0.
+      commandSubcommandInfo('client|import-source', 3, {
+        flags: ['noscript', 'loading', 'stale'],
+        categories: ['@slow', '@connection'],
+      }),
       commandSubcommandInfo('client|info', 2),
       commandSubcommandInfo('client|kill', -3),
       commandSubcommandInfo('client|list', -2),
