@@ -1,14 +1,13 @@
 import type { CommandExecutor } from '../core/command-executor'
-import type { RedisClusterNodeRole, RedisServerState } from '../state'
+import type { RedisServerState } from '../state'
 
 /**
  * The in-memory pipeline behind one synthetic `host:port`: the node's keyspace
- * state, its command executor (cluster-aware for cluster nodes), and its role.
+ * state, which knows the node's id and role, and its command executor.
  */
 export type NodePipeline = {
   state: RedisServerState
   executor: CommandExecutor
-  nodeRole?: RedisClusterNodeRole
 }
 
 export type RegisteredNode = NodePipeline & {

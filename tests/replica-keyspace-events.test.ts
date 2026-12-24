@@ -59,7 +59,6 @@ function createShard(
     const session = new ClientSession({
       server: node.state,
       executor: node.executor,
-      nodeRole: node.role,
     })
     const run = async (...args: string[]) => {
       const [name, ...rest] = args.map(arg => Buffer.from(arg))

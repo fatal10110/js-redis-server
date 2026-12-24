@@ -26,7 +26,6 @@ import {
   RedisClusterTopology,
   type EnableDebugCommand,
   type RedisClusterNode,
-  type RedisClusterNodeRole,
 } from '../state'
 import { keyHashSlot } from '../state/cluster-topology'
 import {
@@ -564,8 +563,6 @@ export async function createNodeRedisMock(
 type FacadeBackend = {
   state: RedisServerState
   executor: CommandExecutor
-  /** The cluster node's role; `undefined` on a standalone server. */
-  nodeRole?: RedisClusterNodeRole
 }
 
 /** How a facade runs a command. */
@@ -1199,7 +1196,6 @@ export class NodeRedisMockClient extends CommandRunner {
     this.backend = {
       state: init.state,
       executor: init.executor,
-      nodeRole: init.nodeRole,
     }
     this.connectReadonly = init.readonly ?? false
     this.database = init.database
@@ -1491,7 +1487,6 @@ export class NodeRedisMockClient extends CommandRunner {
       server: this.backend.state,
       executor: this.backend.executor,
       database,
-      nodeRole: this.backend.nodeRole,
       closeConnection: () => this.connectionLost(connection),
     })
     if (this.connectReadonly) {
@@ -2345,7 +2340,6 @@ export class NodeRedisMockClient extends CommandRunner {
     const session = new ClientSession({
       server: this.backend.state,
       executor: this.backend.executor,
-      nodeRole: this.backend.nodeRole,
       database: this.session.selectedDatabase,
       // One connection to node-redis, so it goes with the command session.
       closeConnection: () => this.connectionLost(connection),
@@ -3756,10 +3750,9 @@ export class NodeRedisMockCluster extends CommandRunner {
    *
    * Two invariants this leans on, neither enforced by a type:
    *
-   *  - Planning is registry + schema only — no policy runs — so any master's
-   *    executor answers identically. True because `buildClusterNodes` hands
-   *    every node one hoisted profile and the same registry, differing only in
-   *    their `CLUSTER` definitions. Per-node profiles would break it.
+   *  - Planning is registry + schema only — no policy runs — so the node does
+   *    not matter: `buildClusterNodes` gives all of them one executor. Per-node
+   *    profiles would break it.
    *  - Every `RedisCommandError` out of `plan()` means "no keys we can route
    *    on" — an unregistered name, or an argument list the schema rejects.
    *    True while no registered command declares keys it cannot extract. Such
@@ -3825,7 +3818,6 @@ export class NodeRedisMockCluster extends CommandRunner {
     const client = new NodeRedisMockClient({
       state: node.state,
       executor: node.executor,
-      nodeRole: node.role,
       readonly: readonly ?? node.role === 'replica',
       RESP: this.resp,
       socket: this.socketOptions,

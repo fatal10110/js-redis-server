@@ -22,10 +22,7 @@ import { encodeRedisValue, type RespVersion } from './resp-encoder'
 import { type RedisTurnHandle } from './turn-queue'
 import type { Logger } from '../logger'
 import type { AclUser } from '../state/acl-users'
-import {
-  keyHashSlot,
-  type RedisClusterNodeRole,
-} from '../state/cluster-topology'
+import { keyHashSlot } from '../state/cluster-topology'
 import type { RedisDatabase } from '../state/database'
 import type { RedisServerState } from '../state/server-state'
 import type { Unsubscribe } from '../state/mutation-events'
@@ -42,7 +39,6 @@ export type ClientSessionOptions = {
   server: RedisServerState
   executor: CommandExecutor
   database?: number
-  nodeRole?: RedisClusterNodeRole
   signal?: AbortSignal
   park?: ParkHandler
   /** `dropOutput`: without the output that is not written yet. */
@@ -203,7 +199,6 @@ export class ClientSession implements RedisClientSession {
 
   private readonly executor: CommandExecutor
   private readonly signalSource?: AbortController
-  private readonly nodeRole?: RedisClusterNodeRole
   private readonly parkHandler: ParkHandler
   private readonly closeConnection?: ClientSessionOptions['closeConnection']
   private readonly logger?: Pick<Logger, 'error'>
@@ -297,7 +292,6 @@ export class ClientSession implements RedisClientSession {
     this.lastInteraction = this.connectedAtMs
     this.executor = options.executor
     this.selectedDatabaseId = options.database ?? 0
-    this.nodeRole = options.nodeRole
     this.parkHandler =
       options.park ?? createDefaultParkHandler(this.server.clock)
     this.closeConnection = options.closeConnection
@@ -1518,10 +1512,6 @@ export class ClientSession implements RedisClientSession {
       executor: this.executor,
       ...(transactionReplay ? { transactionReplay } : {}),
       ...(inlineRequest ? { inlineRequest } : {}),
-      // A replica may have become a master (CLUSTER REPLICATE NO ONE).
-      ...(this.nodeRole
-        ? { nodeRole: this.server.clusterNode?.role ?? this.nodeRole }
-        : {}),
       ...(monitor ? { monitor } : {}),
       signal: this.signal,
       park:

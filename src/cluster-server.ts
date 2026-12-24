@@ -136,7 +136,6 @@ export function createRedisCluster(options: RedisClusterOptions): RedisCluster {
       server: node.state,
       executor: node.executor,
       logger: options.logger,
-      nodeRole: node.role,
       host,
       // As `clusterUpdateMyselfAnnouncedPorts`: redirects follow the node.
       onPortChange: port => {

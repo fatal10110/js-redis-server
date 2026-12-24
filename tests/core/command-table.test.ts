@@ -3,7 +3,6 @@ import assert from 'node:assert'
 import {
   ClientSession,
   RedisServerState,
-  createClusterCommands,
   createRedisCommandExecutor,
 } from '../../src/internal'
 import {
@@ -69,26 +68,7 @@ describe('real command table (#494)', () => {
       const result = await session(preset).execute('command', [])
       const entries = listed(result.value)
       assert.ok(entries.size > 150)
-      // A standalone server lists CLUSTER, READONLY and READWRITE too (#537).
-      for (const name of ['cluster', 'readonly', 'readwrite']) {
-        assert.ok(entries.has(name), `${name} is not listed on ${preset}`)
-      }
-      for (const [name, flags] of entries) {
-        const real = commandTableEntry(name, profile)
-        assert.ok(real, `${name} has no ${preset} table entry`)
-        assert.deepStrictEqual(flags, real.flags, name)
-      }
-    })
-
-    // A cluster node registers CLUSTER, READONLY and READWRITE through
-    // extraCommands; they are in the real table too.
-    test(`every entry a cluster node lists on ${preset} comes from the table`, async () => {
-      const profile = resolveCompatibilityProfile(preset)
-      const result = await session(
-        preset,
-        createClusterCommands('node-1'),
-      ).execute('command', [])
-      const entries = listed(result.value)
+      // A standalone server lists the cluster commands as a node does (#537).
       for (const name of ['cluster', 'readonly', 'readwrite']) {
         assert.ok(entries.has(name), `${name} is not listed on ${preset}`)
       }
@@ -102,7 +82,7 @@ describe('real command table (#494)', () => {
 
   test('cluster-mode commands report real metadata', async () => {
     // Real redis 8.0.6 COMMAND INFO readonly / cluster|info / cluster|slots.
-    const client = session('redis-8.0', createClusterCommands('node-1'))
+    const client = session('redis-8.0')
     const info = await client.execute('command', [
       Buffer.from('info'),
       Buffer.from('readonly'),
@@ -134,7 +114,7 @@ describe('real command table (#494)', () => {
     assert.deepStrictEqual(items(cluster[6]).map(text), ['@slow'])
 
     // Redis 6.2.24: CLUSTER is `admin random stale`, READONLY `fast`.
-    const client62 = session('redis-6.2', createClusterCommands('node-1'))
+    const client62 = session('redis-6.2')
     const info62 = await client62.execute('command', [
       Buffer.from('info'),
       Buffer.from('cluster'),

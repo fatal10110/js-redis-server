@@ -67,7 +67,6 @@ function createCluster(compatibility: Profile, replicaUpdateDelayMs = 0) {
     const session = new ClientSession({
       server: node.state,
       executor: node.executor,
-      nodeRole: node.role,
     })
     return async (...args: string[]): Promise<string> => {
       const [name, ...rest] = args.map(arg => Buffer.from(arg))
@@ -381,7 +380,6 @@ for (const profile of FROM_7_0) {
       const session = new ClientSession({
         server: nodes[0].state,
         executor: nodes[0].executor,
-        nodeRole: nodes[0].role,
       })
       const result: string[] = []
       for (const [name, ...rest] of commands) {

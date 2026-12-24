@@ -26,7 +26,6 @@ function createCluster() {
   const session = new ClientSession({
     server: master.state,
     executor: master.executor,
-    nodeRole: master.role,
   })
   const run = async (...args: string[]) => {
     const [name, ...rest] = args.map(arg => Buffer.from(arg))

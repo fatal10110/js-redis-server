@@ -63,7 +63,6 @@ export type {
 } from './state'
 
 export type {
-  ClusterPolicyOptions,
   CommandDispatch,
   ExecutionPolicy,
   PolicyResult,

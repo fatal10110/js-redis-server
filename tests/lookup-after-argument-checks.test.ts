@@ -26,7 +26,6 @@ describe('SORT refused by the cluster guard looks nothing up', () => {
       const session = new ClientSession({
         server: node.state,
         executor: node.executor,
-        nodeRole: node.role,
       })
       const run = async (line: string) => {
         const [name, ...rest] = line.split(' ').map(arg => Buffer.from(arg))

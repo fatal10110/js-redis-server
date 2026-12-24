@@ -1698,7 +1698,7 @@ export const helloCommand = defineCommand({
       [value('proto'), RedisValue.integer(version)],
       [value('id'), RedisValue.integer(ctx.session.clientId)],
       [value('mode'), value(redisMode(ctx))],
-      [value('role'), value(ctx.nodeRole ?? 'master')],
+      [value('role'), value(ctx.server.nodeRole)],
       [value('modules'), RedisValue.array([])],
     ]
     const { availabilityZone, profile } = ctx.server
@@ -1920,7 +1920,7 @@ export const shutdownCommand = defineCommand({
       options.has('safe') &&
       !options.has('force') &&
       ctx.server.clusterEnabled &&
-      ctx.nodeRole !== 'replica' &&
+      ctx.server.nodeRole !== 'replica' &&
       ctx.server.clusterNode?.slots.length !== 0
     ) {
       throw new RedisCommandError('Errors trying to SHUTDOWN. Check logs.')

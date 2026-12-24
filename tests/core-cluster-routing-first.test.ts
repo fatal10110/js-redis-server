@@ -5,8 +5,6 @@ import {
   RedisClusterTopology,
   RedisResult,
   RedisServerState,
-  createClusterPolicy,
-  createClusterCommands,
   createRedisCommandExecutor,
 } from '../src/internal'
 import { computeSlotRange } from '../src/cluster'
@@ -313,11 +311,10 @@ function createHarness(compatibility: CompatibilitySpec = 'redis-8.0') {
   ])
   const server = new RedisServerState({
     clusterTopology: topology,
+    clusterNodeId: 'local',
     compatibility,
   })
   const executor = createRedisCommandExecutor({
-    extraCommands: createClusterCommands('local'),
-    policies: [createClusterPolicy({ localNodeId: 'local' })],
     compatibility,
   })
   const session = new ClientSession({ server, executor })

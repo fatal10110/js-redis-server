@@ -6,8 +6,6 @@ import {
   REDIS_CLUSTER_SLOT_COUNT,
   RedisClusterTopology,
   RedisServerState,
-  createClusterCommands,
-  createClusterPolicy,
   createRedisCommandExecutor,
   type CompatibilitySpec,
 } from '../src/internal'
@@ -45,11 +43,10 @@ function clusterNode(compatibility: CompatibilitySpec): ClientSession {
   const server = new RedisServerState({
     compatibility,
     clusterTopology: topology,
+    clusterNodeId: 'local',
   })
   const executor = createRedisCommandExecutor({
     compatibility: server.profile,
-    extraCommands: createClusterCommands('local'),
-    policies: [createClusterPolicy({ localNodeId: 'local', topology })],
   })
   return new ClientSession({ server, executor })
 }

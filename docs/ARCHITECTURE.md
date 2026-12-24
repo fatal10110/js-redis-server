@@ -235,8 +235,9 @@ lets it run notes what the executor must know: the `CLIENT PAUSE` policy sets
 [`ProtectedCommandPolicy`](../src/core/execution-policies/protected-command-policy.ts)
 and [`AuthPolicy`](../src/core/execution-policies/auth-policy.ts) first and appends
 [`TransactionPolicy`](../src/core/execution-policies/transaction-policy.ts)
-last; the [`createClusterPolicy`](../src/core/execution-policies/cluster-policy.ts) policy is
-inserted between them only for cluster nodes (see [`createRedisCluster`](../src/cluster-server.ts)).
+last. The [`createClusterPolicy`](../src/core/execution-policies/cluster-policy.ts) policy sits
+between them in every executor and does nothing on a standalone server; the caller's own
+`policies` come right after it.
 Order matters: `ProtectedCommandPolicy` refuses `DEBUG` unless
 `enable-debug-command` allows it, even before the password check (after it on
 Valkey 9.0), and `AuthPolicy` rejects unauthenticated clients with `NOAUTH`
@@ -856,23 +857,29 @@ to direct `js-redis-server/core` consumers.
 split across masters as `redis-cli --cluster create` does, with optional
 replicas), then spins up one
 `Resp2Server` per node — each with its **own** `RedisServerState` (so data is
-genuinely partitioned) but **sharing** the topology object, registered with:
+genuinely partitioned) but **sharing** the topology object and **one**
+`CommandExecutor`.
 
-- extra cluster commands ([`createClusterCommands`](../src/commands/cluster.ts)):
-  `CLUSTER`, scoped to that node's id
-  (`CLUSTER INFO`/`MYID`/`MYSHARDID`/`NODES`/`SHARDS`/`SLOTS`), plus `READONLY`/`READWRITE`.
-  These replace the standalone versions every executor registers, which
-  answer `This instance has cluster support disabled` the way a real
+A node's identity is on its [`RedisServerState`](../src/state/server-state.ts): the
+`clusterNodeId` it is built with names its entry in the topology (`clusterNode`),
+and `nodeRole` is that entry's role (`master` on a standalone server). It is read
+live, as `CLUSTER REPLICATE NO ONE` changes it. What acts on it takes it from
+`ctx.server`:
+
+- the cluster commands ([`clusterCommands`](../src/commands/cluster.ts)): `CLUSTER`
+  (`CLUSTER INFO`/`MYID`/`MYSHARDID`/`NODES`/`SHARDS`/`SLOTS`), `READONLY`,
+  `READWRITE` and `ASKING`. On a standalone server they answer
+  `This instance has cluster support disabled` where a real
   `cluster-enabled no` server does, and
-- a policy from [`createClusterPolicy`](../src/core/execution-policies/cluster-policy.ts) bound to
-  that node's id, so each node independently validates ownership and redirects
+- the [`createClusterPolicy`](../src/core/execution-policies/cluster-policy.ts) policy,
+  so each node independently validates ownership and redirects
   with `MOVED`/`CROSSSLOT`/`CLUSTERDOWN` (see [Cluster routing](#cluster-routing)).
 
 There is no separate "cluster commander" type — cluster mode is the same
-`Resp2Server` + `CommandExecutor` core, configured with extra cluster commands and
-one extra policy. `SELECT 0` is accepted as a no-op in cluster mode (Redis
-Cluster only exposes database 0); any non-zero index is rejected. Multi-database
-commands such as `MOVE` are rejected in cluster mode.
+`Resp2Server` + `CommandExecutor` core on a state with a cluster topology.
+`SELECT 0` is accepted as a no-op in cluster mode (Redis Cluster only exposes
+database 0); any non-zero index is rejected. Multi-database commands such as
+`MOVE` are rejected in cluster mode.
 
 ## Test-mock facade
 

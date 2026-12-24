@@ -56,7 +56,7 @@ type Run = (...args: string[]) => Promise<string>
 function connectTo(
   node: Pick<
     ConstructorParameters<typeof ClientSession>[0],
-    'server' | 'executor' | 'nodeRole'
+    'server' | 'executor'
   >,
 ): Run {
   const session = new ClientSession(node)
@@ -81,7 +81,6 @@ function createCluster(
     connectTo({
       server: nodes[index].state,
       executor: nodes[index].executor,
-      nodeRole: nodes[index].role,
     })
   return {
     onMaster: () => connect(0),

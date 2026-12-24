@@ -1,14 +1,13 @@
 import { ClientSession } from '../client-session'
 import type { CommandExecutor } from '../command-executor'
 import type { Logger } from '../../logger'
-import type { RedisClusterNodeRole, RedisServerState } from '../../state'
+import type { RedisServerState } from '../../state'
 import type { ConnectionTransport } from './connection-transport'
 import { Resp2SessionAdapter } from './resp2/session-adapter'
 
 export type AttachSessionOptions = {
   state: RedisServerState
   executor: CommandExecutor
-  nodeRole?: RedisClusterNodeRole
   logger?: Pick<Logger, 'error'>
   clientAddress?: string
   /** The server's end of the connection, `host:port` (CLIENT LIST `laddr=`). */
@@ -44,7 +43,6 @@ export function attachSession(
   const session = new ClientSession({
     server: opts.state,
     executor: opts.executor,
-    nodeRole: opts.nodeRole,
     clientAddress: opts.clientAddress,
     localAddress: opts.localAddress,
     fd: opts.fd,

@@ -12,6 +12,7 @@ import {
   createAclPolicy,
   createAuthPolicy,
   createClusterCommandPolicy,
+  createClusterPolicy,
   createNoMultiPolicy,
   createProtectedCommandPolicy,
   createMonitorClientPolicy,
@@ -20,7 +21,7 @@ import {
   createTransactionPolicy,
 } from '../core/execution-policies'
 import { bitmapsCommands } from './bitmaps'
-import { standaloneClusterCommands } from './cluster'
+import { clusterCommands } from './cluster'
 import { commandCommand } from './command'
 import { configCommands } from './config'
 import { debugCommand } from './debug'
@@ -82,14 +83,12 @@ export const redisCommandDefinitions: readonly CommandDefinition[] = [
   ...streamsCommands,
   ...scriptsCommands,
   ...vectorsCommands,
+  ...clusterCommands,
 ]
 
 /**
  * The registry every executor runs on: {@link redisCommandDefinitions}, then
- * the standalone CLUSTER / READONLY / READWRITE (#537), then
- * `extraCommands`. An extra command named like one of those three replaces
- * it, which is how a cluster node's {@link createClusterCommands} takes over;
- * any other name clash throws.
+ * `extraCommands`, the caller's own. A name clash throws.
  */
 export function createRedisCommandRegistry(
   extraCommands: readonly CommandDefinition[] = [],
@@ -99,19 +98,15 @@ export function createRedisCommandRegistry(
   registry.registerAll(
     filterCompatibleCommands(redisCommandDefinitions, profile),
   )
-  const extraNames = new Set(extraCommands.map(definition => definition.name))
-  registry.registerAll(
-    filterCompatibleCommands(
-      standaloneClusterCommands.filter(
-        definition => !extraNames.has(definition.name),
-      ),
-      profile,
-    ),
-  )
   registry.registerAll(filterCompatibleCommands(extraCommands, profile))
   return registry
 }
 
+/**
+ * An executor for every server of a profile, standalone ones and cluster nodes
+ * alike: what differs between them is on the `RedisServerState` it runs on.
+ * `extraCommands` and `policies` are the caller's own.
+ */
 export function createRedisCommandExecutor(options?: {
   extraCommands?: readonly CommandDefinition[]
   policies?: readonly ExecutionPolicy[]
@@ -128,6 +123,7 @@ export function createRedisCommandExecutor(options?: {
         : [createProtectedCommandPolicy(), createAuthPolicy()]),
       createNoMultiPolicy(),
       createAclPolicy(),
+      createClusterPolicy(),
       ...(options?.policies ?? []),
       createSubscribedModePolicy(),
       createMonitorClientPolicy(),
@@ -171,10 +167,10 @@ export {
 export { monitorCommand, monitorCommands } from './monitor'
 export {
   askingCommand,
-  createClusterCommands,
+  clusterCommand,
+  clusterCommands,
   readonlyCommand,
   readwriteCommand,
-  standaloneClusterCommands,
 } from './cluster'
 export { commandCommand } from './command'
 export { configCommand, configCommands } from './config'

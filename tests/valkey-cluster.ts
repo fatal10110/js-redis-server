@@ -33,7 +33,6 @@ export function createByteCluster(
       const session = new ClientSession({
         server: node.state,
         executor: node.executor,
-        nodeRole: node.role,
       })
       const encode = (result: RedisResult) =>
         encodeRedisResult(result, {

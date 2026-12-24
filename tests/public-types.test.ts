@@ -14,10 +14,8 @@ import {
   type Resp2Server,
 } from '../src'
 import {
-  createClusterPolicy,
   createRedisCommandExecutor,
   RedisServerState as CoreRedisServerState,
-  type ClusterPolicyOptions,
   type CommandDispatch,
   type EnableDebugCommand as CoreEnableDebugCommand,
   type ExecutionPolicy,
@@ -67,16 +65,6 @@ describe('types of the public signatures', () => {
     assert.deepStrictEqual(seen, ['set'])
     client.close()
     state.close()
-  })
-
-  test('core exports the options of createClusterPolicy', async () => {
-    const cluster = createRedisCluster({ masters: 1, basePort: 0 })
-    const options: ClusterPolicyOptions = {
-      topology: cluster.topology,
-      localNodeId: cluster.nodes[0].id,
-    }
-    assert.strictEqual(typeof createClusterPolicy(options).name, 'string')
-    await cluster.close()
   })
 })
 

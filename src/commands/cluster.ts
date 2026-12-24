@@ -107,207 +107,15 @@ const clusterIntrospection = {
 }
 
 /**
- * Builds the CLUSTER command bound to a specific node id. Each cluster node
- * gets its own definition so that subcommands like NODES/MYID can report the
- * "myself" marker correctly. Topology is read from ctx.server at execute time.
- */
-export function createClusterCommand(localNodeId: string): CommandDefinition {
-  return defineCommand({
-    name: 'cluster',
-    schema: clusterSchema,
-    flags: ['admin'],
-    introspection: clusterIntrospection,
-    keys: () => [],
-    execute: (args, ctx) => {
-      const topology = ctx.server.clusterTopology
-      const subcommand = asciiLowerCase(args.subcommand.toString())
-
-      switch (subcommand) {
-        case 'slots':
-          expectClusterRestLength(args.rest, 'cluster|slots')
-          return clusterSlots(topology, ctx.server.profile)
-        case 'shards':
-          expectClusterRestLength(args.rest, 'cluster|shards')
-          return clusterShards(ctx.server)
-        case 'nodes':
-          expectClusterRestLength(args.rest, 'cluster|nodes')
-          return clusterNodes(topology, localNodeId, ctx.server.clock.now())
-        case 'info':
-          expectClusterRestLength(args.rest, 'cluster|info')
-          return clusterInfo(topology, localNodeId, ctx.server.profile)
-        case 'myid':
-          expectClusterRestLength(args.rest, 'cluster|myid')
-          return RedisResult.create(
-            RedisValue.bulkString(Buffer.from(localNodeId)),
-          )
-        case 'myshardid':
-          // An unknown subcommand before Redis 7.2: lookup refuses it there,
-          // but not on 6.2.
-          if (ctx.server.profile.has('cluster.myshardid')) {
-            expectClusterRestLength(args.rest, 'cluster|myshardid')
-            return RedisResult.create(
-              RedisValue.bulkString(Buffer.from(topology.shardId(localNodeId))),
-            )
-          }
-          break
-        case 'keyslot':
-          expectSubcommandArgs(args.rest, 1, args.subcommand, ctx)
-          return RedisResult.create(
-            RedisValue.integer(keyHashSlot(args.rest[0])),
-          )
-        case 'countkeysinslot': {
-          expectSubcommandArgs(args.rest, 1, args.subcommand, ctx)
-          const slot = parseInt64Token(args.rest[0])
-          if (slot < 0n || slot >= BigInt(REDIS_CLUSTER_SLOT_COUNT)) {
-            throw new RedisCommandError('Invalid slot')
-          }
-          return RedisResult.create(
-            RedisValue.integer(keysInSlot(ctx.db, Number(slot)).length),
-          )
-        }
-        case 'getkeysinslot': {
-          expectSubcommandArgs(args.rest, 2, args.subcommand, ctx)
-          const slot = parseInt64Token(args.rest[0])
-          const count = parseInt64Token(args.rest[1])
-          if (
-            slot < 0n ||
-            slot >= BigInt(REDIS_CLUSTER_SLOT_COUNT) ||
-            count < 0n
-          ) {
-            throw new RedisCommandError('Invalid slot or number of keys')
-          }
-          const keys = keysInSlot(ctx.db, Number(slot))
-          return RedisResult.create(
-            RedisValue.array(
-              keys
-                .slice(
-                  0,
-                  count > BigInt(keys.length) ? keys.length : Number(count),
-                )
-                .map(key => RedisValue.bulkString(Buffer.from(key))),
-            ),
-          )
-        }
-        case 'setslot':
-          if (args.rest.length < 2) {
-            throw subcommandSyntaxError(
-              'CLUSTER',
-              args.subcommand,
-              ctx.server.profile,
-            )
-          }
-          return clusterSetSlot(args.rest, topology, localNodeId, ctx.server)
-        case 'slot-stats':
-          if (ctx.server.profile.has('cluster.slot-stats')) {
-            return clusterSlotStats(args.subcommand, args.rest, ctx.server)
-          }
-          break
-        case 'flushslot':
-          if (ctx.server.profile.has('cluster.flushslot')) {
-            return clusterFlushSlot(args.subcommand, args.rest, ctx)
-          }
-          break
-        case 'migrateslots':
-          if (ctx.server.profile.has('cluster.migrateslots')) {
-            return migrateSlots(args.rest, localNodeId, ctx.server)
-          }
-          break
-        case 'getslotmigrations':
-          if (ctx.server.profile.has('cluster.migrateslots')) {
-            return getSlotMigrations(ctx.server)
-          }
-          break
-        case 'cancelslotmigrations':
-          if (ctx.server.profile.has('cluster.migrateslots')) {
-            return cancelSlotMigrations(ctx.server)
-          }
-          break
-        case 'replicate':
-          // REPLICATE <node-id>, the only form before Valkey 9.0, is not
-          // implemented.
-          if (
-            args.rest.length > 1 &&
-            ctx.server.profile.has('cluster.replicate-no-one')
-          ) {
-            return clusterReplicateNoOne(args.subcommand, args.rest, ctx.server)
-          }
-          break
-      }
-      throw unknownSubcommandError(
-        'CLUSTER',
-        args.subcommand,
-        ctx.server.profile,
-      )
-    },
-  })
-}
-
-export function createClusterCommands(
-  localNodeId: string,
-): readonly CommandDefinition[] {
-  return [
-    createClusterCommand(localNodeId),
-    readonlyCommand,
-    readwriteCommand,
-    askingCommand,
-  ]
-}
-
-/**
- * ASKING: the client follows an `-ASK` redirect, so its next command may use
- * a slot this node is importing. The flag lasts one command, or until EXEC
- * when the client then opens MULTI (see `ClientSession.execute`). A script's
- * own ASKING changes nothing: Redis copies the caller's flag onto the script
- * client before every call.
- */
-export const askingCommand = defineCommand({
-  name: 'asking',
-  schema: t.object({}),
-  flags: ['fast'],
-  keys: () => [],
-  execute: (_args, ctx) => {
-    if (!ctx.inScript) {
-      ctx.session.setClusterAsking(true)
-    }
-    return RedisResult.ok()
-  },
-})
-
-export const readonlyCommand = defineCommand({
-  name: 'readonly',
-  schema: t.object({}),
-  flags: ['readonly', 'fast'],
-  keys: () => [],
-  execute: (_args, ctx) => {
-    ctx.session.setClusterReadOnly(true)
-    return RedisResult.ok()
-  },
-})
-
-export const readwriteCommand = defineCommand({
-  name: 'readwrite',
-  schema: t.object({}),
-  flags: ['readonly', 'fast'],
-  keys: () => [],
-  execute: (_args, ctx) => {
-    ctx.session.setClusterReadOnly(false)
-    return RedisResult.ok()
-  },
-})
-
-/**
- * CLUSTER, READONLY and READWRITE as a standalone (`cluster-enabled no`)
- * server has them (#537): in the command table, so COMMAND lists them, but
- * refusing to act. Every standalone executor registers these;
- * `createRedisCommandRegistry` drops each one a cluster node's
- * {@link createClusterCommands} replaces.
+ * CLUSTER, on the node the command runs on (`ctx.server`).
  *
- * CLUSTER answers `This instance has cluster support disabled` for every
- * call that reaches it. From 7.0 an unknown subcommand, or a wrong argument
- * count for a known one, never does: command lookup refuses it first
- * (`CommandExecutor.plan()`), as on a real server. 6.2 has no such lookup,
- * so there everything after the container's own arity check is refused as
- * disabled. Captured from redis-server 7.0.15:
+ * A standalone (`cluster-enabled no`) server has it in its command table, so
+ * COMMAND lists it, but answers `This instance has cluster support disabled`
+ * for every call that reaches it (#537). From 7.0 an unknown subcommand, or a
+ * wrong argument count for a known one, never does: command lookup refuses it
+ * first (`CommandExecutor.plan()`), as on a real server. 6.2 has no such
+ * lookup, so there everything after the container's own arity check is refused
+ * as disabled. Captured from redis-server 7.0.15:
  *
  * ```
  * CLUSTER INFO        -> -ERR This instance has cluster support disabled
@@ -316,14 +124,153 @@ export const readwriteCommand = defineCommand({
  * CLUSTER INFO extra  -> -ERR wrong number of arguments for 'cluster|info' command
  * ```
  */
-export const standaloneClusterCommand = defineCommand({
+export const clusterCommand = defineCommand({
   name: 'cluster',
   schema: clusterSchema,
   flags: ['admin'],
   introspection: clusterIntrospection,
   keys: () => [],
-  execute: () => {
-    throw errors.clusterSupportDisabled()
+  execute: (args, ctx) => {
+    const { clusterNode, clusterTopology: topology } = ctx.server
+    if (!clusterNode) {
+      throw errors.clusterSupportDisabled()
+    }
+    const localNodeId = clusterNode.id
+    const subcommand = asciiLowerCase(args.subcommand.toString())
+
+    switch (subcommand) {
+      case 'slots':
+        expectClusterRestLength(args.rest, 'cluster|slots')
+        return clusterSlots(topology, ctx.server.profile)
+      case 'shards':
+        expectClusterRestLength(args.rest, 'cluster|shards')
+        return clusterShards(ctx.server)
+      case 'nodes':
+        expectClusterRestLength(args.rest, 'cluster|nodes')
+        return clusterNodes(topology, localNodeId, ctx.server.clock.now())
+      case 'info':
+        expectClusterRestLength(args.rest, 'cluster|info')
+        return clusterInfo(topology, localNodeId, ctx.server.profile)
+      case 'myid':
+        expectClusterRestLength(args.rest, 'cluster|myid')
+        return RedisResult.create(
+          RedisValue.bulkString(Buffer.from(localNodeId)),
+        )
+      case 'myshardid':
+        // An unknown subcommand before Redis 7.2: lookup refuses it there,
+        // but not on 6.2.
+        if (ctx.server.profile.has('cluster.myshardid')) {
+          expectClusterRestLength(args.rest, 'cluster|myshardid')
+          return RedisResult.create(
+            RedisValue.bulkString(Buffer.from(topology.shardId(localNodeId))),
+          )
+        }
+        break
+      case 'keyslot':
+        expectSubcommandArgs(args.rest, 1, args.subcommand, ctx)
+        return RedisResult.create(RedisValue.integer(keyHashSlot(args.rest[0])))
+      case 'countkeysinslot': {
+        expectSubcommandArgs(args.rest, 1, args.subcommand, ctx)
+        const slot = parseInt64Token(args.rest[0])
+        if (slot < 0n || slot >= BigInt(REDIS_CLUSTER_SLOT_COUNT)) {
+          throw new RedisCommandError('Invalid slot')
+        }
+        return RedisResult.create(
+          RedisValue.integer(keysInSlot(ctx.db, Number(slot)).length),
+        )
+      }
+      case 'getkeysinslot': {
+        expectSubcommandArgs(args.rest, 2, args.subcommand, ctx)
+        const slot = parseInt64Token(args.rest[0])
+        const count = parseInt64Token(args.rest[1])
+        if (
+          slot < 0n ||
+          slot >= BigInt(REDIS_CLUSTER_SLOT_COUNT) ||
+          count < 0n
+        ) {
+          throw new RedisCommandError('Invalid slot or number of keys')
+        }
+        const keys = keysInSlot(ctx.db, Number(slot))
+        return RedisResult.create(
+          RedisValue.array(
+            keys
+              .slice(
+                0,
+                count > BigInt(keys.length) ? keys.length : Number(count),
+              )
+              .map(key => RedisValue.bulkString(Buffer.from(key))),
+          ),
+        )
+      }
+      case 'setslot':
+        if (args.rest.length < 2) {
+          throw subcommandSyntaxError(
+            'CLUSTER',
+            args.subcommand,
+            ctx.server.profile,
+          )
+        }
+        return clusterSetSlot(args.rest, topology, localNodeId, ctx.server)
+      case 'slot-stats':
+        if (ctx.server.profile.has('cluster.slot-stats')) {
+          return clusterSlotStats(args.subcommand, args.rest, ctx.server)
+        }
+        break
+      case 'flushslot':
+        if (ctx.server.profile.has('cluster.flushslot')) {
+          return clusterFlushSlot(args.subcommand, args.rest, ctx)
+        }
+        break
+      case 'migrateslots':
+        if (ctx.server.profile.has('cluster.migrateslots')) {
+          return migrateSlots(args.rest, localNodeId, ctx.server)
+        }
+        break
+      case 'getslotmigrations':
+        if (ctx.server.profile.has('cluster.migrateslots')) {
+          return getSlotMigrations(ctx.server)
+        }
+        break
+      case 'cancelslotmigrations':
+        if (ctx.server.profile.has('cluster.migrateslots')) {
+          return cancelSlotMigrations(ctx.server)
+        }
+        break
+      case 'replicate':
+        // REPLICATE <node-id>, the only form before Valkey 9.0, is not
+        // implemented.
+        if (
+          args.rest.length > 1 &&
+          ctx.server.profile.has('cluster.replicate-no-one')
+        ) {
+          return clusterReplicateNoOne(args.subcommand, args.rest, ctx.server)
+        }
+        break
+    }
+    throw unknownSubcommandError('CLUSTER', args.subcommand, ctx.server.profile)
+  },
+})
+
+/**
+ * ASKING: the client follows an `-ASK` redirect, so its next command may use
+ * a slot this node is importing. The flag lasts one command, or until EXEC
+ * when the client then opens MULTI (see `ClientSession.execute`). A script's
+ * own ASKING changes nothing: Redis copies the caller's flag onto the script
+ * client before every call. A standalone server refuses it, on every version.
+ */
+export const askingCommand = defineCommand({
+  name: 'asking',
+  schema: t.object({}),
+  flags: ['fast'],
+  keys: () => [],
+  execute: (_args, ctx) => {
+    if (!ctx.server.clusterEnabled) {
+      throw errors.clusterSupportDisabled()
+    }
+    if (!ctx.inScript) {
+      ctx.session.setClusterAsking(true)
+    }
+    return RedisResult.ok()
   },
 })
 
@@ -332,16 +279,19 @@ export const standaloneClusterCommand = defineCommand({
  * `cluster.standalone-readonly-allowed`). Accepting it only sets the flag a
  * cluster node's routing reads; standalone mode has no such routing.
  */
-export const standaloneReadonlyCommand = defineCommand({
+export const readonlyCommand = defineCommand({
   name: 'readonly',
   schema: t.object({}),
   flags: ['readonly', 'fast'],
   keys: () => [],
-  execute: (_args, ctx) => {
-    if (!ctx.server.profile.has('cluster.standalone-readonly-allowed')) {
+  execute: (_args, { server, session }) => {
+    if (
+      !server.clusterEnabled &&
+      !server.profile.has('cluster.standalone-readonly-allowed')
+    ) {
       throw errors.clusterSupportDisabled()
     }
-    ctx.session.setClusterReadOnly(true)
+    session.setClusterReadOnly(true)
     return RedisResult.ok()
   },
 })
@@ -350,40 +300,29 @@ export const standaloneReadonlyCommand = defineCommand({
  * Accepted on a standalone 6.2, refused from Redis 7.0 / Valkey 7.2 (see
  * `cluster.standalone-readwrite-refused`), accepted again from Valkey 8.0.
  */
-export const standaloneReadwriteCommand = defineCommand({
+export const readwriteCommand = defineCommand({
   name: 'readwrite',
   schema: t.object({}),
   flags: ['readonly', 'fast'],
   keys: () => [],
-  execute: (_args, ctx) => {
-    const profile = ctx.server.profile
+  execute: (_args, { server, session }) => {
     if (
-      profile.has('cluster.standalone-readwrite-refused') &&
-      !profile.has('cluster.standalone-readonly-allowed')
+      !server.clusterEnabled &&
+      server.profile.has('cluster.standalone-readwrite-refused') &&
+      !server.profile.has('cluster.standalone-readonly-allowed')
     ) {
       throw errors.clusterSupportDisabled()
     }
-    ctx.session.setClusterReadOnly(false)
+    session.setClusterReadOnly(false)
     return RedisResult.ok()
   },
 })
 
-/** ASKING on a standalone server: refused, on every version. */
-export const standaloneAskingCommand = defineCommand({
-  name: 'asking',
-  schema: t.object({}),
-  flags: ['fast'],
-  keys: () => [],
-  execute: () => {
-    throw errors.clusterSupportDisabled()
-  },
-})
-
-export const standaloneClusterCommands: readonly CommandDefinition[] = [
-  standaloneClusterCommand,
-  standaloneReadonlyCommand,
-  standaloneReadwriteCommand,
-  standaloneAskingCommand,
+export const clusterCommands: readonly CommandDefinition[] = [
+  clusterCommand,
+  readonlyCommand,
+  readwriteCommand,
+  askingCommand,
 ]
 
 /**

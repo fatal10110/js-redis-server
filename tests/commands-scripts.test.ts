@@ -8,7 +8,6 @@ import {
   RedisServerState,
   RedisValue,
   Resp2SessionAdapter,
-  createClusterPolicy,
   createRedisCommandExecutor,
 } from '../src/internal'
 import { createRedisSessionHarness as createSession } from './core-session-test-helpers'
@@ -809,10 +808,11 @@ function createClusterSession() {
       slots: [[8192, 16383]],
     },
   ])
-  const server = new RedisServerState({ clusterTopology: topology })
-  const executor = createRedisCommandExecutor({
-    policies: [createClusterPolicy({ localNodeId: 'local' })],
+  const server = new RedisServerState({
+    clusterTopology: topology,
+    clusterNodeId: 'local',
   })
+  const executor = createRedisCommandExecutor()
   const session = new ClientSession({ server, executor })
 
   return { server, executor, session, topology }

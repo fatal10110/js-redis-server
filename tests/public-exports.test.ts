@@ -6,16 +6,10 @@ import * as publicApi from '../src'
 import { CROSS_PROTOCOL_NAMES } from '../src/core/command-executor'
 
 describe('public exports', () => {
-  test('exports only the plural cluster command factory', () => {
-    assert.strictEqual('createClusterCommands' in coreApi, true)
-    assert.strictEqual('createClusterCommand' in coreApi, false)
-
-    assert.strictEqual('createClusterCommands' in commandApi, true)
-    assert.strictEqual('createClusterCommand' in commandApi, false)
-  })
-
-  test('command factories live on the core subpath, not the root barrel', () => {
-    assert.strictEqual('createClusterCommands' in publicApi, false)
+  test('command definitions live on the core subpath, not the root barrel', () => {
+    assert.strictEqual('clusterCommands' in commandApi, true)
+    assert.strictEqual('clusterCommands' in coreApi, true)
+    assert.strictEqual('clusterCommands' in publicApi, false)
   })
 
   test('every command definition is exported from core by name', () => {

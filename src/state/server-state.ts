@@ -2,6 +2,7 @@ import {
   keyHashSlot,
   RedisClusterTopology,
   type RedisClusterNode,
+  type RedisClusterNodeRole,
 } from './cluster-topology'
 import { AclLog } from './acl-log'
 import { AclUsers, type AclUser } from './acl-users'
@@ -37,7 +38,10 @@ import {
 
 export type RedisServerStateOptions = {
   databaseCount?: number
+  /** The cluster this server is a node of; it needs `clusterNodeId`. */
   clusterTopology?: RedisClusterTopology
+  /** Which node of `clusterTopology` this server is. */
+  clusterNodeId?: string
   monitorFeed?: RedisMonitorFeed
   pubsubBroker?: RedisPubSubBroker
   scriptCache?: RedisScriptCache
@@ -198,8 +202,9 @@ export class RedisServerState {
    * a field of their own here; one that is missing has its default.
    */
   readonly configValues = new Map<string, string>()
-  /** This server's node id, and the state of every node of its cluster. */
-  private clusterNodeId?: string
+  /** This server's node id in {@link clusterTopology}; none on a standalone one. */
+  private readonly clusterNodeId?: string
+  /** The state of every node of this server's cluster, by node id. */
   private clusterNodeStates: ReadonlyMap<string, RedisServerState> = new Map()
   /** The other nodes of this server's cluster; none on a standalone server. */
   private clusterPeers: readonly RedisServerState[] = []
@@ -266,6 +271,15 @@ export class RedisServerState {
       options?.pubsubBroker ?? new RedisPubSubBroker(this.profile)
     this.clusterTopology =
       options?.clusterTopology ?? new RedisClusterTopology()
+    this.clusterNodeId = options?.clusterNodeId
+    if (this.clusterEnabled && this.clusterNodeId === undefined) {
+      throw new Error('clusterTopology needs the clusterNodeId of this server')
+    }
+    if (this.clusterNodeId !== undefined && !this.clusterNode) {
+      throw new Error(
+        `clusterNodeId ${this.clusterNodeId} is not in clusterTopology`,
+      )
+    }
 
     // Bridge every database's mutation bus to the Pub/Sub broker so key
     // mutations surface as Redis keyspace/keyevent notifications. The bridge is
@@ -321,8 +335,7 @@ export class RedisServerState {
   static connectClusterNodes(
     nodes: ReadonlyMap<string, RedisServerState>,
   ): void {
-    for (const [id, node] of nodes) {
-      node.clusterNodeId = id
+    for (const node of nodes.values()) {
       node.clusterNodeStates = nodes
       node.clusterPeers = [...nodes.values()].filter(peer => peer !== node)
     }
@@ -384,6 +397,14 @@ export class RedisServerState {
     return this.clusterNodeId === undefined
       ? undefined
       : this.clusterTopology.getNode(this.clusterNodeId)
+  }
+
+  /**
+   * This server's role in its cluster, read live: CLUSTER REPLICATE NO ONE
+   * changes it. A standalone server is a master.
+   */
+  get nodeRole(): RedisClusterNodeRole {
+    return this.clusterNode?.role ?? 'master'
   }
 
   /** The state of a node of this server's cluster. */

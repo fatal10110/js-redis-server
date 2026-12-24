@@ -7,7 +7,6 @@ import {
   RedisResult,
   RedisServerState,
   RedisValue,
-  createClusterPolicy,
   createRedisCommandExecutor,
 } from '../src/internal'
 import {
@@ -305,10 +304,11 @@ describe('shebang scripts (#536)', () => {
         slots: [[0, 16383]],
       },
     ])
-    const server = new RedisServerState({ clusterTopology: topology })
-    const executor = createRedisCommandExecutor({
-      policies: [createClusterPolicy({ localNodeId: 'local' })],
+    const server = new RedisServerState({
+      clusterTopology: topology,
+      clusterNodeId: 'local',
     })
+    const executor = createRedisCommandExecutor()
     const cluster = new ClientSession({ server, executor })
     const refused =
       "ERR Can not run script on cluster, 'no-cluster' flag is set."
@@ -364,10 +364,11 @@ describe('shebang scripts (#536)', () => {
         slots: [[0, 16383]],
       },
     ])
-    const server = new RedisServerState({ clusterTopology: topology })
-    const executor = createRedisCommandExecutor({
-      policies: [createClusterPolicy({ localNodeId: 'local' })],
+    const server = new RedisServerState({
+      clusterTopology: topology,
+      clusterNodeId: 'local',
     })
+    const executor = createRedisCommandExecutor()
     const cluster = new ClientSession({ server, executor })
     const run = (script: string, ...args: string[]) =>
       cluster.execute(
