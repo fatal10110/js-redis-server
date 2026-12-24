@@ -3,5 +3,28 @@
     "allow": [
       "Bash(gh api -X PUT repos/fatal10110/js-redis-server/pulls/*/merge *)"
     ]
+  },
+  "enabledPlugins": {
+    "design@synced": false,
+    "cowork-plugin-management@synced": false
+  },
+  "skillOverrides": {
+    "session-start-hook": "off",
+    "anthropic-skills:android-widget-builder": "off",
+    "anthropic-skills:artifact-emulator": "off",
+    "anthropic-skills:built-in-browser": "off",
+    "anthropic-skills:chrome-browser": "off",
+    "anthropic-skills:computer-use": "off",
+    "anthropic-skills:deep-research": "off",
+    "anthropic-skills:docs": "off",
+    "anthropic-skills:docx": "off",
+    "anthropic-skills:google-workspace": "off",
+    "anthropic-skills:import-memory": "off",
+    "anthropic-skills:iphone-widget-builder": "off",
+    "anthropic-skills:morning": "off",
+    "anthropic-skills:pdf": "off",
+    "anthropic-skills:pptx": "off",
+    "anthropic-skills:skill-creator": "off",
+    "anthropic-skills:xlsx": "off"
   }
 }
