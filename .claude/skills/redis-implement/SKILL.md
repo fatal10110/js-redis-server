@@ -70,17 +70,14 @@ or blow up, and never trade parity for them.
   probes use `keyInAnotherSlot`.
 - Prove each new integration test both ways: red on the mock before the fix, green on the mock
   after it, and green against the real server of each profile it covers:
-  `probe.py up -p <profiles>` prints ports; then
-  `TEST_BACKEND=real REDIS_STANDALONE_ONLY=1 REDIS_COMPAT=<profile> REDIS_STANDALONE_PORT=<port> node --import tsx --no-warnings --test-timeout 60000 --test <file>`
-  (standalone files; `needsCluster` tests skip, and cluster suites run against real 8.0 only, in
-  CI). An AUTH suite also needs `REDIS_STANDALONE_AUTH_PORT`: the port of a
-  `probe.py up --args '--requirepass testpass'` container.
+  `heavy.sh python3 scripts/agent-tools/profile_tests.py --real [-p <profiles>] <files>`. It
+  starts plain and requirepass servers of its own and removes them. `needsCluster` tests skip
+  there: cluster suites run against real 8.0 only, in CI.
 - Containers you start, you remove: a `probe.py run/up` with `--args` or `PROFILE@TAG` starts
   one-off containers of your own (owner: your worktree's name) and prints the
   `probe.py down -p ... --args ... --owner ...` line that removes them; run it once you are done
   with them and before you return. Leave the shared default containers (pinned versions, no
-  `--args`) running. Run `probe.py up` again right before each real-server test run, so the
-  container counts as in use.
+  `--args`) running.
 - A test fixed by your change that is listed in `tests-integration/socketless/known-gaps.ts` must
   leave that list (the list is strict).
 - Put new tests in new or small files where you can, to avoid conflicts with other lanes.
@@ -101,11 +98,17 @@ profile, so a wrong expectation fails there: find it locally first.
 
 ## 5. Document and open the PR
 
-- Never edit `CHANGELOG.md`, whatever its introduction says: only the release PR does, from the
-  merged PRs. The PR's Summary is its source, so name every user-visible change there (what now
-  matches real Redis, per version) and mark breaking ones as CONTRIBUTING.md says. New commands go in
-  `docs/COMMANDS.md`; structural changes in docs/ARCHITECTURE.md; test-harness changes in
-  docs/TESTING.md / docs/TEST-INTEGRATION.md.
+- Never edit `CHANGELOG.md`: only the release PR does, from the merged PRs. The PR's
+  Summary is its source, so name every user-visible change there (what now matches real Redis, per
+  version) and mark breaking ones as CONTRIBUTING.md says.
+- Update the page that describes what you changed:
+  - `docs/COMMANDS.md`: a new command or option, and a "Differences from real Redis" entry your
+    fix closes or narrows;
+  - `docs/PROFILE-DIFFERENCES.md`: behavior that differs between profiles;
+  - `docs/API.md`: exported functions, options and the CLI; `docs/TESTING.md`: the test mock;
+    `docs/SOCKETLESS-MOCKS.md`: the client mocks and their known gaps;
+  - `docs/ARCHITECTURE.md`: structure; `docs/TEST-INTEGRATION.md`: the test harness.
+  Keep their style: short entries in plain English that say what a user sees, no history of the fix.
 - Commit message: `fix: <what now matches> (#n, #m)` (or `feat:` / `refactor:` / `test:` /
   `docs:`), a body explaining the behavior per version and how it was verified, then a blank line
   and the Co-Authored-By trailer (a lane's instructions name it).

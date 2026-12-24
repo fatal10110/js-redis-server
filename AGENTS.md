@@ -292,7 +292,7 @@ Multi-PR work runs on the [lanewright](https://github.com/fatal10110/lanewright)
 - [.claude/settings.json](.claude/settings.json): allows the merge call lanewright's merge agent makes for PRs that passed review and CI
 - [scripts/agent-tools/](scripts/agent-tools/): `probe.py` (exact replies of real servers per profile, needs docker), `look.py` (batched code and server-source lookups), `heavy.sh` (at most two heavy local commands at a time), `profile_tests.py` (test files once per profile, several profiles at a time, on the mock or real servers). After changing them, run `python3 -m unittest scripts/agent-tools/test_agent_tools.py`
 
-After changing the profile or a prompt, resolve it with `node <plugin>/cli/lw.mjs profile --file .lanewright/profile.json`; it reports any error.
+After changing the profile or a prompt, resolve it with `node <plugin>/cli/lw.mjs profile --file .lanewright/profile.json`; it reports any error. With `--write` it replaces the saved copy in the state directory, so add settings that only that copy has (`pricing`, which names models) again afterwards.
 
 ### Planning lanes
 

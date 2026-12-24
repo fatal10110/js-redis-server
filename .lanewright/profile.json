@@ -52,6 +52,10 @@
   "prFooter": "🤖 Generated with [Claude Code](https://claude.com/claude-code)",
   "waitSecs": 240,
   "metrics": true,
+  "metricsCommands": {
+    "heavy": "heavy\\.sh ",
+    "probe": "probe\\.py (run|up)"
+  },
   "text": {
     "checks": "@prompts/checks.md",
     "env": "@prompts/env.md",
