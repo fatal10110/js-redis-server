@@ -63,6 +63,7 @@ export class MockInspector {
   private readonly recorded: RecordedCommand[] | undefined
   private listeners: readonly { notify: CommandListener }[] = []
   private waits: readonly BlockWait[] = []
+  private closed = false
 
   constructor(
     private readonly servers: readonly RedisServerState[],
@@ -133,7 +134,8 @@ export class MockInspector {
   waitForBlocked(key: string | Buffer): Promise<void> {
     const blocked = new Promise<void>((resolve, reject) => {
       const wait = { key: Buffer.from(key), resolve, reject }
-      this.setWaits([...this.waits, wait])
+      if (this.closed) rejectClosed(wait)
+      else this.setWaits([...this.waits, wait])
     })
     // A test may be over, and its mock closed, before it awaits this.
     blocked.catch(() => {})
@@ -148,13 +150,17 @@ export class MockInspector {
     if (this.recorded) this.recorded.length = 0
   }
 
-  /** The mock closes: no client will block any more. */
+  /** The mock closes: no client will block until it is started again. */
   close(): void {
     const { waits } = this
+    this.closed = true
     this.setWaits([])
-    for (const { key, reject } of waits) {
-      reject(new Error(`The mock closed before a client blocked on '${key}'`))
-    }
+    waits.forEach(rejectClosed)
+  }
+
+  /** The mock starts again. */
+  reopen(): void {
+    this.closed = false
   }
 
   private updateCommandHook(): void {
@@ -215,6 +221,10 @@ export class MockInspector {
   ): Promise<void> {
     return server.runInTurn(() => read(server.getConnectedClients()))
   }
+}
+
+function rejectClosed({ key, reject }: BlockWait): void {
+  reject(new Error(`The mock closed before a client blocked on '${key}'`))
 }
 
 function describeClient(

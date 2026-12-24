@@ -289,14 +289,15 @@ export interface RedisMock {
   blockedClients(): Promise<BlockedClient[]>
   /**
    * The keys under `WATCH` now, one entry per client and key, on every node.
-   * Once a watched key changes, its client watches nothing any more: its `EXEC`
-   * is bound to fail.
+   * A write to a watched key ends all watches of its client, whose `EXEC` is
+   * bound to fail. {@link RedisMock.flush}, `FLUSHALL`, `FLUSHDB` and `SWAPDB`
+   * make the `EXEC` fail too, but the client keeps its watches until then.
    */
   watchedKeys(): WatchedKey[]
   /**
    * Resolves once a client is blocked on `key`, in any database: at once when
    * one is already. Write to the key after it, and the client is served.
-   * Rejects when the mock is closed before that.
+   * Rejects when the mock is closed, or closes before that.
    *
    * @example
    * const job = consumer.blpop('jobs', 0)
@@ -353,10 +354,9 @@ export async function createRedisMock(
         backend,
         options,
         () => cluster.nodes.map(({ host, port }) => ({ host, port })),
-        () => cluster.close(),
+        cluster,
       ),
       disconnectClients: () => cluster.disconnectClients(),
-      restart: () => cluster.restart(),
       nodes: cluster.nodes,
     }
   }
@@ -364,14 +364,11 @@ export async function createRedisMock(
   const { host, state, server } = await listenStandalone(backend, options)
   return {
     // `state.port`, not the one at startup: CONFIG SET port moves the listener.
-    ...mockFacade(
-      backend,
-      options,
-      () => [{ host, port: state.port }],
-      () => server.close(),
-    ),
+    ...mockFacade(backend, options, () => [{ host, port: state.port }], {
+      restart: () => server.restart(() => backend.forgetProcessState()),
+      close: () => server.close(),
+    }),
     disconnectClients: () => server.disconnectClients(),
-    restart: () => server.restart(() => backend.forgetProcessState()),
     state,
   }
 }
@@ -384,8 +381,8 @@ function mockFacade(
   backend: Backend,
   { recordCommands = false }: CreateRedisMockOptions,
   addresses: () => RedisAddress[],
-  close: () => Promise<void>,
-): Omit<RedisMock, 'disconnectClients' | 'restart' | 'state' | 'nodes'> {
+  listener: Pick<RedisMock, 'restart' | 'close'>,
+): Omit<RedisMock, 'disconnectClients' | 'state' | 'nodes'> {
   const [{ host, port }] = addresses()
   // The nodes of a cluster share one executor.
   const { executor } = backend.nodes[0]
@@ -416,9 +413,19 @@ function mockFacade(
     blockedClients: () => inspector.blockedClients(),
     watchedKeys: () => inspector.watchedKeys(),
     waitForBlocked: key => inspector.waitForBlocked(key),
+    restart: async () => {
+      inspector.reopen()
+      try {
+        await listener.restart()
+      } catch (err) {
+        // A restart that fails leaves the mock closed.
+        inspector.close()
+        throw err
+      }
+    },
     close: () => {
       inspector.close()
-      return close()
+      return listener.close()
     },
   }
 }

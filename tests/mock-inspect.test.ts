@@ -1,6 +1,6 @@
 import { describe, test, type TestContext } from 'node:test'
 import assert from 'node:assert'
-import { connect, type Socket } from 'node:net'
+import { connect, createServer, type Socket } from 'node:net'
 import { once } from 'node:events'
 import { Redis } from 'ioredis'
 import {
@@ -331,6 +331,32 @@ for (const [name, options] of Object.entries(targets)) {
       assert.deepStrictEqual(await mock.blockedClients(), [])
     })
 
+    test('rejects on a closed mock, until it is started again', async t => {
+      const mock = await startMock(t, options)
+      const closed = /The mock closed before a client blocked on '\{b\}jobs'/
+      await mock.close()
+      await assert.rejects(mock.waitForBlocked('{b}jobs'), closed)
+
+      await mock.restart()
+      const consumer = await openClient(t, mock.port)
+      consumer.write(commandFrame('BLPOP', '{b}jobs', '0'))
+      await mock.waitForBlocked('{b}jobs')
+    })
+
+    test('rejects when a restart fails', async t => {
+      const mock = await startMock(t, options)
+      await mock.close()
+      const occupant = createServer()
+      t.after(() => occupant.close())
+      occupant.listen(mock.port, '127.0.0.1')
+      await once(occupant, 'listening')
+
+      const restart = mock.restart()
+      const wait = mock.waitForBlocked('{b}jobs')
+      await assert.rejects(restart, { code: 'EADDRINUSE' })
+      await assert.rejects(wait, /The mock closed/)
+    })
+
     test('blockedClients() has a client in WAIT, without keys', async t => {
       const mock = await startMock(t, options)
       const client = await openClient(t, mock.port)
@@ -371,6 +397,20 @@ for (const [name, options] of Object.entries(targets)) {
       await call(second, 'SET', '{b}l', 'v') // `first` watches nothing now
       assert.deepStrictEqual(watched(), [['second', 0, '{b}k']])
       await call(second, 'UNWATCH')
+      assert.deepStrictEqual(watched(), [])
+    })
+
+    test('keeps the keys a flush removes until EXEC', async t => {
+      const mock = await startMock(t, options)
+      const client = await openClient(t, mock.port)
+      const watched = () => mock.watchedKeys().map(({ key }) => key)
+
+      await call(client, 'SET', '{b}k', 'v')
+      await call(client, 'WATCH', '{b}k')
+      await mock.flush()
+      assert.deepStrictEqual(watched(), ['{b}k'])
+      await call(client, 'MULTI')
+      assert.strictEqual(await call(client, 'EXEC'), '*-1\r\n')
       assert.deepStrictEqual(watched(), [])
     })
   })

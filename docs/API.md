@@ -599,8 +599,8 @@ await client.get('greeting') // GET greeting
 stop()
 ```
 
-An error that the listener throws is an uncaught exception, which fails the test;
-the command still runs.
+`reset()` keeps the listeners. An error that a listener throws is an uncaught
+exception, which fails the test; the command still runs.
 
 #### Waiting for blocked clients
 
@@ -615,16 +615,17 @@ assert.deepStrictEqual(await job, ['jobs', 'a'])
 ```
 
 It resolves at once if a client is blocked on the key already. It looks at every
-node and every database, and has no timeout of its own. A wait still pending
-when the mock is closed rejects; `restart()` does not end it.
+node and every database, and has no timeout of its own. It rejects when the mock
+is closed, or closes while it waits; `restart()` does not end it.
 
 - `await mock.blockedClients()` lists the clients that are blocked now, each with
   `command`, `keys`, `database` and `client` (as above). `keys` is empty for
   `WAIT` and `WAITAOF`.
 - `mock.watchedKeys()` lists the keys under `WATCH`, one entry per client and key,
-  each with `key`, `database` and `client`. Once a watched key changes, its
-  client is off the list: the server drops all its watches, as its `EXEC` can only
-  fail.
+  each with `key`, `database` and `client`. A write to a watched key takes its
+  client off the list: the server drops all its watches, as its `EXEC` can only
+  fail. After `mock.flush()`, `FLUSHALL`, `FLUSHDB` or `SWAPDB` the `EXEC` fails
+  too, but the client stays on the list until then.
 
 A blocking command in `MULTI` or in a script does not block, and `CLIENT PAUSE`
 holds a client without blocking it on a key: neither counts.
