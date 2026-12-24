@@ -39,7 +39,10 @@ export type AclCall = Pick<CommandPlan, 'definition' | 'rawArgs' | 'keys'>
 export type AclDenial = {
   readonly user: string
   readonly kind: 'command' | 'key' | 'channel'
-  /** The command, from 7.0 as `container|subcommand`. */
+  /**
+   * The command as a refusal names it: from 7.0 as `container|subcommand`, a
+   * module's as the module registered it (`VADD`).
+   */
   readonly command: string
   /** The key or channel that was refused. */
   readonly target?: Buffer
@@ -88,7 +91,23 @@ export function aclDenial(
       worst = refusal
     }
   }
-  return worst && { user: user.name, command, ...worst }
+  return (
+    worst && {
+      user: user.name,
+      command: refusedName(call.definition, command),
+      ...worst,
+    }
+  )
+}
+
+/** Rules match the lowercase `command`; a refusal has the table's spelling. */
+function refusedName(
+  definition: AclCall['definition'],
+  command: string,
+): string {
+  return command === definition.name
+    ? (definition.introspection?.name ?? command)
+    : command
 }
 
 function selectorRefusal(
