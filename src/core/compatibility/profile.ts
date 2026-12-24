@@ -307,6 +307,23 @@ export type FeatureId =
   | 'cluster.replica-open-slots'
   | 'signal.events-first'
   | 'signal.hash-ttl-events-first'
+  | 'help.debug-reload-flush'
+  | 'help.debug-redis82-text'
+  | 'help.debug-redis84-text'
+  | 'help.debug-redis86-text'
+  | 'help.debug-redis88-text'
+  | 'help.debug-redis810-text'
+  | 'help.debug-redis812-text'
+  | 'help.debug-valkey91-text'
+  | 'help.debug-valkey92-text'
+  | 'help.debug-cluster-publish-limit'
+  | 'help.debug-force-tls-write-error'
+  | 'help.debug-sweep-tracking'
+  | 'help.debug-sweep-tracking-two-lines'
+  | 'help.debug-pause-before-psync'
+  | 'help.debug-protect-client'
+  | 'help.debug-force-free-primary'
+  | 'help.debug-set-close-after-reply'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor
