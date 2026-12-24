@@ -596,13 +596,15 @@ export class RedisServerState {
 
   /**
    * Flushes keyspace data only. Redis script cache is server-wide state and
-   * remains intact until SCRIPT FLUSH.
+   * remains intact until SCRIPT FLUSH. `flushall`: for the command, which the
+   * replicas run as well.
    */
-  flushAllDatabases(): void {
+  flushAllDatabases(flushall = false): void {
     // One flush signal for the whole server, as real Redis gives FLUSHALL.
     this.clientTracking.coalesceFlush(undefined, false, () => {
+      const last = this.databases.at(-1)
       for (const database of this.databases) {
-        database.flush()
+        database.flush(flushall && database === last)
       }
     })
   }

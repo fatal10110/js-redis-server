@@ -17,7 +17,7 @@ import type {
 import type { KeyspaceMutationTracker } from './keyspace'
 import {
   DEFAULT_HASH_ENCODING_RULES,
-  firstHashFieldExpiry,
+  deleteHashField,
   placeHashField,
   prepareHashForAdd,
   prepareHashForFieldTtl,
@@ -81,9 +81,17 @@ import { deleteZsetMember } from './zset-order'
 // the rest (XACK, XREADGROUP, XCLAIM, XAUTOCLAIM) call markPropagated(), since
 // real Redis still propagates them to its replicas.
 
+/** What a command that sets, clears or expires field TTLs has done so far. */
+type TtlUpdate = {
+  /** The earliest deadline it replaced, removed or set. */
+  touched?: Int64
+  /** Whether it gave a field a deadline. */
+  changed?: boolean
+}
+
 export class TrackedHashData {
   /** Set while {@link updateFieldTtls} runs. */
-  private ttlUpdate?: { touched?: Int64 }
+  private ttlUpdate?: TtlUpdate
 
   /**
    * @param onFieldExpiry told every field deadline this write sets, so the
@@ -104,6 +112,20 @@ export class TrackedHashData {
     this.tracker.announceOnReplica(...events)
   }
 
+  /** Changes the hash here and, under their own rules, on the replicas. */
+  private change(
+    rules: HashEncodingRules,
+    step: (hash: RedisHashData, rules: HashEncodingRules) => void,
+  ): void {
+    this.tracker.record((value, own) => step(value as RedisHashData, own.hash))
+    step(this.hash, rules)
+  }
+
+  /** The replicas get every deletion of a field as an HDEL. */
+  private recordDeletion(id: string): void {
+    this.tracker.record(value => deleteHashField(value as RedisHashData, id))
+  }
+
   get size(): number {
     this.deleteExpiredFields()
     return this.hash.fields.size
@@ -118,6 +140,7 @@ export class TrackedHashData {
 
     if (isHashFieldExpired(entry, this.clock.now())) {
       this.hash.fields.delete(id)
+      this.recordDeletion(id)
       this.tracker.markChanged()
       return undefined
     }
@@ -137,7 +160,19 @@ export class TrackedHashData {
     pairs: readonly { field: Buffer; value: Buffer }[],
     rules: HashEncodingRules = DEFAULT_HASH_ENCODING_RULES,
   ): void {
-    prepareHashForAdd(this.hash, pairs, rules)
+    this.change(rules, (hash, own) => prepareHashForAdd(hash, pairs, own))
+  }
+
+  /**
+   * {@link prepareForAdd} on the replicas alone: they get HINCRBYFLOAT as the
+   * HSET of its result, which checks lengths that 6.2's HINCRBYFLOAT does not.
+   */
+  prepareReplicasForAdd(
+    pairs: readonly { field: Buffer; value: Buffer }[],
+  ): void {
+    this.tracker.record((value, own) =>
+      prepareHashForAdd(value as RedisHashData, pairs, own.hash),
+    )
   }
 
   setField(
@@ -151,9 +186,11 @@ export class TrackedHashData {
     const expiresAt = options.keepTtl ? existing?.expiresAt : undefined
     const ttlChanged = existing?.expiresAt !== expiresAt
 
-    const entry = { field, value, expiresAt }
-    writeHashField(this.hash, entry, rules)
-    if (ttlChanged) placeHashField(this.hash, entry)
+    this.change(rules, (hash, own) => {
+      const entry = { field, value, expiresAt }
+      writeHashField(hash, entry, own)
+      if (ttlChanged) placeHashField(hash, entry)
+    })
     if (expiresAt !== undefined) this.onFieldExpiry(expiresAt)
     if (options.forceDirty || valueChanged || ttlChanged) {
       this.tracker.markChanged()
@@ -180,39 +217,46 @@ export class TrackedHashData {
       return false
     }
 
-    const deleted = this.hash.fields.delete(field.toString('hex'))
-    if (deleted) {
+    const id = field.toString('hex')
+    this.recordDeletion(id)
+    if (this.ttlUpdate) {
+      this.hash.fields.delete(id)
       if (existing.expiresAt !== undefined) {
-        if (this.ttlUpdate) {
-          this.touchDeadline(existing.expiresAt)
-        } else if (firstHashFieldExpiry(this.hash) === undefined) {
-          // HDEL and HGETDEL unregister a listpackex with its last field TTL.
-          delete this.hash.minExpire
-        }
+        this.touchDeadline(existing.expiresAt)
       }
-      this.tracker.markChanged()
+    } else {
+      deleteHashField(this.hash, id)
     }
-    return deleted
+    this.tracker.markChanged()
+    return true
   }
 
   /**
    * Runs `update`, the part of a command that sets, clears or expires field
    * TTLs, between what `hashTypeSetExInit()` and `hashTypeSetExDone()` do to a
    * Redis 7.4+ hash. The first makes a listpack a listpackex even when `update`
-   * then changes nothing, which is neither announced nor seen by WATCH (#734).
+   * then changes nothing, which is neither announced nor seen by WATCH (#734),
+   * nor known to the replicas. A time already past reaches those as HDEL.
    */
   updateFieldTtls<TResult>(
     rules: HashEncodingRules,
     update: () => TResult,
   ): TResult {
     prepareHashForFieldTtl(this.hash, rules)
-    const ttlUpdate: { touched?: Int64 } = {}
+    const ttlUpdate: TtlUpdate = {}
     this.ttlUpdate = ttlUpdate
     try {
       return update()
     } finally {
       this.ttlUpdate = undefined
-      settleHashMinExpire(this.hash, ttlUpdate.touched, this.clock.now())
+      const { touched, changed } = ttlUpdate
+      const now = this.clock.now()
+      settleHashMinExpire(this.hash, touched, now)
+      if (changed) {
+        this.tracker.record(value =>
+          settleHashMinExpire(value as RedisHashData, touched, now),
+        )
+      }
     }
   }
 
@@ -241,11 +285,14 @@ export class TrackedHashData {
       return false
     }
 
-    if (rules.fieldTtlHashtable) this.hash.encoding = 'hashtable'
     if (entry.expiresAt !== undefined) this.touchDeadline(entry.expiresAt)
     this.touchDeadline(expiresAt)
-    entry.expiresAt = expiresAt
-    placeHashField(this.hash, entry)
+    this.ttlUpdate.changed = true
+    this.change(rules, (hash, own) => {
+      prepareHashForFieldTtl(hash, own)
+      if (own.fieldTtlHashtable) hash.encoding = 'hashtable'
+      placeWithDeadline(hash, field, expiresAt)
+    })
     this.onFieldExpiry(expiresAt)
     this.tracker.markChanged()
     return true
@@ -257,8 +304,9 @@ export class TrackedHashData {
       return false
     }
 
-    delete entry.expiresAt
-    placeHashField(this.hash, entry)
+    this.change(DEFAULT_HASH_ENCODING_RULES, hash =>
+      placeWithDeadline(hash, field, undefined),
+    )
     this.tracker.markChanged()
     return true
   }
@@ -277,6 +325,7 @@ export class TrackedHashData {
     for (const [id, entry] of this.hash.fields) {
       if (isHashFieldExpired(entry, now)) {
         this.hash.fields.delete(id)
+        this.recordDeletion(id)
         deleted = true
       }
     }
@@ -285,6 +334,20 @@ export class TrackedHashData {
       this.tracker.markChanged()
     }
   }
+}
+
+/** Gives a field of the hash a deadline, or takes it away. */
+function placeWithDeadline(
+  hash: RedisHashData,
+  field: Buffer,
+  expiresAt: Int64 | undefined,
+): void {
+  const entry = hash.fields.get(field.toString('hex'))
+  if (!entry) return
+
+  if (expiresAt === undefined) delete entry.expiresAt
+  else entry.expiresAt = expiresAt
+  placeHashField(hash, entry)
 }
 
 function isHashFieldExpired(field: RedisHashField, now: number): boolean {
@@ -297,6 +360,17 @@ export class TrackedListData {
     private readonly tracker: KeyspaceMutationTracker,
   ) {}
 
+  /** Changes the list here and, under their own rules, on the replicas. */
+  private change<TResult>(
+    rules: ListEncodingRules,
+    step: (list: RedisListData, rules: ListEncodingRules) => TResult,
+  ): TResult {
+    this.tracker.record((value, own) => {
+      step(value as RedisListData, own.list)
+    })
+    return step(this.list, rules)
+  }
+
   get length(): number {
     return this.list.values.length
   }
@@ -305,11 +379,13 @@ export class TrackedListData {
     values: readonly Buffer[],
     rules: ListEncodingRules = DEFAULT_LIST_ENCODING_RULES,
   ): number {
-    prepareListForAdd(this.list, values, rules)
-    for (const value of values) {
-      recordListPush(this.list, value, 'left', rules)
-      this.list.values.unshift(value)
-    }
+    this.change(rules, (list, own) => {
+      prepareListForAdd(list, values, own)
+      for (const value of values) {
+        recordListPush(list, value, 'left', own)
+        list.values.unshift(value)
+      }
+    })
     this.tracker.markChanged()
     return this.list.values.length
   }
@@ -318,11 +394,13 @@ export class TrackedListData {
     values: readonly Buffer[],
     rules: ListEncodingRules = DEFAULT_LIST_ENCODING_RULES,
   ): number {
-    prepareListForAdd(this.list, values, rules)
-    for (const value of values) {
-      recordListPush(this.list, value, 'right', rules)
-      this.list.values.push(value)
-    }
+    this.change(rules, (list, own) => {
+      prepareListForAdd(list, values, own)
+      for (const value of values) {
+        recordListPush(list, value, 'right', own)
+        list.values.push(value)
+      }
+    })
     this.tracker.markChanged()
     return this.list.values.length
   }
@@ -346,7 +424,7 @@ export class TrackedListData {
       values.reverse()
     }
     if (values.length > 0) {
-      shrinkList(this.list, rules)
+      this.shrink(rules)
       this.tracker.markChanged()
     }
     return values
@@ -365,7 +443,7 @@ export class TrackedListData {
     const moved = this.removeRange(at, 1, rules)
     if (to === 'left') this.pushLeft(moved, rules)
     else this.pushRight(moved, rules)
-    shrinkList(this.list, rules)
+    this.shrink(rules)
   }
 
   /** Announces a change made already, as another command's event. */
@@ -373,13 +451,19 @@ export class TrackedListData {
     this.tracker.markChanged()
   }
 
+  private shrink(rules: ListEncodingRules): void {
+    this.change(rules, shrinkList)
+  }
+
   private removeRange(
     start: number,
     count: number,
     rules: ListEncodingRules,
   ): Buffer[] {
-    recordListRemoval(this.list, start, count, rules)
-    return this.list.values.splice(start, count)
+    return this.change(rules, (list, own) => {
+      recordListRemoval(list, start, count, own)
+      return list.values.splice(start, count)
+    })
   }
 
   /** Replaces an element; false if there is none at `index`. */
@@ -388,12 +472,14 @@ export class TrackedListData {
     value: Buffer,
     rules: ListEncodingRules = DEFAULT_LIST_ENCODING_RULES,
   ): boolean {
-    prepareListForAdd(this.list, [value], rules)
+    this.change(rules, (list, own) => prepareListForAdd(list, [value], own))
     if (index < 0 || index >= this.list.values.length) return false
 
-    recordListReplace(this.list, index, value, rules)
-    this.list.values[index] = value
-    shrinkList(this.list, rules)
+    this.change(rules, (list, own) => {
+      recordListReplace(list, index, value, own)
+      list.values[index] = value
+      shrinkList(list, own)
+    })
     this.tracker.markChanged()
     return true
   }
@@ -404,16 +490,17 @@ export class TrackedListData {
     position: 'before' | 'after',
     rules: ListEncodingRules = DEFAULT_LIST_ENCODING_RULES,
   ): number {
-    prepareListForAdd(this.list, [element], rules)
+    this.change(rules, (list, own) => prepareListForAdd(list, [element], own))
     const pivotIndex = this.list.values.findIndex(value => value.equals(pivot))
     if (pivotIndex === -1) {
       return -1
     }
 
     const after = position === 'after'
-    recordListInsert(this.list, pivotIndex, element, after, rules)
-    const insertIndex = after ? pivotIndex + 1 : pivotIndex
-    this.list.values.splice(insertIndex, 0, element)
+    this.change(rules, (list, own) => {
+      recordListInsert(list, pivotIndex, element, after, own)
+      list.values.splice(after ? pivotIndex + 1 : pivotIndex, 0, element)
+    })
     this.tracker.markChanged()
     return this.list.values.length
   }
@@ -456,7 +543,7 @@ export class TrackedListData {
     }
 
     if (removed > 0) {
-      shrinkList(this.list, rules)
+      this.shrink(rules)
       this.tracker.markChanged()
     }
     return removed
@@ -477,7 +564,7 @@ export class TrackedListData {
       const kept = Math.min(stop + 1, originalLength)
       this.removeRange(kept, originalLength - kept, rules)
       this.removeRange(0, start, rules)
-      shrinkList(this.list, rules)
+      this.shrink(rules)
     }
     if (options.forceDirty || changed) {
       this.tracker.markChanged()
@@ -495,6 +582,17 @@ export class TrackedSetData {
   /** See {@link KeyspaceMutationTracker.announceOnReplica}. */
   announceOnReplica(...events: string[]): void {
     this.tracker.announceOnReplica(...events)
+  }
+
+  /** Changes the set here and, under their own rules, on the replicas. */
+  private change<TResult>(
+    rules: SetEncodingRules,
+    step: (set: RedisSetData, rules: SetEncodingRules) => TResult,
+  ): TResult {
+    this.tracker.record((value, own) => {
+      step(value as RedisSetData, own.set)
+    })
+    return step(this.set, rules)
   }
 
   get size(): number {
@@ -518,31 +616,33 @@ export class TrackedSetData {
     sizeHint: number,
     rules: SetEncodingRules = DEFAULT_SET_ENCODING_RULES,
   ): void {
-    prepareSetForAdd(this.set, first, sizeHint, rules)
+    this.change(rules, (set, own) =>
+      prepareSetForAdd(set, first, sizeHint, own),
+    )
   }
 
   addMember(
     member: Buffer,
     rules: SetEncodingRules = DEFAULT_SET_ENCODING_RULES,
   ): boolean {
-    if (!addSetMember(this.set, member, rules)) {
+    if (this.set.members.has(member.toString('hex'))) {
       return false
     }
+    this.change(rules, (set, own) => addSetMember(set, member, own))
     this.tracker.markChanged()
     return true
   }
 
   deleteMember(member: Buffer): boolean {
-    const deleted = this.set.members.delete(member.toString('hex'))
-    if (deleted) {
-      this.tracker.markChanged()
-    }
-    return deleted
+    return this.deleteMemberId(member.toString('hex'))
   }
 
   deleteMemberId(hex: string): boolean {
     const deleted = this.set.members.delete(hex)
     if (deleted) {
+      this.tracker.record(value => {
+        ;(value as RedisSetData).members.delete(hex)
+      })
       this.tracker.markChanged()
     }
     return deleted
@@ -553,43 +653,21 @@ export class TrackedSetData {
     return Array.from(this.set.members.entries())
   }
 
-  /** `maybeConvertToIntset()`; see `convertToIntsetIfPossible`. */
+  /**
+   * `maybeConvertToIntset()`; see `convertToIntsetIfPossible`. Only SPOP does
+   * it in place: the replicas get SREMs, which convert nothing.
+   */
   convertToIntsetIfPossible(
     rules: SetEncodingRules = DEFAULT_SET_ENCODING_RULES,
   ): void {
     convertToIntsetIfPossible(this.set, rules)
   }
 
-  /** SPOP's rebuild from 7.2; see `rebuildAsListpack`. */
+  /** SPOP's rebuild from 7.2, also the master's alone; `rebuildAsListpack`. */
   rebuildAsListpack(
     rules: SetEncodingRules = DEFAULT_SET_ENCODING_RULES,
   ): void {
     rebuildAsListpack(this.set, rules)
-  }
-
-  /**
-   * Replace the whole set with `source`'s members, order and encoding, as a
-   * STORE command overwriting its destination does.
-   */
-  replaceWith(
-    source: RedisSetData,
-    options: { forceDirty?: boolean } = {},
-  ): void {
-    const changed =
-      options.forceDirty ||
-      this.set.members.size !== source.members.size ||
-      Array.from(source.members.keys()).some(hex => !this.set.members.has(hex))
-
-    this.set.members.clear()
-    for (const [hex, member] of source.members) {
-      this.set.members.set(hex, member)
-    }
-    this.set.intset = source.intset === true
-    this.set.hashtable = source.hashtable === true
-
-    if (changed) {
-      this.tracker.markChanged()
-    }
   }
 }
 
@@ -598,6 +676,17 @@ export class TrackedSortedSetData {
     private readonly zset: RedisSortedSetData,
     private readonly tracker: KeyspaceMutationTracker,
   ) {}
+
+  /** Changes the set here and, under their own rules, on the replicas. */
+  private change<TResult>(
+    rules: ZsetEncodingRules,
+    step: (zset: RedisSortedSetData, rules: ZsetEncodingRules) => TResult,
+  ): TResult {
+    this.tracker.record((value, own) => {
+      step(value as RedisSortedSetData, own.zset)
+    })
+    return step(this.zset, rules)
+  }
 
   get size(): number {
     return this.zset.members.size
@@ -620,7 +709,7 @@ export class TrackedSortedSetData {
     members: readonly Buffer[],
     rules: ZsetEncodingRules = DEFAULT_ZSET_ENCODING_RULES,
   ): void {
-    prepareZsetForAdd(this.zset, members, rules)
+    this.change(rules, (zset, own) => prepareZsetForAdd(zset, members, own))
   }
 
   /**
@@ -634,7 +723,9 @@ export class TrackedSortedSetData {
     rules: ZsetEncodingRules = DEFAULT_ZSET_ENCODING_RULES,
   ): { added: boolean; scoreChanged: boolean } {
     const existing = this.zset.members.get(member.toString('hex'))
-    const stored = writeZsetScore(this.zset, member, score, rules)
+    const stored = this.change(rules, (zset, own) =>
+      writeZsetScore(zset, member, score, own),
+    )
     const scoreChanged = !existing || existing.score !== stored
     if (scoreChanged) {
       this.tracker.markChanged()
@@ -644,7 +735,7 @@ export class TrackedSortedSetData {
 
   /**
    * SORT's in-place `zsetConvert(…, OBJ_ENCODING_SKIPLIST)`: no keyspace
-   * change, only the encoding.
+   * change, only the encoding. The replicas do not hear of it.
    */
   convertToSkiplist(): void {
     this.zset.encoding = 'skiplist'
@@ -657,6 +748,9 @@ export class TrackedSortedSetData {
   deleteMemberId(hex: string): boolean {
     const deleted = deleteZsetMember(this.zset.members, hex)
     if (deleted) {
+      this.tracker.record(value => {
+        deleteZsetMember((value as RedisSortedSetData).members, hex)
+      })
       this.tracker.markChanged()
     }
     return deleted

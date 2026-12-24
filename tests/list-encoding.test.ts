@@ -25,6 +25,7 @@ const tracker: KeyspaceMutationTracker = {
   markCommitted: ignored,
   markPropagated: ignored,
   announceOnReplica: ignored,
+  record: ignored,
 }
 
 function letters(text: string): Buffer[] {

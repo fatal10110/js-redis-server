@@ -7,6 +7,7 @@
 import type { Int64 } from '../core/int64'
 import type { RedisDataValue, RedisStringData } from './data-types'
 import type { KeyAccess } from './key-access'
+import type { ReplayStep, ReplicaValue } from './replica-replay'
 
 export type ExpirationState =
   | { kind: 'missing' }
@@ -61,6 +62,12 @@ export type SetOptions = {
   propagateOnly?: boolean
   /** See {@link RedisMutationEvent.replicaEvents}. */
   replicaEvents?: readonly string[]
+  /**
+   * The value as a replica makes it under its own encoding limits, for one
+   * whose encoding depends on them. Without it, or where it gives null, a
+   * replica stores a copy of `value`.
+   */
+  onReplica?: ReplicaValue
 }
 
 export type KeyspaceMutationTracker = {
@@ -86,4 +93,9 @@ export type KeyspaceMutationTracker = {
   // (see `RedisMutationEvent.replicaEvents`); calls add up, and one without
   // events silences the change on the replicas.
   announceOnReplica(...events: string[]): void
+  // One step of the change, for a replica to repeat on its own value under its
+  // own encoding limits. A hash, list, set or zset records every step that
+  // changes it, or its replicas lose track of the value; what real Redis does
+  // on the master alone is left out.
+  record(step: ReplayStep): void
 }

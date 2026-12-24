@@ -1,9 +1,7 @@
 import type { RedisCluster } from './cluster-server'
-import { hashEncodingRules } from './commands/hashes'
-import { listEncodingRules } from './commands/lists/helpers'
-import { setEncodingRules } from './commands/sets'
-import { zsetEncodingRules } from './commands/zsets/helpers'
+import { encodingRules } from './commands/encoding-rules'
 import { RedisDatabase, type RedisServerState } from './state'
+import type { EncodingRules } from './state/replica-replay'
 
 /**
  * Public seeding contract for {@link RedisMock}. Callers describe data with
@@ -62,8 +60,11 @@ type PlannedEntry = {
   key: Buffer
   db: RedisDatabase
   ttlMs?: number
-  /** Stores the entry's value under its key in an empty database. */
-  store: (db: RedisDatabase) => void
+  /**
+   * Stores the entry's value under its key in an empty database, encoded by
+   * `encoding`.
+   */
+  store: (db: RedisDatabase, encoding: EncodingRules) => void
 }
 
 function invalidValue(entry: SeedEntry, expected: string): Error {
@@ -110,11 +111,7 @@ function parsePairs(
 }
 
 /** Checks the entry's value against its type; the result stores it. */
-function planValue(
-  entry: SeedEntry,
-  key: Buffer,
-  server: RedisServerState,
-): PlannedEntry['store'] {
+function planValue(entry: SeedEntry, key: Buffer): PlannedEntry['store'] {
   switch (entry.type) {
     case 'string': {
       if (!isScalar(entry.value)) {
@@ -131,8 +128,8 @@ function planValue(
         }
         return { field: Buffer.from(field), value: toBuffer(value) }
       })
-      return db => {
-        const rules = hashEncodingRules(server)
+      return (db, encoding) => {
+        const rules = encoding.hash
         db.updateHash(key, hash => {
           hash.prepareForAdd(pairs, rules)
           for (const { field, value } of pairs) {
@@ -143,18 +140,18 @@ function planValue(
     }
     case 'list': {
       const items = parseItems(entry)
-      return db => {
+      return (db, encoding) => {
         db.updateList(key, list => {
-          list.pushRight(items, listEncodingRules(server))
+          list.pushRight(items, encoding.list)
         })
       }
     }
     case 'set': {
       // Seeded like `SADD key ...members`, so an integer set is an intset.
       const members = parseItems(entry)
-      return db => {
+      return (db, encoding) => {
         if (members.length === 0) return
-        const rules = setEncodingRules(server)
+        const rules = encoding.set
         db.updateSet(key, set => {
           set.prepareForAdd(members[0], members.length, rules)
           for (const member of members) {
@@ -173,9 +170,9 @@ function planValue(
         }
         return { member: Buffer.from(member), score }
       })
-      return db => {
+      return (db, encoding) => {
         if (pairs.length === 0) return
-        const rules = zsetEncodingRules(server)
+        const rules = encoding.zset
         db.updateSortedSet(key, zset => {
           zset.prepareForAdd(
             pairs.map(({ member }) => member),
@@ -211,7 +208,7 @@ function planEntry(entry: SeedEntry, server: RedisServerState): PlannedEntry {
     key,
     db: server.getDatabase(entry.db ?? 0),
     ttlMs,
-    store: planValue(entry, key, server),
+    store: planValue(entry, key),
   }
 }
 
@@ -223,9 +220,12 @@ function writeEntries(
   return state.runInTurn(() => {
     for (const { key, db, ttlMs, store } of entries) {
       // Built aside, then stored whole: one write that replaces the key.
-      const scratch = new RedisDatabase(db.id, { clock: db.clock })
-      store(scratch)
-      const value = scratch.get(key)
+      const build = (encoding: EncodingRules) => {
+        const scratch = new RedisDatabase(db.id, { clock: db.clock })
+        store(scratch, encoding)
+        return scratch.get(key)
+      }
+      const value = build(encodingRules(state))
       if (value === null) {
         db.delete(key)
         continue
@@ -233,6 +233,7 @@ function writeEntries(
       db.set(key, value, {
         expiresAt: ttlMs === undefined ? undefined : state.clock.now() + ttlMs,
         expireEvent: true,
+        onReplica: replica => build(replica.encodingRules()),
       })
     }
   })

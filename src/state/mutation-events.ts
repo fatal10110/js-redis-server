@@ -1,6 +1,7 @@
 import type { CommandNotification } from '../core/command-definition'
 import type { Int64 } from '../core/int64'
 import { cloneRedisDataValue, type RedisDataValue } from './data-types'
+import type { ReplicaReplay } from './replica-replay'
 
 /**
  * A keyspace mutation. Every kind except `notify`, `new`, `keymiss` and
@@ -56,6 +57,9 @@ export type RedisMutationEvent = (
       // Set when the key was an empty hash, which the replicas do not have
       // (`RedisDatabase.addEmptyHash`): the write adds it there.
       wasEmptyHash?: boolean
+      // How a replica makes the value itself, encoded by its own limits,
+      // rather than copy `value`.
+      replay?: ReplicaReplay
     }
   | {
       type: 'delete'
@@ -85,6 +89,9 @@ export type RedisMutationEvent = (
   | {
       type: 'flush'
       database: number
+      // Set on the last of the events of one FLUSHALL, one per database: a
+      // replica then saves the emptied dataset, as its master does.
+      endsFlushall?: boolean
     }
   | {
       // An existing key changed in a way real Redis announces but does not
