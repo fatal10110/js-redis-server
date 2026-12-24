@@ -527,7 +527,7 @@ new RedisServerState(options?: RedisServerStateOptions)
 | `requirepass` | `string` | `undefined` | Password clients must `AUTH` with; `CONFIG SET requirepass` changes it. |
 | `luaInstructionLimit` | `number` | `50000000` | Lua instructions a script may run before it is ended with an error. |
 | `randomSeed` | `number` | `undefined` | Makes random answers repeatable ([details](#random-seed)). |
-| `clusterTopology` | `RedisClusterTopology` | `undefined`   | The cluster this server is a node of.       |
+| `clusterTopology` | `RedisClusterTopology` | `undefined`   | This node's cluster; needs `clusterNodeId`. |
 | `clusterNodeId`   | `string`               | `undefined`   | Its node there; needs `clusterTopology`.    |
 | `pubsubBroker`    | `RedisPubSubBroker`    | `undefined`   | Optional broker for pub/sub operations.     |
 | `scriptCache`     | `RedisScriptCache`     | `undefined`   | Optional cache for Lua scripts.             |
