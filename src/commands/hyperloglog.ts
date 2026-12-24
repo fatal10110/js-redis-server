@@ -14,7 +14,6 @@ import { RedisResult } from '../core/redis-result'
 import { RedisValue } from '../core/redis-value'
 import { encodeRedisValue } from '../core/resp-encoder'
 import { asCString } from '../core/subcommand-errors'
-import type { RedisServerState } from '../state'
 import { configuredHllSparseMaxBytes } from './config'
 import {
   array,
@@ -188,25 +187,17 @@ export const pfmergeCommand = defineCommand({
 // --- PFDEBUG / PFSELFTEST ------------------------------------------------
 
 /**
- * The servers PFDEBUG SIMD OFF was sent to. The mock has nothing to switch:
- * only the replies of PFDEBUG SIMD tell.
- */
-const simdDisabled = new WeakSet<RedisServerState>()
-
-/**
  * PFDEBUG SIMD ON | OFF answers the new state. Anything else gets an error and
  * then the state as well, two replies to one command, as on a real server.
  */
 function switchSimd(value: Buffer, ctx: RedisExecutionContext): RedisResult {
   const name = asciiLowerCase(asCString(value).toString('latin1'))
   if (name === 'on') {
-    simdDisabled.delete(ctx.server)
+    ctx.server.hllSimd = true
   } else if (name === 'off') {
-    simdDisabled.add(ctx.server)
+    ctx.server.hllSimd = false
   }
-  const state = simpleString(
-    simdDisabled.has(ctx.server) ? 'disabled' : 'enabled',
-  )
+  const state = simpleString(ctx.server.hllSimd ? 'enabled' : 'disabled')
   if (name === 'on' || name === 'off') {
     return state
   }
