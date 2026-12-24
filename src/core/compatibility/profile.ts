@@ -287,6 +287,7 @@ export type FeatureId =
   | 'shutdown.failover'
   | 'cluster.slot-stats-deferred-length'
   | 'cluster.myshardid'
+  | 'cluster.migrateslots'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

@@ -1306,4 +1306,9 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // CLUSTER MYSHARDID (redis@7.2.0 cluster.c). Probed on redis-server 7.0.15,
   // 7.2.4 and valkey-server 9.0.0 cluster nodes (#864).
   'cluster.myshardid': { redis: '7.2.0', valkey: '7.2.0' },
+  // CLUSTER MIGRATESLOTS, GETSLOTMIGRATIONS, CANCELSLOTMIGRATIONS and
+  // `cluster-slot-migration-log-max-len` (valkey@9.0.0 cluster_migrateslots.c,
+  // config.c:3371). Probed on valkey 9.0.0 clusters of two to four nodes
+  // (#845).
+  'cluster.migrateslots': { valkey: '9.0.0' },
 }
