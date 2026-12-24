@@ -268,9 +268,11 @@ export class ClientTrackingTable {
     }
   }
 
-  /** The listener on every database's mutation bus. */
+  /** `event` tells the clients that track its key: see `invalidationPoint`. */
   handle(event: RedisMutationEvent): void {
     switch (event.type) {
+      case 'signal':
+      case 'notify':
       case 'write':
       case 'delete':
       case 'expire':

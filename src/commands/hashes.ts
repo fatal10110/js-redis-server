@@ -21,6 +21,7 @@ import { RedisResult } from '../core/redis-result'
 import { RedisValue } from '../core/redis-value'
 import type { RedisServerState } from '../state'
 import type { HashEncodingRules } from '../state/hash-encoding'
+import type { SignalOrder } from '../state/signal-order'
 import type { TrackedHashData } from '../state/tracked-values'
 import { configuredEncodingLimits } from './config'
 import {
@@ -441,7 +442,9 @@ function setexHashFields(
   // Real Redis propagates a time already past as the HDEL of the fields that
   // existed: nothing when there were none.
   const replaced = past ? countLiveFields(args, now, ctx) : 0
-  const hsetDb = ctx.db.withOrigin('hset')
+  const hsetDb = ctx.db
+    .withOrigin('hset')
+    .signalling(hsetexSignal(plan, profile))
   const conditionMet = (past ? hsetDb.unpropagated() : hsetDb).updateHash(
     args.key,
     hash => {
@@ -481,6 +484,15 @@ function setexHashFields(
   }
 
   return hsetexReply(args, args.pairs.length)
+}
+
+/** When HSETEX signals the key: Valkey after `hset` and the `hexpire` after it. */
+function hsetexSignal(
+  plan: HsetexPlan,
+  profile: CompatibilityProfile,
+): SignalOrder {
+  if (!profile.has('signal.hash-ttl-events-first')) return 'first'
+  return plan.kind === 'expireAt' ? 'none' : 'last'
 }
 
 /** 1 only when it changed as many fields as `numfields` says. */
@@ -888,35 +900,38 @@ function getexHashFields(
 
   const now = ctx.server.clock.now()
   const rules = hashEncodingRules(ctx.server)
-  const values = ctx.db
-    .withOrigin(hgetexEvent(plan, now, profile))
-    .updateHash(args.key, hash => {
-      let deleted = 0
-      const readField = (field: Buffer): RedisValue => {
-        const entry = hash.getField(field)
-        const reply = RedisValue.bulkString(entry?.value ?? null)
-        if (!entry) return reply
+  const eventDb = ctx.db.withOrigin(hgetexEvent(plan, now, profile))
+  // Redis signals its `hpersist` first, unlike that of HPERSIST.
+  const db = profile.has('signal.hash-ttl-events-first')
+    ? eventDb
+    : eventDb.signalling('first')
+  const values = db.updateHash(args.key, hash => {
+    let deleted = 0
+    const readField = (field: Buffer): RedisValue => {
+      const entry = hash.getField(field)
+      const reply = RedisValue.bulkString(entry?.value ?? null)
+      if (!entry) return reply
 
-        if (plan.kind === 'persist') {
-          hash.clearFieldExpiration(field)
-        } else if (plan.kind === 'expireAt') {
-          if (plan.at <= now) {
-            hash.deleteField(field)
-            deleted++
-          } else {
-            hash.setFieldExpiration(field, plan.at, rules)
-          }
+      if (plan.kind === 'persist') {
+        hash.clearFieldExpiration(field)
+      } else if (plan.kind === 'expireAt') {
+        if (plan.at <= now) {
+          hash.deleteField(field)
+          deleted++
+        } else {
+          hash.setFieldExpiration(field, plan.at, rules)
         }
-        return reply
       }
-      const readFields = () => fields.map(readField)
-      const replies =
-        plan.kind === 'keep'
-          ? readFields()
-          : hash.updateFieldTtls(rules, readFields)
-      if (deleted > 0) announceFieldDeletions(hash, deleted, profile)
-      return replies
-    })
+      return reply
+    }
+    const readFields = () => fields.map(readField)
+    const replies =
+      plan.kind === 'keep'
+        ? readFields()
+        : hash.updateFieldTtls(rules, readFields)
+    if (deleted > 0) announceFieldDeletions(hash, deleted, profile)
+    return replies
+  })
 
   return array(values)
 }

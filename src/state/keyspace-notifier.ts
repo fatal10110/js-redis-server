@@ -227,7 +227,8 @@ export class KeyspaceNotifier {
           eventClass: 'm',
         }
       // `propagate` is replication-only: real Redis propagates these changes
-      // without announcing them.
+      // without announcing them. `signal` is for client-side caching.
+      case 'signal':
       case 'flush':
       case 'propagate':
         return null

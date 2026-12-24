@@ -354,7 +354,8 @@ function isPropagated(event: RedisMutationEvent): boolean {
     !event.unpropagated &&
     event.type !== 'notify' &&
     event.type !== 'new' &&
-    event.type !== 'keymiss'
+    event.type !== 'keymiss' &&
+    event.type !== 'signal'
   )
 }
 

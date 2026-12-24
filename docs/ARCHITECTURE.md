@@ -585,7 +585,7 @@ the first ordered read and then follows the writes
 ([`src/state/zset-order.ts`](../src/state/zset-order.ts)), and stream entries,
 sorted by id, are found by binary search.
 A `flush` reaches the per-key listeners of the keys it removed only.
-Every mutation (`write`/`delete`/`expire`/`persist`/`evict`/`flush`/`notify`/`propagate`)
+Every mutation (`write`/`delete`/`expire`/`persist`/`evict`/`flush`/`notify`/`propagate`/`signal`)
 flows through [`RedisMutationBus.emit`](../src/state/mutation-events.ts),
 which gives each subscriber its own copy of the event — a `write`'s value is
 cloned on the subscriber's first read of it (most never read it; each write
@@ -621,7 +621,14 @@ step. A full resync passes the values through the RDB format instead. The last
 points saves (#906). The
 [`KeyspaceNotifier`](../src/state/keyspace-notifier.ts) subscribes to this
 bus and republishes mutations as Redis keyspace/keyevent notifications through
-the `RedisPubSubBroker` when `notify-keyspace-events` is enabled. Lifecycle
+the `RedisPubSubBroker` when `notify-keyspace-events` is enabled. The clients
+that track the key (`CLIENT TRACKING`) are told before or after that, where the
+command calls `signalModifiedKey` (`invalidationPoint`, #927):
+[`src/state/signal-order.ts`](../src/state/signal-order.ts) lists the events
+whose change is not signalled first, per profile, `RedisDatabase.signalling`
+overrides it for one command, and the event carries it as `signal`. A `signal`
+mutation (`RedisDatabase.signalTracking`) is that signal alone, where it belongs
+to no single event (RENAME, a trimming XADD). Lifecycle
 events (`del`/`expire`/`persist`/`expired`) come straight from the mutation
 type; write event names (`set`/`lpush`/…) come from `event.command`, stamped
 by the `CommandExecutor`, which hands each command a `ctx.db` view
