@@ -147,8 +147,9 @@ def mark_used(name):
 
 
 def remove(names):
+    if names:
+        docker("rm", "-f", *names, check=False)  # goes on past a name that is gone
     for n in names:
-        docker("rm", "-f", n, check=False)
         with contextlib.suppress(OSError):
             (USED / n).unlink()
 
@@ -168,11 +169,13 @@ def published_port(name):
     return int(m.group(1)) if m else None
 
 
-def ensure(image, server_args, owner=""):
+def ensure(image, server_args, owner="", private=False):
+    """Start or reuse a container and return (name, port). private: no other call uses this owner,
+    so there is no start to wait for, only a gc."""
     name = container_name(image, server_args, owner)
     LOCK.parent.mkdir(parents=True, exist_ok=True)
     with open(LOCK, "a+") as lf:
-        fcntl.flock(lf, fcntl.LOCK_EX)
+        fcntl.flock(lf, fcntl.LOCK_SH if private else fcntl.LOCK_EX)
         port = published_port(name)
         if port is None:
             docker("rm", "-f", name, check=False)
