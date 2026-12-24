@@ -384,6 +384,8 @@ One row per `FeatureId`. A gate that is `-` everywhere is met only by a custom
 | `shutdown.failover` | - | - | - | - | - | - | yes | [#829](https://github.com/fatal10110/js-redis-server/issues/829) |
 | `shutdown.now-force-abort` | - | yes | yes | yes | yes | yes | yes | [#216](https://github.com/fatal10110/js-redis-server/issues/216) |
 | `shutdown.safe` | - | - | - | - | - | - | yes | [#655](https://github.com/fatal10110/js-redis-server/issues/655) |
+| `signal.events-first` | - | - | - | yes | yes | yes | yes | [#927](https://github.com/fatal10110/js-redis-server/issues/927) |
+| `signal.hash-ttl-events-first` | - | - | - | - | - | - | yes | [#927](https://github.com/fatal10110/js-redis-server/issues/927) |
 | `sort.cluster-get-hash` | - | - | - | yes | yes | - | yes | [#387](https://github.com/fatal10110/js-redis-server/issues/387) |
 | `sort.cluster-pattern-slot` | - | - | - | yes | yes | yes | yes | [#387](https://github.com/fatal10110/js-redis-server/issues/387) |
 | `spop.srem-batches` | - | - | yes | yes | yes | yes | yes | [#752](https://github.com/fatal10110/js-redis-server/issues/752) |

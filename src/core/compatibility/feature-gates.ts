@@ -1382,4 +1382,16 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // Redis). Probed on clusters of redis 6.2.14, 7.0.15, 7.2.17, 7.4.4, 8.0.0
   // and valkey 7.2.11, 8.0.0, 8.1.0, 9.0.0 (#890).
   'cluster.replica-open-slots': { valkey: '8.0.0' },
+  // LREM, XADD and the pops of a sorted set signal the key as modified, which
+  // tells the clients that track it, after all their keyspace events
+  // (redis@7.4.0 t_list.c:1073, t_stream.c:2059, t_zset.c:4068, valkey@8.0.0
+  // t_list.c:1061 and alike). Before, LREM and XADD do so first, a pop ahead of
+  // its `del` (redis@7.2.4 t_list.c:1089, t_stream.c:2051, t_zset.c:3997,
+  // valkey@7.2.5 alike). Probed on the pinned version of every profile (#927),
+  // as the gate below.
+  'signal.events-first': { redis: '7.4.0', valkey: '8.0.0' },
+  // ... and HSETEX, HGETEX and the HEXPIRE family after their events, ahead of
+  // the `del` of a hash without fields left (valkey@9.0.0 t_hash.c:1718), where
+  // Redis does so first (redis@7.4.4 t_hash.c:1199).
+  'signal.hash-ttl-events-first': { valkey: '9.0.0' },
 }

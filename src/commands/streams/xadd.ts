@@ -152,7 +152,11 @@ export const xaddCommand = defineCommand({
       return bulk(null)
     }
 
-    const added = ctx.db.updateStream(args.key, stream => {
+    // With the events first, the key is signalled after those of the trim too.
+    const signalsAfterTrim =
+      trim !== undefined && ctx.server.profile.has('signal.events-first')
+    const db = signalsAfterTrim ? ctx.db.signalling('none') : ctx.db
+    const added = db.updateStream(args.key, stream => {
       if (compareStreamId(stream.lastId, MAX_ID) === 0) {
         throw errors.streamIdExhausted()
       }
@@ -177,6 +181,7 @@ export const xaddCommand = defineCommand({
         .withOrigin('xtrim')
         .updateStream(args.key, stream => stream.announceTrim())
     }
+    if (signalsAfterTrim) ctx.db.signalTracking(args.key)
 
     return bulk(Buffer.from(formatStreamId(added.id)))
   },
