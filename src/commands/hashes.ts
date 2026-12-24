@@ -9,6 +9,7 @@ import {
 } from '../core/long-double-token'
 import { exactInt64, INT64_MAX, INT64_MIN, type Int64 } from '../core/int64'
 import type { CompatibilityProfile } from '../core/compatibility'
+import type { RandomSource } from '../core/random-source'
 import type { RedisExecutionContext } from '../core/redis-context'
 import {
   RedisCommandError,
@@ -1025,18 +1026,19 @@ function randomFields(
   entries: FieldValuePair[],
   count: number,
   withValues: boolean,
+  random: RandomSource,
 ): RedisValue {
-  const sample = count < 0 ? entries : randomSample(entries, count)
+  const sample = count < 0 ? entries : randomSample(entries, count, random)
   if (withValues) {
     const pairs = sample.map(fieldValuePair)
     return count < 0
-      ? RedisValue.randomPairs(pairs, -count)
+      ? RedisValue.randomPairs(pairs, -count, random)
       : RedisValue.flatPairs(pairs)
   }
 
   const fields = sample.map(({ field }) => RedisValue.bulkString(field))
   return count < 0
-    ? RedisValue.randomPicks(fields, -count)
+    ? RedisValue.randomPicks(fields, -count, random)
     : RedisValue.array(fields)
 }
 
@@ -1360,6 +1362,7 @@ export const hrandfieldCommand = defineCommand({
   flags: ['readonly', 'random'],
   keys: args => [args.key],
   execute: (args, ctx) => {
+    const { random } = ctx.server
     return withExistingHash(
       ctx,
       args.key,
@@ -1368,7 +1371,7 @@ export const hrandfieldCommand = defineCommand({
         if (args.count === undefined) {
           // entries() first: the walk it starts also skips a field that
           // expires by the time `size` is read.
-          const entry = randomElement(hash.entries(), hash.size)
+          const entry = randomElement(hash.entries(), hash.size, random)
           return bulk(entry?.field ?? null)
         }
 
@@ -1376,7 +1379,7 @@ export const hrandfieldCommand = defineCommand({
         if (entries.length === 0) return array([])
 
         return RedisResult.create(
-          randomFields(entries, args.count, args.withValues),
+          randomFields(entries, args.count, args.withValues, random),
         )
       },
     )

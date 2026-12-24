@@ -541,6 +541,13 @@ and shared by the nodes of a cluster: `Date.now()` plus the offset
 `ClientPauseState`) subscribe with `onMove()` to set it again. ESLint refuses
 `Date.now()` elsewhere in `src/`, except where real time is meant.
 
+Every random answer is drawn from the server's
+[`RandomSource`](../src/core/random-source.ts) (`server.random`): `Math.random()`,
+or a sequence of its own with the `randomSeed` option. ESLint refuses
+`Math.random()` elsewhere in `src/`. Draws that must not shift the others (picks
+drawn while a reply is written, LFU counters) come from a `fork()`. Lua's `math.random` has its own sequence in the engine, which the
+runtime seeds.
+
 Key (and hash-field) expiration is handled by
 both an active sweep and a lazy fallback. `RedisServerState` runs a
 background active-expiry pass that sweeps every database under one turn of

@@ -13,6 +13,7 @@ import { RedisPubSubBroker } from './pubsub-broker'
 import { RedisScriptCache } from './script-cache'
 import { RedisFunctionRegistry } from './function-registry'
 import { ServerClock } from '../core/clock'
+import { RandomSource } from '../core/random-source'
 import { errors } from '../core/redis-error'
 import { SerialTurnQueue } from '../core/turn-queue'
 import { ClientPauseState } from './client-pause'
@@ -61,6 +62,13 @@ export type RedisServerStateOptions = {
    * no such limit: `lua-time-limit` is a time, and ends nothing.
    */
   luaInstructionLimit?: number
+  /**
+   * Makes the random answers (`SPOP`, `SRANDMEMBER`, `RANDOMKEY`, `HRANDFIELD`,
+   * `ZRANDMEMBER`, Lua's `math.random`, ...) repeat: servers with the same seed
+   * answer the same commands the same. An integer from 0 to 4294967295. Unset
+   * by default: random, and `math.random` as on a real server.
+   */
+  randomSeed?: number
   /** See {@link EnableDebugCommand}. Defaults to `no`, like the real server. */
   enableDebugCommand?: EnableDebugCommand
   /**
@@ -111,6 +119,8 @@ export class RedisServerState {
   readonly profile: CompatibilityProfile
   /** The time of every deadline, idle time and timestamp of this server. */
   readonly clock: ServerClock
+  /** What the random answers are drawn from, except `math.random`'s. */
+  readonly random: RandomSource
   /**
    * The server's single serialization turn. Every command on every database —
    * plus active expiry and seeding — runs under a turn from this queue, so the
@@ -179,6 +189,7 @@ export class RedisServerState {
   private requirepassValue: Buffer
   private readonly startPassword: Buffer
   private readonly luaInstructionLimit?: number
+  private readonly randomSeed?: number
   /** Valkey's `availability-zone`, managed via CONFIG GET/SET. */
   availabilityZone: string
   private readonly startAvailabilityZone: string
@@ -205,6 +216,8 @@ export class RedisServerState {
 
   constructor(options?: RedisServerStateOptions) {
     this.clock = options?.clock ?? new ServerClock()
+    this.randomSeed = options?.randomSeed
+    this.random = new RandomSource(this.randomSeed)
     this.clientPause = new ClientPauseState(this.clock)
     this.persistence = new PersistenceState(this.clock)
     this.slotMigrations = new SlotMigrations(this.clock)
@@ -242,6 +255,7 @@ export class RedisServerState {
           replica: options?.replica,
           expiresFieldsAtOnce: this.profile.has('hash.expired-fields-one-hdel'),
           embedsKeys: this.profile.has('object.embedded-key'),
+          random: this.random.fork(),
         }),
     )
     this.scriptCache = options?.scriptCache ?? new RedisScriptCache()
@@ -462,6 +476,7 @@ export class RedisServerState {
     const created: Promise<RedisLuaRuntime> = createRedisLuaRuntime(
       this.profile,
       this.luaInstructionLimit,
+      this.randomSeed,
     ).then(
       runtime => {
         if (this.luaRuntimePromise === created) {

@@ -55,6 +55,12 @@ export default [
           message:
             "Read the server's clock (server.clock.now()): tests move it.",
         },
+        {
+          object: 'Math',
+          property: 'random',
+          message:
+            "Draw from the server's source (server.random): tests seed it.",
+        },
       ],
     },
   },

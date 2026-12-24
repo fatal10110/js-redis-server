@@ -367,8 +367,7 @@ export const spopCommand = defineCommand({
     if (args.count === undefined) {
       const member = ctx.db.updateSet(args.key, set => {
         const entries = set.memberEntries()
-        const [hex, picked] =
-          entries[Math.floor(Math.random() * entries.length)]
+        const [hex, picked] = entries[ctx.server.random.index(entries.length)]
         set.deleteMemberId(hex)
         set.announceOnReplica('srem')
         return picked
@@ -380,6 +379,7 @@ export const spopCommand = defineCommand({
     if (count === 0) return setMembers([])
 
     const rules = setEncodingRules(ctx.server)
+    const { random } = ctx.server
     const popped = ctx.db.updateSet(args.key, set => {
       const entries = set.memberEntries()
 
@@ -393,7 +393,7 @@ export const spopCommand = defineCommand({
       }
 
       const members: Buffer[] = []
-      for (const position of randomPositions(entries.length, count)) {
+      for (const position of randomPositions(entries.length, count, random)) {
         const [hex, member] = entries[position]
         set.deleteMemberId(hex)
         members.push(member)
@@ -434,23 +434,25 @@ export const srandmemberCommand = defineCommand({
   execute: (args, ctx) => {
     const count = srandmemberCount(args)
     const set = ctx.db.readSet(args.key)
+    const { random } = ctx.server
 
     if (count === undefined) {
       if (!set) return bulk(null)
       const { members } = set
-      return bulk(randomElement(members.values(), members.size) ?? null)
+      return bulk(randomElement(members.values(), members.size, random) ?? null)
     }
 
     if (!set || set.members.size === 0) return array([])
 
     const values = Array.from(set.members.values())
-    if (count >= 0) return bulkMembers(randomSample(values, count))
+    if (count >= 0) return bulkMembers(randomSample(values, count, random))
 
     // With repetition, |count| members in random order.
     return RedisResult.create(
       RedisValue.randomPicks(
         values.map(member => RedisValue.bulkString(member)),
         -count,
+        random,
       ),
     )
   },

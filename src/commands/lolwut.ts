@@ -4,8 +4,10 @@ import { t } from '../core/command-schema'
 import type { CompatibilityProfile } from '../core/compatibility'
 import { formatTwoDecimals } from '../core/double-format'
 import { parseLongDoubleMagnitude } from '../core/long-double-token'
+import type { RandomSource } from '../core/random-source'
 import { errors, RedisCommandError } from '../core/redis-error'
 import type { RedisResult } from '../core/redis-result'
+import type { RedisServerState } from '../state'
 import {
   parseClampedInt64Token,
   parseInt64Token,
@@ -44,7 +46,7 @@ export const lolwutCommand = defineCommand({
     if (!profile.has('lolwut.valkey9')) {
       return verbatimText(`Redis ver. ${profile.version}\n`)
     }
-    if (version.startsWith('9')) return juliaSet(args, profile)
+    if (version.startsWith('9')) return juliaSet(args, ctx.server)
     return verbatimText(`Valkey ver.${profile.version}\n`)
   },
 })
@@ -149,7 +151,7 @@ const JULIA_CHARACTERS = ' .:-=+*%#&@'
 /** Valkey's LOLWUT 9 [columns rows] [real imaginary], computed in floats. */
 function juliaSet(
   args: readonly Buffer[],
-  profile: CompatibilityProfile,
+  { profile, random }: RedisServerState,
 ): RedisResult {
   if (args.length % 2 === 1 || args.length > 4) {
     throw new RedisCommandError(
@@ -158,8 +160,8 @@ function juliaSet(
   }
   const columns = size(args[0], 80, 160)
   const rows = size(args[1], 40, 80)
-  const real = juliaConstant(args[2])
-  const imaginary = juliaConstant(args[3])
+  const real = juliaConstant(args[2], random)
+  const imaginary = juliaConstant(args[3], random)
 
   const f = Math.fround
   let art = ''
@@ -177,8 +179,11 @@ function juliaSet(
   )
 }
 
-function juliaConstant(token: Buffer | undefined): number {
-  const value = token ? parseLongDoubleMagnitude(token) : Math.random() * 2 - 1
+function juliaConstant(
+  token: Buffer | undefined,
+  random: RandomSource,
+): number {
+  const value = token ? parseLongDoubleMagnitude(token) : random.next() * 2 - 1
   if (value === undefined) throw errors.expectedFloat()
   return Math.fround(value)
 }

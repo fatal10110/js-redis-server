@@ -48,6 +48,14 @@ export type RedisClusterOptions = {
   requirepass?: string
   /** Lua instructions a script may run on any node; defaults to 50,000,000. */
   luaInstructionLimit?: number
+  /**
+   * Makes the random answers (`SPOP`, `SRANDMEMBER`, `RANDOMKEY`, `HRANDFIELD`,
+   * `ZRANDMEMBER`, Lua's `math.random`, ...) repeat: servers with the same seed
+   * answer the same commands the same. An integer from 0 to 4294967295. Unset
+   * by default: random, and `math.random` as on a real server. Each node has
+   * its own sequence of it.
+   */
+  randomSeed?: number
   logger?: Pick<Logger, 'error'>
 }
 
@@ -250,9 +258,10 @@ function createClusterNodeStates(
     availabilityZone,
     requirepass,
     luaInstructionLimit,
+    randomSeed,
   }: Pick<
     RedisClusterOptions,
-    'availabilityZone' | 'requirepass' | 'luaInstructionLimit'
+    'availabilityZone' | 'requirepass' | 'luaInstructionLimit' | 'randomSeed'
   >,
 ): Map<string, RedisServerState> {
   const states = new Map<string, RedisServerState>()
@@ -270,6 +279,7 @@ function createClusterNodeStates(
         availabilityZone,
         requirepass,
         luaInstructionLimit,
+        randomSeed,
         clock,
         activeExpiryIntervalMs: node.role === 'replica' ? false : undefined,
         replica: node.role === 'replica',

@@ -30,6 +30,7 @@ import {
 } from './mutation-events'
 import { ServerClock } from '../core/clock'
 import { addInt64, type Int64 } from '../core/int64'
+import { RandomSource } from '../core/random-source'
 import { WrongTypeRedisError } from '../core/redis-error'
 import { accessed, newKeyAccess, type KeyAccess } from './key-access'
 import { KeySignals, type KeySwap } from './key-signals'
@@ -133,6 +134,8 @@ export class RedisDatabase {
 
   /** The server's clock, which every deadline here is read against. */
   readonly clock: ServerClock
+  /** Decides whether an access raises a key's LFU counter. */
+  private readonly random: RandomSource
 
   constructor(
     public readonly id: number,
@@ -141,9 +144,11 @@ export class RedisDatabase {
       replica?: boolean
       expiresFieldsAtOnce?: boolean
       embedsKeys?: boolean
+      random?: RandomSource
     } = {},
   ) {
     this.clock = options.clock ?? new ServerClock()
+    this.random = options.random ?? new RandomSource()
     this.isReplica = options.replica ?? false
     this.expiresFieldsAtOnce = options.expiresFieldsAtOnce ?? false
     this.embedsKeys = options.embedsKeys ?? false
@@ -390,7 +395,7 @@ export class RedisDatabase {
           value,
           expiresAt,
           access: existing
-            ? accessed(existing.access, true, this.clock.now())
+            ? accessed(existing.access, true, this.clock.now(), this.random)
             : newKeyAccess(this.clock.now()),
         })
         const change = { ...base, value, valueType, expiresAt }
@@ -1323,6 +1328,7 @@ export class RedisDatabase {
         entry.access,
         !this.accessedKeys.has(id),
         this.clock.now(),
+        this.random,
       )
       this.accessedKeys.add(id)
     }

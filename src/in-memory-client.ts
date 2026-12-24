@@ -297,6 +297,13 @@ export type CreateInMemoryRedisOptions = {
   enableDebugCommand?: EnableDebugCommand
   /** Redis/Valkey version to emulate (defaults to `redis-8.0`). */
   compatibility?: CompatibilitySpec
+  /**
+   * Makes the random answers (`SPOP`, `SRANDMEMBER`, `RANDOMKEY`, `HRANDFIELD`,
+   * `ZRANDMEMBER`, Lua's `math.random`, ...) repeat: servers with the same seed
+   * answer the same commands the same. An integer from 0 to 4294967295. Unset
+   * by default: random, and `math.random` as on a real server.
+   */
+  randomSeed?: number
 }
 
 /** Per-connection options for {@link InMemoryRedis.connect}. */
@@ -347,6 +354,7 @@ export async function createInMemoryRedis(
     databaseCount: options.databaseCount ?? DEFAULT_DATABASE_COUNT,
     enableDebugCommand: options.enableDebugCommand,
     compatibility: options.compatibility,
+    randomSeed: options.randomSeed,
   })
   const executor = createRedisCommandExecutor({
     compatibility: options.compatibility,

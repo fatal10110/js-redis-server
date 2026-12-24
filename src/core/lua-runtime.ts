@@ -105,10 +105,17 @@ export class RedisLuaRuntime {
   }
   private readonly engine: LuaEngine
   private broken = false
+  /** Run before each script, see the constructor. */
+  private readonly scriptSeeding: Buffer | undefined
   /** What a library must not see while it loads, once asked for. */
   private loadHidden: ReadonlySet<string> | null = null
 
-  constructor(module: LuaWasmModule) {
+  /**
+   * `randomSeed` starts `math.random`'s sequence, before each script when
+   * `reseeds` is set, as Redis 6.2 starts it with 0; else once, and scripts go
+   * on with it. The engine must not reseed by itself then.
+   */
+  constructor(module: LuaWasmModule, randomSeed?: number, reseeds = false) {
     this.engine = module.create({
       redisCall: (args, call) => this.callFromScript(args, call),
       redisPcall: (args, call) => this.callFromScript(args, call),
@@ -117,6 +124,11 @@ export class RedisLuaRuntime {
         this.hostState.resp = version
       },
     })
+    if (randomSeed === undefined) return
+    // Lua takes the seed as a signed int.
+    const seeding = Buffer.from(`math.randomseed(${randomSeed | 0})`)
+    if (reseeds) this.scriptSeeding = seeding
+    else this.engine.eval(seeding)
   }
 
   /**
@@ -158,9 +170,10 @@ export class RedisLuaRuntime {
     this.hostState.writes = { dirty: false, inMulti: false }
 
     try {
-      return this.guard(() =>
-        this.engine.evalWithArgs(script, [...keys], [...args]),
-      )
+      return this.guard(() => {
+        if (this.scriptSeeding) this.engine.eval(this.scriptSeeding)
+        return this.engine.evalWithArgs(script, [...keys], [...args])
+      })
     } finally {
       this.hostState.ctx = null
       this.hostState.readOnly = false
@@ -698,6 +711,7 @@ const KEEP_ALIVE_MS = 0x7fffffff
 export async function createRedisLuaRuntime(
   profile?: CompatibilityProfile,
   instructionLimit?: number,
+  randomSeed?: number,
 ): Promise<RedisLuaRuntime> {
   // load() awaits WebAssembly compilation and instantiation, which V8 runs on
   // its worker threads and which hold nothing in the event loop. A caller with
@@ -731,11 +745,16 @@ export async function createRedisLuaRuntime(
           DEFAULT_INSTRUCTION_LIMIT,
       },
     }
+    const reseeds =
+      options.compat?.reseedRandom ?? options.profile === 'redis-6.2'
+    if (randomSeed !== undefined) {
+      options.compat = { ...options.compat, reseedRandom: false }
+    }
     const hasPrint = options.compat?.print ?? options.profile === 'redis-6.2'
     const module = await (hasPrint
       ? withPrintOnStderr(() => load(options))
       : load(options))
-    runtime = new RedisLuaRuntime(module)
+    runtime = new RedisLuaRuntime(module, randomSeed, reseeds)
     return runtime
   } finally {
     clearTimeout(keepAlive)

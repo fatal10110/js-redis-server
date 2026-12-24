@@ -381,6 +381,7 @@ createRedisServer(options: CreateRedisServerClusterOptions): Promise<RedisCluste
 | `availabilityZone` | `string` | `''` | Zone CONFIG GET and HELLO report (Valkey 8.0+). |
 | `requirepass` | `string` | `undefined` | Password clients must `AUTH` with; `CONFIG SET requirepass` changes it. |
 | `luaInstructionLimit` | `number` | `50000000` | Lua instructions a script may run before it is ended with an error. |
+| `randomSeed` | `number` | `undefined` | Makes random answers repeatable ([details](#random-seed)). |
 | `logger`        | `Pick<Logger, 'error'>` | `undefined`   | Internal errors; else `console.error`.       |
 
 **Cluster options (`CreateRedisServerClusterOptions`)**:
@@ -396,6 +397,7 @@ createRedisServer(options: CreateRedisServerClusterOptions): Promise<RedisCluste
 | `availabilityZone` | `string` | `''` | Zone CONFIG GET and HELLO report (Valkey 8.0+). |
 | `requirepass` | `string` | `undefined` | Password clients must `AUTH` with; `CONFIG SET requirepass` changes it. |
 | `luaInstructionLimit` | `number` | `50000000` | Lua instructions a script may run before it is ended with an error. |
+| `randomSeed` | `number` | `undefined` | Makes random answers repeatable ([details](#random-seed)). |
 | `logger`           | `Pick<Logger, 'error'>`                  | `undefined`   | Internal errors; else `console.error`.           |
 
 #### Bind host
@@ -407,6 +409,36 @@ and what cluster nodes announce, with one exception: a wildcard (`0.0.0.0` or
 `::`) accepts connections on every interface but is not an address to connect
 to, so `host`, `url`, `addresses()` and cluster nodes give the loopback address
 (`127.0.0.1` or `::1`) instead.
+
+#### Random seed
+
+`SPOP`, `SRANDMEMBER`, `RANDOMKEY`, `HRANDFIELD`, `ZRANDMEMBER` and Lua's
+`math.random` answer at random. With `randomSeed`, an integer from 0 to
+4294967295, two servers with the same seed that get the same commands in the
+same order answer the same:
+
+```typescript
+const mock = await createRedisMock({ randomSeed: 42 })
+```
+
+`createRedisServer`, `createRedisCluster`, `createRedisMock`,
+`createValkeyMock`, `createIoredisMock`, `createNodeRedisMock`,
+`createInMemoryRedis` and `createInMemoryClient` take it. It is not `seed`,
+which some of them take to preload keys.
+
+- `VRANDMEMBER`, the LFU counter of `OBJECT FREQ` and Valkey 9.0's `LOLWUT`
+  follow the seed too. Generated ids (`CLUSTER MYID`, `INFO`'s `master_replid`) and
+  `ACL GENPASS` do not.
+- `math.random` starts as after `math.randomseed(randomSeed)`: on Redis 6.2
+  before every script, which real 6.2 starts with 0, and later once per server,
+  whose scripts go on with one sequence. Without the option it answers as on a
+  real server that has just started, so it is the same on each run.
+- Which members a seed picks may change with a release of this package.
+- `mock.flush()` and `mock.reset()` do not start the sequence again; a new mock
+  does.
+- Each node of a cluster has a sequence of its own, started with the same seed.
+  `ioredis` sends a command without a key (`RANDOMKEY`) to a node it picks at
+  random itself.
 
 #### Closing
 
@@ -443,6 +475,7 @@ createRedisCluster(options: RedisClusterOptions): RedisCluster
 | `availabilityZone` | `string` | `''` | Zone CONFIG GET and HELLO report (Valkey 8.0+). |
 | `requirepass` | `string` | `undefined` | Password clients must `AUTH` with; `CONFIG SET requirepass` changes it. |
 | `luaInstructionLimit` | `number` | `50000000` | Lua instructions a script may run before it is ended with an error. |
+| `randomSeed` | `number` | `undefined` | Makes random answers repeatable ([details](#random-seed)). |
 | `logger`            | `Pick<Logger, 'error'>` | `undefined`   | Internal errors; else `console.error`.                 |
 
 ---
@@ -494,6 +527,7 @@ new RedisServerState(options?: RedisServerStateOptions)
 | `availabilityZone` | `string` | `''` | Zone CONFIG GET and HELLO report (Valkey 8.0+). |
 | `requirepass` | `string` | `undefined` | Password clients must `AUTH` with; `CONFIG SET requirepass` changes it. |
 | `luaInstructionLimit` | `number` | `50000000` | Lua instructions a script may run before it is ended with an error. |
+| `randomSeed` | `number` | `undefined` | Makes random answers repeatable ([details](#random-seed)). |
 | `clusterTopology` | `RedisClusterTopology` | `undefined`   | Optional cluster topology for slot routing. |
 | `pubsubBroker`    | `RedisPubSubBroker`    | `undefined`   | Optional broker for pub/sub operations.     |
 | `scriptCache`     | `RedisScriptCache`     | `undefined`   | Optional cache for Lua scripts.             |

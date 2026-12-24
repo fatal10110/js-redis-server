@@ -4,6 +4,8 @@
 // keeps both, so a policy changed at runtime finds the one it needs, where
 // real Redis reads the other's bits until the key is used again.
 
+import type { RandomSource } from '../core/random-source'
+
 export type KeyAccess = {
   /** The last access, in Unix milliseconds. */
   readonly at: number
@@ -30,12 +32,13 @@ export function accessed(
   access: KeyAccess,
   counted: boolean,
   now: number,
+  random: RandomSource,
 ): KeyAccess {
   const frequency = accessFrequency(access, now)
   if (!counted || frequency >= LFU_MAX) return { at: now, frequency }
 
   const base = Math.max(0, frequency - LFU_INIT_VAL)
-  const rises = Math.random() < 1 / (base * LFU_LOG_FACTOR + 1)
+  const rises = random.next() < 1 / (base * LFU_LOG_FACTOR + 1)
   return { at: now, frequency: rises ? frequency + 1 : frequency }
 }
 

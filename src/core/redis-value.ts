@@ -1,4 +1,5 @@
 import { textOrBytes } from './byte-text'
+import { RandomSource } from './random-source'
 
 // `valueBytes`, `formatBytes` and `messageBytes` are set only when the text
 // must reach the wire byte for byte and its readable form would not: a status,
@@ -55,10 +56,13 @@ export type RedisValue =
  * repeats included. Redis takes any count (#706), so the encoder draws the
  * picks while it writes them. `items` / `entries` of such a reply hold them all
  * at once and are built when first read, for a reader that is not the wire.
+ *
+ * `random` is the reply's own: the picks may be drawn while other commands run.
  */
 export type RandomPicks<T> = {
   readonly count: number
   readonly choices: readonly T[]
+  readonly random: RandomSource
 }
 
 export const RedisValue = {
@@ -120,8 +124,12 @@ export const RedisValue = {
     entries,
   }),
   /** An `array` of `count` random picks from `choices`, see {@link RandomPicks}. */
-  randomPicks: (choices: readonly RedisValue[], count: number): RedisValue => {
-    const picks = { count, choices }
+  randomPicks: (
+    choices: readonly RedisValue[],
+    count: number,
+    random = new RandomSource(),
+  ): RedisValue => {
+    const picks = { count, choices, random: random.fork() }
     let items: RedisValue[] | undefined
     return {
       kind: 'array',
@@ -135,8 +143,9 @@ export const RedisValue = {
   randomPairs: (
     choices: readonly [RedisValue, RedisValue][],
     count: number,
+    random = new RandomSource(),
   ): RedisValue => {
-    const picks = { count, choices }
+    const picks = { count, choices, random: random.fork() }
     let entries: [RedisValue, RedisValue][] | undefined
     return {
       kind: 'flat-pairs',
@@ -164,12 +173,11 @@ export const RedisValue = {
         },
 }
 
-function drawPicks<T>({ count, choices }: RandomPicks<T>): T[] {
-  return Array.from({ length: count }, () => choices[randomIndex(choices)])
-}
-
-export function randomIndex(values: readonly unknown[]): number {
-  return Math.floor(Math.random() * values.length)
+function drawPicks<T>({ count, choices, random }: RandomPicks<T>): T[] {
+  return Array.from(
+    { length: count },
+    () => choices[random.index(choices.length)],
+  )
 }
 
 type ValueOf<K extends RedisValue['kind']> = Extract<RedisValue, { kind: K }>
