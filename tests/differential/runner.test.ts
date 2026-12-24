@@ -10,6 +10,7 @@ import type { Case } from '../../scripts/differential/case'
 import {
   knownDifference,
   type Difference,
+  type KnownDifference,
 } from '../../scripts/differential/known-differences'
 import { alignNoise, maskNoise } from '../../scripts/differential/masks'
 import { keyspaceEventCases } from '../../scripts/differential/keyspace-events'
@@ -254,41 +255,23 @@ describe('differential run: known differences', () => {
     real: '*-1',
     mock: '$-1',
   }
-  const issue = (preset: CompatibilitySpec, changes: Partial<Difference>) =>
-    knownDifference(resolveCompatibilityProfile(preset), {
-      ...difference,
-      ...changes,
-    })?.issue
 
   test('matches the difference of its issue, and no other', () => {
-    const changes = {
-      real: '-ERR @err_handler_def:9: attempt to concatenate',
-      mock: '-ERR @user_script:1: nil',
+    const entry: KnownDifference = {
+      issue: 1,
+      what: 'a null array',
+      profiles: ['redis-7.2'],
+      matches: ({ real, mock }) => real === '*-1' && mock === '$-1',
     }
-    assert.strictEqual(issue('redis-6.2', changes), 540)
-    assert.strictEqual(issue('redis-7.0', changes), undefined)
-    assert.strictEqual(
-      issue('redis-6.2', { ...changes, mock: ':1' }),
-      undefined,
-    )
-    assert.strictEqual(issue('redis-7.2', {}), undefined)
-  })
-
-  test('error() with a table: only another error text', () => {
-    const at = (mock: string) =>
-      issue('redis-6.2', {
-        args: ['EVAL', 'error({err = "MY error"})', '0'],
-        commands: [['EVAL', 'error({err = "MY error"})', '0']],
-        real: "-ERR Error running script (call to f_1): @err_handler_def:9: err_handler_def:9: attempt to concatenate local 'err' (a table value)",
-        mock,
-      })
-    assert.strictEqual(
-      at('-ERR Error running script (call to f_1): @user_script:1: nil'),
-      540,
-    )
-    for (const mock of ['(closed)', '(timeout)', '$-1', '-ERR unknown']) {
-      assert.strictEqual(at(mock), undefined, mock)
-    }
+    const issue = (preset: CompatibilitySpec, changes: Partial<Difference>) =>
+      knownDifference(
+        resolveCompatibilityProfile(preset),
+        { ...difference, ...changes },
+        [entry],
+      )?.issue
+    assert.strictEqual(issue('redis-7.2', {}), 1)
+    assert.strictEqual(issue('redis-7.0', {}), undefined)
+    assert.strictEqual(issue('redis-7.2', { mock: ':1' }), undefined)
   })
 })
 

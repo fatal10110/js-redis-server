@@ -429,10 +429,11 @@ hands the script RESP3 replies — `HGETALL` as a `{map=…}` table, `ZSCORE` as
 
 After `redis.setresp(3)` a set reply (`SMEMBERS`, `SINTER`, `SUNION`,
 `SDIFF`, `SPOP` with a count) reaches the script as a `{set=…}` table, as in
-Redis. The script gaps that are still open (6.2's error handler, `1e15` and up
-as a `redis.call` number argument on 7.2, `set_repl` / `replicate_commands`, an error inside an array reply,
-which Valkey 9.0's `HPERSIST` gives for a wrong type, and the function a 6.2
-script gets for a verbatim reply after `redis.setresp(3)`) are tracked in
+Redis. The script gaps that are still open (an error inside an array reply to
+`redis.call`, which Valkey 9.0's `HPERSIST` gives for a wrong type and which
+aborts the script here, the function a 6.2 script gets for a verbatim reply
+after `redis.setresp(3)`, the order of the fields of a `{verbatim_string=…}`
+table, and `math.randomseed` with a seed outside int32) are tracked in
 [#540](https://github.com/fatal10110/js-redis-server/issues/540).
 
 `createIoredisMock` drives the real `ioredis` you installed, and creates it

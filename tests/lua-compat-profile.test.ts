@@ -61,6 +61,27 @@ describe('Lua engine profile per compatibility profile', () => {
     )
   })
 
+  // Both 7.2 lines began to write integers out in a patch release
+  // (redis-server 7.2.4 / 7.2.5, valkey-server 7.2.5 / 7.2.6).
+  for (const [flavor, version, sent] of [
+    ['redis', '7.0.15', '1000000000000000'],
+    ['redis', '7.2.4', '1e+15'],
+    ['redis', '7.2.5', '1000000000000000'],
+    ['valkey', '7.2.5', '1e+15'],
+    ['valkey', '7.2.6', '1000000000000000'],
+    ['valkey', '8.0.0', '1000000000000000'],
+  ] as const) {
+    test(`${flavor} ${version} sends the number 1e15 as ${sent}`, async () => {
+      client = await createInMemoryClient({
+        compatibility: { flavor, version },
+      })
+      assert.strictEqual(
+        await client.command('EVAL', "return redis.call('echo', 1e15)", '0'),
+        sent,
+      )
+    })
+  }
+
   test('valkey 8.0 gets its own sandbox', async () => {
     assert.deepStrictEqual(await sandbox('valkey-8.0'), {
       server: 1,

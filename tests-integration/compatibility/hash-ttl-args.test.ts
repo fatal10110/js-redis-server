@@ -170,23 +170,27 @@ describe(`hash field TTL arguments (${testRunner.getBackendName()}, ${profile})`
       await expectReply(conn, ['EXEC'], `*2\r\n${reply}+PONG\r\n`)
     })
 
+    test('a wrong type from redis.pcall', async () => {
+      const script = "return redis.pcall('HPERSIST', KEYS[1], 'FIELDS', 1, 'a')"
+      const reply = valkey ? `*1\r\n${WRONGTYPE}` : WRONGTYPE
+      await expectReply(conn, ['EVAL', script, '1', str], reply)
+    })
+
     test(
-      'a wrong type from a script',
+      'a wrong type from redis.call',
       { todo: valkey && 'an error inside an array reply (#540)' },
       async () => {
-        const call = (fn: string) =>
-          `return redis.${fn}('HPERSIST', KEYS[1], 'FIELDS', 1, 'a')`
+        const script =
+          "return redis.call('HPERSIST', KEYS[1], 'FIELDS', 1, 'a')"
         if (valkey) {
           // An error inside an array does not raise.
           const reply = `*1\r\n${WRONGTYPE}`
-          await expectReply(conn, ['EVAL', call('pcall'), '1', str], reply)
-          await expectReply(conn, ['EVAL', call('call'), '1', str], reply)
+          await expectReply(conn, ['EVAL', script, '1', str], reply)
           return
         }
-        await expectReply(conn, ['EVAL', call('pcall'), '1', str], WRONGTYPE)
         await expectReplyPrefix(
           conn,
-          ['EVAL', call('call'), '1', str],
+          ['EVAL', script, '1', str],
           '-WRONGTYPE Operation against a key',
         )
       },

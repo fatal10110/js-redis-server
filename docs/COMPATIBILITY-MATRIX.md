@@ -351,7 +351,10 @@ One row per `FeatureId`. A gate that is `-` everywhere is met only by a custom
 | `script.load-stays-on-node` | - | yes | yes | yes | yes | yes | yes | [#763](https://github.com/fatal10110/js-redis-server/issues/763) |
 | `script.noscript-short-wording` | - | - | - | - | - | yes | yes | [#502](https://github.com/fatal10110/js-redis-server/issues/502) |
 | `script.not-allowed-valkey-wording` | - | - | - | - | - | - | yes | [#492](https://github.com/fatal10110/js-redis-server/issues/492) |
+| `script.number-arg-integers` | - | - | - | yes | yes | yes | yes | [#894](https://github.com/fatal10110/js-redis-server/issues/894) |
 | `script.redis-version-props` | - | yes | yes | yes | yes | yes | yes | [#502](https://github.com/fatal10110/js-redis-server/issues/502) |
+| `script.replicate-commands-always-true` | - | yes | yes | yes | yes | yes | yes | [#894](https://github.com/fatal10110/js-redis-server/issues/894) |
+| `script.set-repl-one-argument` | - | - | yes | yes | yes | yes | yes | [#894](https://github.com/fatal10110/js-redis-server/issues/894) |
 | `script.shebang` | - | yes | yes | yes | yes | yes | yes | [#536](https://github.com/fatal10110/js-redis-server/issues/536) |
 | `script.shebang-engine-lookup` | - | - | - | - | - | - | yes | [#536](https://github.com/fatal10110/js-redis-server/issues/536) |
 | `script.show` | - | - | - | - | - | yes | yes | [#644](https://github.com/fatal10110/js-redis-server/issues/644) |
