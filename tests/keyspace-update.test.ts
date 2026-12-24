@@ -380,6 +380,7 @@ describe('RedisDatabase.withOrigin — a prototype-linked view (#444)', () => {
       'originViaScript',
       'originUnpropagated',
       'originSignal',
+      'originAnnouncedNew',
       'originTransaction',
       'missedKeys',
       'accessedKeys',

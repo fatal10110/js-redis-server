@@ -96,6 +96,11 @@ export class RedisDatabase {
    */
   readonly originSignal: SignalOrder | undefined = undefined
   /**
+   * Whether the command announced the key it creates ({@link announceNew})
+   * itself; set only on an {@link announcedNew} view.
+   */
+  private readonly originAnnouncedNew: boolean = false
+  /**
    * The running EXEC whose queue holds the string this handle's command
    * stores ({@link RedisStringData.heldBy}); set only on a {@link withOrigin}
    * view.
@@ -215,6 +220,7 @@ export class RedisDatabase {
       },
       originUnpropagated: { value: false, enumerable: true },
       originSignal: { value: undefined, enumerable: true },
+      originAnnouncedNew: { value: false, enumerable: true },
       originTransaction: {
         value: byName ? this.originTransaction : transaction,
         enumerable: true,
@@ -242,6 +248,16 @@ export class RedisDatabase {
   signalling(order: SignalOrder): RedisDatabase {
     return Object.create(this, {
       originSignal: { value: order, enumerable: true },
+    }) as RedisDatabase
+  }
+
+  /**
+   * This handle for an `update*` of a key the command announced as `new`
+   * already ({@link announceNew}), as {@link SetOptions.announceNew} for `set`.
+   */
+  announcedNew(): RedisDatabase {
+    return Object.create(this, {
+      originAnnouncedNew: { value: true, enumerable: true },
     }) as RedisDatabase
   }
 
@@ -534,7 +550,8 @@ export class RedisDatabase {
    * wrappers do this themselves for a key they create; a command calls it
    * directly only where real Redis adds the key before announcing anything
    * else: RENAME and MOVE publish `new` for the destination before
-   * `rename_from` / `move_from` for the source.
+   * `rename_from` / `move_from` for the source, and SMOVE before it signals
+   * the source as modified.
    */
   announceNew(key: Buffer): void {
     this.emit({ type: 'new', database: this.id, key: Buffer.from(key) })
@@ -803,7 +820,7 @@ export class RedisDatabase {
           type: 'delete',
           database: this.id,
           key: entry.key,
-          ...(order === 'last' && { signal: 'after' }),
+          ...DELETE_SIGNAL[order],
           // Announced as DEL there, like the commands of `replicaEvents`.
           ...(replicaEvents && { replicaEvents: ['del'] }),
         })
@@ -818,7 +835,7 @@ export class RedisDatabase {
     // bringing a watched key into existence as a write, but leaves a WATCH
     // intact for in-place metadata changes to an already-existing key — while
     // still announcing them, hence `notify`.
-    if (!existing) {
+    if (!existing && !this.originAnnouncedNew) {
       this.announceNew(entry.key)
     }
     if (dirty || !existing) {
@@ -1595,6 +1612,16 @@ const EMPTYING_SIGNAL: Readonly<Record<SignalOrder, InvalidationPoint>> = {
   event: 'after',
   last: 'none',
   none: 'none',
+}
+
+/** The signal of that `del`: by default the event ahead of it has it. */
+const DELETE_SIGNAL: Readonly<
+  Record<SignalOrder, Pick<RedisMutationEvent, 'signal'>>
+> = {
+  first: {},
+  event: {},
+  last: { signal: 'after' },
+  none: { signal: 'none' },
 }
 
 function signalOf({

@@ -590,16 +590,21 @@ export const smoveCommand = defineCommand({
       )
     }
 
-    // Published as the underlying srem / sadd, as real Redis does (#446); SREM
-    // itself signals the key ahead of its event.
+    // Published as the underlying srem / sadd, as real Redis does (#446). The
+    // source is signalled as modified after its events and the `new` of the
+    // destination (redis@7.2.4 t_set.c:687-701).
     const moved = ctx.db
       .withOrigin('srem')
-      .signalling('last')
+      .signalling('none')
       .updateSet(args.source, set => set.deleteMember(args.member))
     if (!moved) return integer(0)
 
+    const target = ctx.db.withOrigin('sadd')
+    if (destType === null) target.announceNew(args.destination)
+    ctx.db.signalTracking(args.source)
+
     const rules = setEncodingRules(ctx.server)
-    ctx.db.withOrigin('sadd').updateSet(args.destination, set => {
+    target.announcedNew().updateSet(args.destination, set => {
       // A new destination is created for its one member, as SADD would.
       if (set.size === 0) set.prepareForAdd(args.member, 1, rules)
       set.addMember(args.member, rules)

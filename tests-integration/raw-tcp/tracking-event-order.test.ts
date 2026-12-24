@@ -119,6 +119,35 @@ const setsAndZsets: Row[] = [
   })),
 ]
 
+/** With the `n` class on. SMOVE adds its destination, then signals the source. */
+const newKeys: Row[] = [
+  {
+    setup: SET,
+    command: 'SMOVE a b 1',
+    expected: 'srem a, new b, >a, >b, sadd b',
+  },
+  {
+    setup: ONE_MEMBER,
+    command: 'SMOVE a b 1',
+    expected: 'srem a, del a, new b, >a, >b, sadd b',
+  },
+  {
+    setup: [...ONE_MEMBER, 'SADD b 2'],
+    command: 'SMOVE a b 1',
+    expected: 'srem a, del a, >a, >b, sadd b',
+  },
+  {
+    setup: [...ONE_MEMBER, 'SADD b 1'],
+    command: 'SMOVE a b 1',
+    expected: 'srem a, del a, >a',
+  },
+  {
+    setup: SET,
+    command: 'EVAL return(redis.call("SMOVE",KEYS[1],KEYS[2],1)) 2 a b',
+    expected: 'srem a, new b, >a, >b, sadd b',
+  },
+]
+
 const streams: Row[] = [
   {
     command: 'XADD a 2-1 f v',
@@ -287,6 +316,18 @@ describe(`invalidation vs keyspace events (${testRunner.getBackendName()}, ${pro
       },
     ]),
   )
+
+  // The `new` class came with Redis 7.0.
+  test('new keys', { skip: profile === 'redis-6.2' }, async () => {
+    const notify = (classes: string) =>
+      writer.call('CONFIG', 'SET', 'notify-keyspace-events', classes)
+    assert.strictEqual(await notify('KEAn'), '+OK\r\n')
+    try {
+      await assertRows(newKeys)
+    } finally {
+      await notify('KEA')
+    }
+  })
 
   test('a key that expired: the event first', async () => {
     const prefix = `${run}:expiry`
