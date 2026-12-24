@@ -5,16 +5,14 @@ import { RedisResult } from '../core/redis-result'
 import { RedisValue } from '../core/redis-value'
 import { asCString } from '../core/subcommand-errors'
 import {
-  cloneRedisDataValue,
   keyHashSlot,
   type RedisDatabase,
-  type RedisDataValue,
   type RedisServerState,
 } from '../state'
-import { isEmptyCollection } from '../state/database'
 import type { SlotMigrationJob, SlotRange } from '../state/slot-migrations'
 import { redirectBlockedClients } from './blocking'
 import { parseClusterSlot } from './cluster-slot'
+import { importKey } from './cluster-slot-import'
 import {
   dropShardSubscribers,
   redirectAfterThisCommand,
@@ -40,10 +38,12 @@ export function migrateSlots(
   if (refusal) {
     throw new RedisCommandError(refusal)
   }
-  const jobs = parseMigrations(args, localNodeId, server).map(
-    ({ ranges, targetId }) =>
+  // From the last group to the first, which so is the newest (:1220-1239).
+  const jobs = parseMigrations(args, localNodeId, server)
+    .reverse()
+    .map(({ ranges, targetId }) =>
       server.slotMigrations.start(ranges, localNodeId, targetId),
-  )
+    )
   void server.runInTurn(() => {
     // Not awaited: the jobs take turns of their own.
     void runJobs(server, jobs)
@@ -281,7 +281,7 @@ function runJob(
   const keys = source.databases.map(database => keysBySlot(database))
   for (const [index, database] of source.databases.entries()) {
     for (const key of slots.flatMap(slot => keys[index].get(slot) ?? [])) {
-      importKey(database, target.databases[index], key)
+      importKey(database, target, index, key)
     }
   }
 
@@ -318,83 +318,4 @@ function keysBySlot(database: RedisDatabase): Map<number, Buffer[]> {
     else bySlot.set(slot, [key])
   }
   return bySlot
-}
-
-function importKey(from: RedisDatabase, to: RedisDatabase, key: Buffer): void {
-  const entry = from.storedEntry(key)
-  if (!entry || isEmptyCollection(entry.value)) {
-    return
-  }
-  const value = cloneRedisDataValue(entry.value)
-  if (value.type === 'stream') {
-    renewConsumers(value, to.clock.now())
-  }
-  to.takeOver({ key, value, expiresAt: entry.expiresAt }, importEvents(value))
-}
-
-/**
- * The consumers as the target's XCLAIM (one with pending entries) or XGROUP
- * CREATECONSUMER makes them. Its replicas get those too.
- */
-function renewConsumers(
-  stream: Extract<RedisDataValue, { type: 'stream' }>,
-  now: number,
-): void {
-  for (const group of stream.groups.values()) {
-    delete group.replicaEntriesRead
-    const claiming = new Set(
-      [...group.pending.values()].map(({ consumerId }) => consumerId),
-    )
-    for (const [id, consumer] of group.consumers) {
-      delete consumer.unpropagated
-      consumer.seenAt = now
-      consumer.activeAt = claiming.has(id) ? now : null
-    }
-  }
-}
-
-/** `AOF_REWRITE_ITEMS_PER_CMD` */
-const ITEMS_PER_COMMAND = 64
-
-/**
- * The events of the commands a value is sent as, those of an AOF rewrite
- * (`rewriteObjectRio`, valkey@9.0.0 aof.c:1791-2184).
- */
-function importEvents(value: RedisDataValue): string[] {
-  const perCommand = (event: string, items: number) =>
-    Array<string>(Math.ceil(items / ITEMS_PER_COMMAND)).fill(event)
-  switch (value.type) {
-    case 'string':
-      return ['set']
-    case 'list':
-      return perCommand('rpush', value.values.length)
-    case 'set':
-      return perCommand('sadd', value.members.size)
-    case 'zset':
-      return perCommand('zadd', value.members.size)
-    case 'hash': {
-      // One HSETEX per field with a TTL, then the others.
-      const expiring = [...value.fields.values()].filter(
-        ({ expiresAt }) => expiresAt !== undefined,
-      )
-      return [
-        ...expiring.flatMap(() => ['hset', 'hexpire']),
-        ...perCommand('hset', value.fields.size - expiring.length),
-      ]
-    }
-    case 'stream':
-      return [
-        ...(value.entries.length > 0
-          ? value.entries.map(() => 'xadd')
-          : ['xadd', 'xtrim']),
-        'xsetid',
-        ...[...value.groups.values()].flatMap(({ consumers }) => [
-          'xgroup-create',
-          ...[...consumers].map(() => 'xgroup-createconsumer'),
-        ]),
-      ]
-    case 'vectorset':
-      // No Valkey has them.
-      return ['vadd']
-  }
 }

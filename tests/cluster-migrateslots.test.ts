@@ -265,23 +265,37 @@ describe('CLUSTER MIGRATESLOTS (valkey-9.0)', () => {
     )
   })
 
-  test('several ranges and targets: newest job first', async () => {
-    const { a, connect, topology } = createCluster({ masters: 3 })
+  test('several groups: the first is the newest job', async () => {
+    const { a, b, connect, topology } = createCluster({ masters: 3 })
     const run = connect(a)
     await assertReplies(run, [
       [
-        'cluster migrateslots slotsrange 7 7 2 3 node master-1 slotsrange 9 9 node master-2',
+        'cluster migrateslots slotsrange 7 7 2 3 node master-1 slotsrange 9 9 node master-2 slotsrange 5 5 node master-1',
         OK,
       ],
     ])
     await settle()
     await assertJobs(run, [
-      entry('EXPORT', '9-9', 'success', { target: 'master-2' }),
       entry('EXPORT', '7-7 2-3', 'success'),
+      entry('EXPORT', '9-9', 'success', { target: 'master-2' }),
+      entry('EXPORT', '5-5', 'success'),
+    ])
+    // A real target lists them in the order they reached it: this or 5-5 first.
+    await assertJobs(connect(b), [
+      entry('IMPORT', '7-7 2-3', 'success'),
+      entry('IMPORT', '5-5', 'success'),
     ])
     assert.deepStrictEqual(
-      [1, 2, 3, 4, 7, 9].map(slot => topology.getSlotOwner(slot)?.id),
-      ['master-0', 'master-1', 'master-1', 'master-0', 'master-1', 'master-2'],
+      [1, 2, 3, 4, 5, 7, 9].map(slot => topology.getSlotOwner(slot)?.id),
+      [
+        'master-0',
+        'master-1',
+        'master-1',
+        'master-0',
+        'master-1',
+        'master-1',
+        'master-2',
+      ],
     )
   })
 
@@ -518,6 +532,129 @@ describe('what the clients see of a migration (valkey-9.0)', () => {
       consumers,
       /\$2\r\nc2\r\n\$7\r\npending\r\n:0\r\n\$4\r\nidle\r\n:\d+\r\n\$8\r\ninactive\r\n:-1\r\n/,
     )
+  })
+
+  // The target gets a key as commands, so it encodes the value anew.
+  const long = 'x'.repeat(100)
+  const rebuilt: readonly {
+    write: readonly string[]
+    source: string
+    target: string
+    /** Under {@link limits}, where it differs. */
+    limited?: string
+  }[] = [
+    { write: ['APPEND K a', 'APPEND K b'], source: 'raw', target: 'embstr' },
+    { write: ['APPEND K 12', 'APPEND K 3'], source: 'raw', target: 'int' },
+    { write: ['PFADD K a b'], source: 'raw', target: 'embstr' },
+    {
+      write: ['SET K 1', 'INCRBYFLOAT K 1'],
+      source: 'embstr',
+      target: 'int',
+    },
+    {
+      write: ['SADD K 3 1 2 x', 'SREM K x'],
+      source: 'listpack',
+      target: 'intset',
+      limited: 'hashtable',
+    },
+    {
+      write: [`SADD K a ${long}`, `SREM K ${long}`],
+      source: 'hashtable',
+      target: 'listpack',
+    },
+    {
+      write: ['SADD K a b c'],
+      source: 'listpack',
+      target: 'listpack',
+      limited: 'hashtable',
+    },
+    {
+      write: [`ZADD K 1 a 2 ${long}`, `ZREM K ${long}`],
+      source: 'skiplist',
+      target: 'listpack',
+      limited: 'skiplist',
+    },
+    {
+      write: [`HSET K f v g ${long}`, 'HDEL K g'],
+      source: 'hashtable',
+      target: 'listpack',
+      limited: 'hashtable',
+    },
+    {
+      write: ['HSET K f v', 'HEXPIRE K 1000 FIELDS 1 f'],
+      source: 'hashtable',
+      target: 'hashtable',
+    },
+    {
+      write: [`RPUSH K ${`${'x'.repeat(3000)} `.repeat(3)}y`, 'LPOP K 1'],
+      source: 'quicklist',
+      target: 'listpack',
+      limited: 'quicklist',
+    },
+  ]
+  const limits = {
+    'set-max-intset-entries': '2',
+    'set-max-listpack-entries': '2',
+    'zset-max-listpack-entries': '0',
+    'hash-max-listpack-entries': '0',
+    'list-max-listpack-size': '1',
+  }
+
+  for (const limited of [false, true]) {
+    test(`encodings, ${limited ? "the target's limits lowered" : 'default limits'}`, async () => {
+      const { a, b, replicaOfB, connect } = createCluster()
+      const run = connect(a)
+      const onB = connect(b)
+      const onReplica = connect(replicaOfB)
+      await onReplica('READONLY')
+      if (limited) {
+        for (const [name, value] of Object.entries(limits)) {
+          assert.strictEqual(await onB(`CONFIG SET ${name} ${value}`), OK)
+        }
+      }
+      for (const [index, { write, source }] of rebuilt.entries()) {
+        const key = `{bar}${index}`
+        for (const command of write) {
+          const reply = await run(command.replace(' K', ` ${key}`))
+          assert.ok(!reply.startsWith('-'), `${command}: ${reply}`)
+        }
+        assert.strictEqual(
+          await run(`OBJECT ENCODING ${key}`),
+          bulk(source),
+          write.join(),
+        )
+      }
+      await run(migrate)
+      await settle()
+      for (const [index, row] of rebuilt.entries()) {
+        const command = `OBJECT ENCODING {bar}${index}`
+        const expected = bulk((limited && row.limited) || row.target)
+        assert.strictEqual(await onB(command), expected, row.write.join())
+        if (!limited) {
+          assert.strictEqual(await onReplica(command), expected)
+        }
+      }
+    })
+  }
+
+  test('what depends on the encoding: a score of -0, stream nodes', async () => {
+    const { a, b, connect } = createCluster()
+    const run = connect(a)
+    const onB = connect(b)
+    const scores = 'ZRANGE {bar}z 0 -1 WITHSCORES'
+    await run(`ZADD {bar}z -0 a 2 ${long}`)
+    await run(`ZREM {bar}z ${long}`)
+    assert.strictEqual(await run(scores), `*2\r\n${bulk('a')}${bulk('-0')}`)
+    for (const key of ['{bar}x', '{bar}y']) {
+      for (let id = 1; id <= 150; id++) await run(`XADD ${key} ${id}-1 f v`)
+      await run(`XTRIM ${key} MAXLEN 90`)
+    }
+    assert.strictEqual(await run('XTRIM {bar}x MAXLEN ~ 50'), ':40\r\n')
+
+    await run(migrate)
+    await settle()
+    assert.strictEqual(await onB(scores), `*2\r\n${bulk('a')}${bulk('0')}`)
+    assert.strictEqual(await onB('XTRIM {bar}y MAXLEN ~ 50'), ':0\r\n')
   })
 
   test('WATCH, tracking, blocked clients and shard subscribers', async () => {

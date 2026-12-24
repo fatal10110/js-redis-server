@@ -403,7 +403,9 @@ logs its jobs (`RedisServerState.slotMigrations`) and answers. Each job then
 holds a turn of both nodes, taken in the order of the topology so that two nodes
 trading slots cannot deadlock, and copies the keys (`RedisDatabase.takeOver`),
 assigns the slots, settles their clients as above and drops the keys
-(`RedisDatabase.handOver`).
+(`RedisDatabase.handOver`). A real target gets a key as commands, so
+[`src/commands/cluster-slot-import.ts`](../src/commands/cluster-slot-import.ts)
+encodes its value anew, under the target's limits.
 
 While `cluster-slot-stats-enabled` is on (Valkey 8.0+), the policy also tells
 the executor the slot a command counts for (`CommandDispatch.slot`), and
