@@ -148,6 +148,25 @@ for (const [kind, create] of Object.entries(KINDS)) {
       await CLOSES.quit(duplicate)
       await assertServerClosed(nodes)
     })
+
+    // It connects from its constructor, or with its first command when lazy.
+    for (const lazyConnect of [false, true]) {
+      test(`a duplicate of a closed client opens the server (lazyConnect: ${lazyConnect})`, async () => {
+        const clock = new MockClock()
+        client = await create(clock)
+        await CLOSES.quit(client)
+        await assertServerClosed(nodes)
+        const duplicate =
+          'nodes' in client
+            ? client.duplicate([], { lazyConnect })
+            : client.duplicate({ lazyConnect })
+        await duplicate.set('k', 'v', 'PX', 50)
+        await clock.advanceTime(1000)
+        assert.strictEqual(await expiredKeys(duplicate), 1)
+        await CLOSES.quit(duplicate)
+        await assertServerClosed(nodes)
+      })
+    }
   })
 }
 

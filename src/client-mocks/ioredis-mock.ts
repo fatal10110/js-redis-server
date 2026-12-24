@@ -64,7 +64,7 @@ export type CreateIoredisMockOptions =
  *
  * Each client closes on its own, `duplicate()`s included, as clients of one real
  * server do; the in-memory server closes with the last of them, and opens again
- * with the first that calls `connect()`.
+ * with the first that connects, by `connect()` or as a new `duplicate()`.
  *
  * `ioredis` is an optional peer dependency, imported lazily, so the core stays
  * dependency-free.
@@ -344,7 +344,8 @@ type MockServer = {
  * which ioredis does itself. Both `quit()` and `disconnect()` are wrapped, so
  * the virtual connections and server state are torn down no matter which path
  * the consumer (or ioredis itself) takes. A client that connects again, by the
- * consumer or by ioredis' own reconnect, opens the server again.
+ * consumer or by ioredis' own reconnect, opens the server again, and so does a
+ * `duplicate()` of a closed client.
  */
 function closeWithLastClient(
   client: RedisClient | RedisCluster,
@@ -421,6 +422,11 @@ function closeWithLastClient(
     tracked.duplicate = ((...args: unknown[]) => {
       const duplicate = originalDuplicate(...args)
       track(duplicate)
+      // It connects from its constructor, before its connect() is wrapped; a
+      // lazy one calls the wrapped connect() later.
+      if (duplicate.status === 'connecting') {
+        server.reopen()
+      }
       return duplicate
     }) as typeof tracked.duplicate
   }
