@@ -529,8 +529,6 @@ new RedisServerState(options?: RedisServerStateOptions)
 | `randomSeed` | `number` | `undefined` | Makes random answers repeatable ([details](#random-seed)). |
 | `clusterTopology` | `RedisClusterTopology` | `undefined`   | This node's cluster; needs `clusterNodeId`. |
 | `clusterNodeId`   | `string`               | `undefined`   | Its node there; needs `clusterTopology`.    |
-| `pubsubBroker`    | `RedisPubSubBroker`    | `undefined`   | Optional broker for pub/sub operations.     |
-| `scriptCache`     | `RedisScriptCache`     | `undefined`   | Optional cache for Lua scripts.             |
 
 ---
 

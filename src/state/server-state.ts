@@ -42,10 +42,6 @@ export type RedisServerStateOptions = {
   clusterTopology?: RedisClusterTopology
   /** Which node of `clusterTopology` this server is. */
   clusterNodeId?: string
-  monitorFeed?: RedisMonitorFeed
-  pubsubBroker?: RedisPubSubBroker
-  scriptCache?: RedisScriptCache
-  functionRegistry?: RedisFunctionRegistry
   /**
    * Interval for the background active-expiry sweep. Set to `false` to disable
    * the timer for tests that need full manual control of expiration.
@@ -114,10 +110,10 @@ const DEFAULT_PORT = 6379
 
 export class RedisServerState {
   readonly databases: RedisDatabase[]
-  readonly scriptCache: RedisScriptCache
-  readonly monitorFeed: RedisMonitorFeed
+  readonly scriptCache = new RedisScriptCache()
+  readonly monitorFeed = new RedisMonitorFeed()
   readonly pubsubBroker: RedisPubSubBroker
-  readonly functionRegistry: RedisFunctionRegistry
+  readonly functionRegistry = new RedisFunctionRegistry()
   readonly clusterTopology: RedisClusterTopology
   readonly enableDebugCommand: EnableDebugCommand
   readonly profile: CompatibilityProfile
@@ -263,12 +259,7 @@ export class RedisServerState {
           random: this.random.fork(),
         }),
     )
-    this.scriptCache = options?.scriptCache ?? new RedisScriptCache()
-    this.functionRegistry =
-      options?.functionRegistry ?? new RedisFunctionRegistry()
-    this.monitorFeed = options?.monitorFeed ?? new RedisMonitorFeed()
-    this.pubsubBroker =
-      options?.pubsubBroker ?? new RedisPubSubBroker(this.profile)
+    this.pubsubBroker = new RedisPubSubBroker(this.profile)
     this.clusterTopology =
       options?.clusterTopology ?? new RedisClusterTopology()
     this.clusterNodeId = options?.clusterNodeId

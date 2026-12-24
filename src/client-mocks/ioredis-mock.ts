@@ -1,23 +1,22 @@
-import { createRedisCommandExecutor } from '../commands'
-import { buildClusterNodes } from '../cluster'
+import {
+  createBackend,
+  SOCKETLESS_CLUSTER_BASE_PORT,
+  type Backend,
+} from '../backend'
 import type { CompatibilitySpec } from '../core/compatibility'
 import {
   createVirtualConnection,
   type VirtualConnection,
 } from '../core/transports/virtual-connection'
-import { RedisServerState, type EnableDebugCommand } from '../state'
-import { seedStandalone, seedCluster, type SeedEntry } from '../seed'
-import { InMemoryNodeRegistry, type NodePipeline } from './node-registry'
+import type { EnableDebugCommand } from '../state'
+import type { SeedEntry } from '../seed'
+import type { NodePipeline } from './node-registry'
 import type {
   Redis as RedisClient,
   Cluster as RedisCluster,
   RedisOptions,
 } from 'ioredis'
 import type AbstractConnector from 'ioredis/built/connectors/AbstractConnector'
-
-const DEFAULT_HOST = '127.0.0.1'
-const DEFAULT_DATABASE_COUNT = 16
-const DEFAULT_CLUSTER_BASE_PORT = 7000
 
 type IoredisMockServerOptions = {
   /** Redis/Valkey version to emulate (defaults to `redis-8.0`). */
@@ -41,7 +40,13 @@ export type CreateIoredisMockStandaloneOptions = IoredisMockServerOptions & {
 }
 
 export type CreateIoredisMockClusterOptions = IoredisMockServerOptions & {
-  cluster: { masters: number; replicasPerMaster?: number }
+  cluster: {
+    masters: number
+    /** Replicas of each master. Defaults to 0. */
+    replicas?: number
+    /** The older name of `replicas`, which wins when both are set. */
+    replicasPerMaster?: number
+  }
 }
 
 export type CreateIoredisMockOptions =
@@ -73,13 +78,36 @@ export async function createIoredisMock(
   options: CreateIoredisMockOptions = {},
 ): Promise<RedisClient | RedisCluster> {
   const ioredis = await loadIoredis()
-
-  if (options.cluster) {
-    return createClusterMock(ioredis, options.cluster, options)
+  const { cluster } = options
+  const backend = createBackend({
+    cluster: cluster
+      ? {
+          masters: cluster.masters,
+          replicas: cluster.replicas ?? cluster.replicasPerMaster,
+          basePort: SOCKETLESS_CLUSTER_BASE_PORT,
+        }
+      : undefined,
+    databaseCount: options.cluster
+      ? undefined
+      : options.databaseCount || undefined,
+    enableDebugCommand: options.enableDebugCommand,
+    compatibility: options.compatibility,
+    randomSeed: options.randomSeed,
+  })
+  if (options.seed) {
+    await backend.seed(options.seed)
   }
 
-  const databaseCount = options.databaseCount || DEFAULT_DATABASE_COUNT
-  return createStandaloneMock(ioredis, databaseCount, options)
+  const tracker = new VirtualConnectionTracker()
+  const Connector = buildConnectorClass(ioredis, backend, tracker)
+  const client = cluster
+    ? createClusterClient(ioredis, backend, Connector)
+    : createStandaloneClient(ioredis, backend, Connector)
+  closeWithLastClient(client, async () => {
+    await tracker.closeAll()
+    backend.close()
+  })
+  return client
 }
 
 /**
@@ -146,16 +174,17 @@ class VirtualConnectionTracker {
 
 /**
  * Build the `Connector` class ioredis instantiates (`new Connector(options)`).
- * It resolves its own `options.host/port` against the registry and opens a
+ * It resolves its own `options.host/port` against the backend and opens a
  * virtual connection to that node's in-memory pipeline. Closing over the
- * registry + tracker means `duplicate()` (same `Connector` reference) reuses the
+ * backend + tracker means `duplicate()` (same `Connector` reference) reuses the
  * same pipelines — the two clients share one keyspace + pub/sub broker.
  */
 function buildConnectorClass(
   ioredis: IoredisModule,
-  registry: InMemoryNodeRegistry,
+  backend: Backend,
   tracker: VirtualConnectionTracker,
 ) {
+  const [firstNode] = backend.nodes
   type ConnectorOptions = {
     disconnectTimeout?: number
     host?: string
@@ -169,13 +198,13 @@ function buildConnectorClass(
     constructor(options: unknown) {
       const opts = (options ?? {}) as ConnectorOptions
       super(opts.disconnectTimeout ?? 0)
-      this.host = opts.host ?? DEFAULT_HOST
-      this.port = opts.port ?? registry.nodes()[0]?.port ?? 0
+      this.host = opts.host ?? firstNode.host
+      this.port = opts.port ?? firstNode.port
     }
 
     connect(): Promise<AbstractConnector['stream']> {
       this.connecting = true
-      const pipeline = registry.resolve(this.host, this.port)
+      const pipeline = backend.resolve(this.host, this.port)
       if (!pipeline) {
         return Promise.reject(
           new Error(
@@ -194,37 +223,15 @@ function buildConnectorClass(
   }
 }
 
-async function createStandaloneMock(
+function createStandaloneClient(
   ioredis: IoredisModule,
-  databaseCount: number,
-  {
-    compatibility,
-    enableDebugCommand,
-    randomSeed,
-    seed,
-  }: IoredisMockServerOptions,
-): Promise<RedisClient> {
-  const state = new RedisServerState({
-    databaseCount,
-    enableDebugCommand,
-    compatibility,
-    randomSeed,
-  })
-  const executor = createRedisCommandExecutor({ compatibility })
-
-  if (seed) {
-    await seedStandalone(state, seed)
-  }
-
-  const registry = new InMemoryNodeRegistry()
-  registry.register(DEFAULT_HOST, 6379, { state, executor })
-
-  const tracker = new VirtualConnectionTracker()
-  const Connector = buildConnectorClass(ioredis, registry, tracker)
-
-  const redis = new ioredis.Redis({
-    host: DEFAULT_HOST,
-    port: 6379,
+  backend: Backend,
+  Connector: InMemoryConnectorClass,
+): RedisClient {
+  const { host, port } = backend.nodes[0]
+  return new ioredis.Redis({
+    host,
+    port,
     Connector,
     lazyConnect: false,
     // No real socket = no real reconnect; a failed (post-close) connect must
@@ -232,83 +239,28 @@ async function createStandaloneMock(
     retryStrategy: () => null,
     maxRetriesPerRequest: 1,
   })
-
-  closeWithLastClient(redis, () =>
-    Promise.all([tracker.closeAll(), Promise.resolve(state.close())]),
-  )
-  return redis
 }
 
-async function createClusterMock(
+function createClusterClient(
   ioredis: IoredisModule,
-  options: { masters: number; replicasPerMaster?: number },
-  {
-    compatibility,
-    enableDebugCommand,
-    randomSeed,
-    seed,
-  }: IoredisMockServerOptions,
-): Promise<RedisCluster> {
-  const built = buildClusterNodes({
-    masters: options.masters,
-    replicasPerMaster: options.replicasPerMaster ?? 0,
-    basePort: DEFAULT_CLUSTER_BASE_PORT,
-    enableDebugCommand,
-    compatibility,
-    randomSeed,
-  })
-
-  if (seed) {
-    // buildClusterNodes exposes each node's state as `.state`; seedCluster wants
-    // `.server` — same RedisServerState, just bridge the field name.
-    await seedCluster(
-      {
-        topology: built.topology,
-        nodes: built.nodes.map(node => ({ id: node.id, server: node.state })),
-      },
-      seed,
-    )
-  }
-
-  const registry = new InMemoryNodeRegistry()
-  for (const node of built.nodes) {
-    registry.register(node.host, node.port, {
-      state: node.state,
-      executor: node.executor,
-    })
-  }
-
-  const tracker = new VirtualConnectionTracker()
-  const Connector = buildConnectorClass(ioredis, registry, tracker)
-
-  const firstNode = built.nodes[0]
-  const cluster = new ioredis.Cluster(
-    [{ host: firstNode.host, port: firstNode.port }],
-    {
-      lazyConnect: false,
-      // A bounded refresh timeout keeps a misconfigured cluster from hanging.
-      slotsRefreshTimeout: 10000,
-      redisOptions: {
-        Connector,
-        maxRetriesPerRequest: 1,
-      },
-      // No real sockets, so neither the cluster nor a lost node should keep
-      // retrying — a closed mock must let the process exit.
-      clusterRetryStrategy: () => null,
-      clusterNodeRetryStrategy: () => null,
+  backend: Backend,
+  Connector: InMemoryConnectorClass,
+): RedisCluster {
+  const { host, port } = backend.nodes[0]
+  const cluster = new ioredis.Cluster([{ host, port }], {
+    lazyConnect: false,
+    // A bounded refresh timeout keeps a misconfigured cluster from hanging.
+    slotsRefreshTimeout: 10000,
+    redisOptions: {
+      Connector,
+      maxRetriesPerRequest: 1,
     },
-  )
-  connectSubscribersInMemory(cluster, Connector)
-
-  closeWithLastClient(cluster, async () => {
-    await tracker.closeAll()
-    for (const link of built.replicationLinks) {
-      link.close()
-    }
-    for (const node of built.nodes) {
-      node.state.close()
-    }
+    // No real sockets, so neither the cluster nor a lost node should keep
+    // retrying — a closed mock must let the process exit.
+    clusterRetryStrategy: () => null,
+    clusterNodeRetryStrategy: () => null,
   })
+  connectSubscribersInMemory(cluster, Connector)
   return cluster
 }
 

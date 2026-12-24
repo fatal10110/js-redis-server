@@ -1,15 +1,9 @@
-import {
-  DEFAULT_HOST,
-  connectableHost,
-  formatHostPort,
-} from './core/network-address'
+import { formatHostPort } from './core/network-address'
 import { Resp2Server } from './core/transports/resp2/server'
 import { RedisClusterTopology, RedisServerState } from './state'
-import {
-  buildClusterNodes,
-  type RedisClusterOptions,
-  type ReplicationLink,
-} from './cluster'
+import { createBackend, type Backend } from './backend'
+import type { RedisClusterOptions } from './cluster'
+import type { Logger } from './logger'
 
 export type RedisClusterNodeHandle = {
   id: string
@@ -20,18 +14,24 @@ export type RedisClusterNodeHandle = {
   server: RedisServerState
 }
 
+/** What runs while the listeners of a {@link RedisCluster} do. */
+type Restartable = {
+  /** Undo {@link close}; does nothing when it was not closed. */
+  reopen(): void
+  close(): void
+}
+
 /**
- * A cluster of socket-backed nodes: {@link buildClusterNodes} assembles the
- * TCP-free pipelines, this wraps each in a {@link Resp2Server} and owns their
- * listen/close lifecycle. The socket layer of {@link buildClusterNodes} — kept
- * out of `cluster.ts` so the node-assembly there stays free of `net`.
+ * The TCP front end of a cluster {@link Backend}: one {@link Resp2Server} per
+ * node, and their listen/close lifecycle. Kept out of `backend.ts`, so that the
+ * socketless factories do not load the TCP server.
  */
 export class RedisCluster {
   readonly topology: RedisClusterTopology
   readonly nodes: readonly RedisClusterNodeHandle[]
 
   private readonly servers: Resp2Server[]
-  private readonly replicationLinks: ReplicationLink[]
+  private readonly restartables: readonly Restartable[]
   /** The nodes being bound by a {@link listen} in progress, if any. */
   private binding?: Promise<void>
 
@@ -39,18 +39,18 @@ export class RedisCluster {
     topology: RedisClusterTopology,
     nodes: readonly RedisClusterNodeHandle[],
     servers: readonly Resp2Server[],
-    replicationLinks: readonly ReplicationLink[],
+    restartables: readonly Restartable[],
   ) {
     this.topology = topology
     this.nodes = nodes
     this.servers = [...servers]
-    this.replicationLinks = [...replicationLinks]
+    this.restartables = [...restartables]
   }
 
   /** Start every node. After {@link close} it starts them again. */
   async listen(): Promise<void> {
-    for (const link of this.replicationLinks) {
-      link.reopen()
+    for (const restartable of this.restartables) {
+      restartable.reopen()
     }
     this.binding = this.bindNodes().finally(() => {
       this.binding = undefined
@@ -80,8 +80,8 @@ export class RedisCluster {
   }
 
   async close(): Promise<void> {
-    for (const link of this.replicationLinks) {
-      link.close()
+    for (const restartable of this.restartables) {
+      restartable.close()
     }
     // Nodes bind one after another: closing now would leave the listen in
     // progress to bind the remaining ones afterwards.
@@ -112,12 +112,28 @@ export class RedisCluster {
  * need to control when `listen()` runs.
  */
 export function createRedisCluster(options: RedisClusterOptions): RedisCluster {
-  const host = options.host || DEFAULT_HOST
-  const { topology, nodes, replicationLinks } = buildClusterNodes({
-    ...options,
-    host: connectableHost(host),
+  const {
+    masters,
+    replicasPerMaster,
+    basePort,
+    databasesPerNode,
+    logger,
+    ...settings
+  } = options
+  const backend = createBackend({
+    ...settings,
+    cluster: { masters, replicas: replicasPerMaster, basePort },
+    databaseCount: databasesPerNode,
   })
+  return serveCluster(backend, { host: options.host, logger })
+}
 
+/** The un-started TCP front end of a cluster backend. */
+export function serveCluster(
+  backend: Backend,
+  { host, logger }: { host?: string; logger?: Pick<Logger, 'error'> },
+): RedisCluster {
+  const { topology, nodes } = backend
   const handles: RedisClusterNodeHandle[] = []
   const servers: Resp2Server[] = []
 
@@ -135,7 +151,7 @@ export function createRedisCluster(options: RedisClusterOptions): RedisCluster {
     const server = new Resp2Server({
       server: node.state,
       executor: node.executor,
-      logger: options.logger,
+      logger,
       host,
       // As `clusterUpdateMyselfAnnouncedPorts`: redirects follow the node.
       onPortChange: port => {
@@ -151,5 +167,5 @@ export function createRedisCluster(options: RedisClusterOptions): RedisCluster {
     servers.push(server)
   }
 
-  return new RedisCluster(topology, handles, servers, replicationLinks)
+  return new RedisCluster(topology, handles, servers, [backend])
 }
