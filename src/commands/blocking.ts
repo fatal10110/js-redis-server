@@ -7,6 +7,7 @@ import {
 } from '../core/redis-context'
 import type { CompatibilityProfile } from '../core/compatibility/profile'
 import { INT64_MAX } from '../core/int64'
+import { openSlotsNode } from '../core/open-slots'
 import {
   type BinaryFloat,
   longDoubleTimesThousand,
@@ -55,7 +56,7 @@ export function redirectBlockedClients(server: RedisServerState): void {
       if (
         !owner ||
         topology.nodeCanServeReadonlySlot(node.id, slot) ||
-        topology.importingSource(node.id, slot)
+        topology.importingSource(openSlotsNode(node, session, server), slot)
       ) {
         continue
       }
@@ -140,11 +141,11 @@ export function serveReadyKeys(server: RedisServerState): void {
 export type BlockOnKeysOptions<TResult> = {
   keys: readonly Buffer[]
   /**
-   * Only a write or a SWAPDB that leaves one of `keys` holding this type wakes
-   * the waiter, as in real Redis: a key overwritten with another type (`SET k
-   * foo` on a key a `BLPOP` waits on) keeps the client blocked instead of
-   * waking it into a WRONGTYPE reply. The key must still hold it when the
-   * waiter is served.
+   * Only a write, a SWAPDB or a `signalKeyReady` that leaves one of `keys`
+   * holding this type wakes the waiter, as in real Redis: a key overwritten
+   * with another type (`SET k foo` on a key a `BLPOP` waits on) keeps the
+   * client blocked instead of waking it into a WRONGTYPE reply. The key must
+   * still hold it when the waiter is served.
    *
    * Omit it to wake on any modified-key event (write, delete, expiry, flush,
    * ...) that `wakesOn` takes, and on any `signalKeyReady` or SWAPDB, on the
@@ -155,8 +156,9 @@ export type BlockOnKeysOptions<TResult> = {
    */
   type?: RedisDataValue['type']
   /**
-   * Without `type`: which modified-key events count, for a command whose real
-   * counterpart is woken by some of them only (all, when omitted).
+   * Which modified-key events count, for a command whose real counterpart is
+   * woken by some of them only (all, when omitted). It shows even when nothing
+   * is ready: from 7.2 a woken command can be refused (`refuseRerun`).
    * `signalKeyReady` and SWAPDB always do.
    */
   wakesOn?: (event: RedisMutationEvent) => boolean
@@ -260,9 +262,11 @@ export async function blockOnKeys<TResult>(
     }
     if (type !== undefined) {
       return [
+        db.subscribeKeyReady(key, signal),
         // `valueType`, never `value`: reading that clones the whole value.
         db.subscribeKey(key, event => {
-          if (event.type === 'write' && event.valueType === type) signal()
+          if (event.type !== 'write' || event.valueType !== type) return
+          if (!wakesOn || wakesOn(event)) signal()
         }),
         db.subscribeKeySwap(key, swap => {
           if (swap.valueType === type) signal()

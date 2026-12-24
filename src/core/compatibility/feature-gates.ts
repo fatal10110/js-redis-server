@@ -1376,4 +1376,10 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // (redis@6.2.14 cluster.c:1485). Probed on six-node clusters of every
   // profile (#923).
   'cluster.gossip-skips-receiver': { redis: '7.4.0', valkey: '8.0.0' },
+  // A replica has the open slots of its master, which replicates CLUSTER
+  // SETSLOT, and answers a READONLY client ASK or TRYAGAIN by them
+  // (valkey@8.0.0 cluster.c:1065; masters only in valkey@7.2.4 :7323 and every
+  // Redis). Probed on clusters of redis 6.2.14, 7.0.15, 7.2.17, 7.4.4, 8.0.0
+  // and valkey 7.2.11, 8.0.0, 8.1.0, 9.0.0 (#890).
+  'cluster.replica-open-slots': { valkey: '8.0.0' },
 }
