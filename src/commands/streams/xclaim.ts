@@ -7,7 +7,7 @@ import {
   WrongNumberOfArgumentsError,
 } from '../../core/redis-error'
 import type { StreamId } from '../../state/data-types'
-import { array } from '../helpers'
+import { deferredArray } from '../helpers'
 import { createConsumerIfMissing, requireStreamGroup } from './groups'
 import { parseExactId, parseLongLong } from './ids'
 import { entryToReply, nullBulk, streamIdValue } from './replies'
@@ -209,6 +209,6 @@ export const xclaimCommand = defineCommand({
           ? nullBulk()
           : entryToReply(entry.id, entry.fields),
     )
-    return array(replies)
+    return deferredArray(replies)
   },
 })

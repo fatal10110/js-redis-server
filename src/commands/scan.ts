@@ -16,7 +16,7 @@ import { formatLongDoubleAuto } from '../core/double-format'
 import { hashEncoding } from '../state/hash-encoding'
 import { setEncoding } from '../state/set-encoding'
 import { zsetEncoding, zsetScanOrder } from '../state/zset-encoding'
-import { array, parseClampedInt64Token, scoreBuffer } from './helpers'
+import { deferredArray, parseClampedInt64Token, scoreBuffer } from './helpers'
 
 const UINT64_MAX = 2n ** 64n - 1n
 
@@ -75,7 +75,7 @@ export const keysCommand = defineCommand({
   keys: () => [],
   execute: (args, ctx) => {
     const matches = createMatcher(args.pattern, ctx.server.profile)
-    return array(
+    return deferredArray(
       ctx.db
         .unexpiredKeys()
         .filter(matches)

@@ -8,6 +8,7 @@ import type { CompatibilityProfile } from '../../core/compatibility/profile'
 import {
   INT64_MIN,
   array,
+  deferredArray,
   bulk,
   integer,
   parseClampedInt64Token,
@@ -116,6 +117,6 @@ export const lposCommand = defineCommand({
     if (!hasCount) {
       return results.length === 0 ? bulk(null) : integer(results[0])
     }
-    return array(results.map(idx => RedisValue.integer(idx)))
+    return deferredArray(results.map(idx => RedisValue.integer(idx)))
   },
 })

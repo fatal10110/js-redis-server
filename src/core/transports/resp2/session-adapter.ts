@@ -233,7 +233,11 @@ export class Resp2SessionAdapter {
   }
 
   private async handleFrame(frame: Resp2CommandFrame): Promise<void> {
-    const result = await this.session.execute(frame.command, frame.args)
+    const result = await this.session.execute(
+      frame.command,
+      frame.args,
+      frame.inline,
+    )
     await this.writeRedisResult(result)
   }
 

@@ -1299,6 +1299,10 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // error before. Probed on redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0
   // and valkey-server 8.0.0, 9.0.0 (#829).
   'shutdown.failover': { valkey: '9.0.0' },
+  // CLUSTER SLOT-STATS counts the header of a reply whose length is filled in
+  // last (`setDeferredReply`, valkey@8.1.0 networking.c:843; valkey@8.0.0 :801
+  // adds nothing). Probed on valkey 8.0.0, 8.1.0 and 9.0.0 clusters (#846).
+  'cluster.slot-stats-deferred-length': { valkey: '8.1.0' },
   // CLUSTER MYSHARDID (redis@7.2.0 cluster.c). Probed on redis-server 7.0.15,
   // 7.2.4 and valkey-server 9.0.0 cluster nodes (#864).
   'cluster.myshardid': { redis: '7.2.0', valkey: '7.2.0' },

@@ -4,6 +4,7 @@ import { t } from '../core/command-schema'
 import { errors } from '../core/redis-error'
 import type { RedisExecutionContext } from '../core/redis-context'
 import { RedisResult } from '../core/redis-result'
+import { deferredLength } from '../core/deferred-length'
 import { RedisValue } from '../core/redis-value'
 import type { RedisDatabase } from '../state'
 import { parseInt64Token } from './helpers'
@@ -214,7 +215,7 @@ function computeLcs(
       RedisValue.map([
         [
           RedisValue.bulkString(Buffer.from('matches')),
-          RedisValue.array(matches),
+          deferredLength(RedisValue.array(matches)),
         ],
         [RedisValue.bulkString(Buffer.from('len')), RedisValue.integer(total)],
       ]),

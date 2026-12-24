@@ -155,6 +155,14 @@ export interface RedisClientSession {
    * reply.
    */
   enqueuePush(result: RedisResult, beforeReply?: boolean): void
+  /** {@link enqueuePush} for a new push, counted in {@link outputBytes}. */
+  sendPush(result: RedisResult, beforeReply?: boolean): void
+  /**
+   * `net_output_bytes_curr_cmd`: what was written to the client since its last
+   * command ended, pushes included. Kept for CLUSTER SLOT-STATS, while that
+   * counts.
+   */
+  outputBytes: number
   onReset(cleanup: () => void): () => void
   resetPushProducers(): void
   readonly monitoring: boolean
@@ -235,6 +243,8 @@ export interface RedisExecutionContext {
   readonly session: RedisClientSession
   readonly executor: CommandExecutor
   readonly transactionReplay?: boolean
+  /** The client sent the command as an inline request. */
+  readonly inlineRequest?: boolean
   /** The running command's name as the client typed it. */
   readonly rawCommand?: Buffer
   /**

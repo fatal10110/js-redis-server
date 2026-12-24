@@ -285,6 +285,7 @@ export type FeatureId =
   | 'hash.past-time-expires'
   | 'set.ifeq'
   | 'shutdown.failover'
+  | 'cluster.slot-stats-deferred-length'
   | 'cluster.myshardid'
 
 export interface CompatibilityProfile {

@@ -7,6 +7,7 @@ import {
   WrongNumberOfArgumentsError,
   errors,
 } from '../../core/redis-error'
+import { deferredLength } from '../../core/deferred-length'
 import { RedisValue } from '../../core/redis-value'
 import type { CompatibilityProfile } from '../../core/compatibility'
 import type { StreamId } from '../../state/data-types'
@@ -183,7 +184,10 @@ export const xautoclaimCommand = defineCommand({
     )
     const deleted = result.deleted.map(id => streamIdValue(id))
 
-    const reply = [streamIdValue(result.nextStartId), RedisValue.array(claimed)]
+    const reply = [
+      deferredLength(streamIdValue(result.nextStartId)),
+      deferredLength(RedisValue.array(claimed)),
+    ]
     if (includeDeletedIds) {
       reply.push(RedisValue.array(deleted))
     }
