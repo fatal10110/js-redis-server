@@ -838,7 +838,7 @@ genuinely partitioned) but **sharing** the topology object, registered with:
 
 - extra cluster commands ([`createClusterCommands`](../src/commands/cluster.ts)):
   `CLUSTER`, scoped to that node's id
-  (`CLUSTER INFO`/`MYID`/`NODES`/`SHARDS`/`SLOTS`), plus `READONLY`/`READWRITE`.
+  (`CLUSTER INFO`/`MYID`/`MYSHARDID`/`NODES`/`SHARDS`/`SLOTS`), plus `READONLY`/`READWRITE`.
   These replace the standalone versions every executor registers, which
   answer `This instance has cluster support disabled` the way a real
   `cluster-enabled no` server does, and

@@ -179,6 +179,7 @@ One row per `FeatureId`. A gate that is `-` everywhere is met only by a custom
 | `cluster.info-node-fail-counts` | - | - | - | - | - | - | yes | [#604](https://github.com/fatal10110/js-redis-server/issues/604) |
 | `cluster.migrating-mixed-keys-tryagain` | - | yes | yes | yes | yes | yes | yes | [#85](https://github.com/fatal10110/js-redis-server/issues/85) |
 | `cluster.multi-db` | - | - | - | - | - | - | yes | [#301](https://github.com/fatal10110/js-redis-server/issues/301) |
+| `cluster.myshardid` | - | - | yes | yes | yes | yes | yes | [#864](https://github.com/fatal10110/js-redis-server/issues/864) |
 | `cluster.open-slot-refuses-cross-db` | - | - | - | - | - | - | yes | [#807](https://github.com/fatal10110/js-redis-server/issues/807) |
 | `cluster.replicate-no-one` | - | - | - | - | - | - | yes | [#652](https://github.com/fatal10110/js-redis-server/issues/652) |
 | `cluster.setslot-extra-args-ignored` | - | - | - | - | - | yes | yes | [#85](https://github.com/fatal10110/js-redis-server/issues/85) |

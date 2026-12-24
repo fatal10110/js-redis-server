@@ -1,3 +1,5 @@
+import { randomHexId } from './random-id'
+
 export type RedisClusterNodeRole = 'master' | 'replica'
 
 export type RedisClusterNode = {
@@ -80,6 +82,9 @@ export class RedisClusterTopology {
   /** The cluster's `currentEpoch`, the greatest epoch seen so far. */
   private latestEpoch = 0
 
+  /** Each shard's id, by its master's node id: random, made when asked for. */
+  private readonly shardIds = new Map<string, string>()
+
   constructor(public readonly nodes: readonly RedisClusterNode[] = []) {
     validateTopology(nodes)
     for (const node of nodes) {
@@ -97,6 +102,21 @@ export class RedisClusterTopology {
   configEpoch(node: RedisClusterNode | undefined): number {
     const masterId = node?.role === 'replica' ? node.masterId : node?.id
     return this.configEpochs.get(masterId ?? '') ?? 0
+  }
+
+  /**
+   * The shard id a node reports (`CLUSTER MYSHARDID`): its own on a master, its
+   * master's on a replica. A promoted replica gets a new one
+   * (valkey@9.0.0 cluster_legacy.c:7712).
+   */
+  shardId(nodeId: string): string {
+    const masterId = this.getNode(nodeId)?.masterId ?? nodeId
+    let id = this.shardIds.get(masterId)
+    if (id === undefined) {
+      id = randomHexId()
+      this.shardIds.set(masterId, id)
+    }
+    return id
   }
 
   calculateSlot(key: Buffer): number {

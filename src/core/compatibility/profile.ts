@@ -285,6 +285,7 @@ export type FeatureId =
   | 'hash.past-time-expires'
   | 'set.ifeq'
   | 'shutdown.failover'
+  | 'cluster.myshardid'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

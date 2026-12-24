@@ -1,4 +1,5 @@
 import type { Unsubscribe } from './mutation-events'
+import { randomHexId } from './random-id'
 
 /**
  * A server's place in a replication stream (`master_replid`,
@@ -7,7 +8,7 @@ import type { Unsubscribe } from './mutation-events'
  * replicas; a replica's is the master's offset of the last change it applied.
  */
 export class ReplicationState {
-  private currentId = randomReplicationId()
+  private currentId = randomHexId()
   private currentOffset = 0
   /** The history this server had before (`master_replid2`), if any. */
   previous?: { readonly id: string; readonly endOffset: number }
@@ -34,7 +35,7 @@ export class ReplicationState {
    */
   startOwnHistory(masterId: string): void {
     this.previous = { id: masterId, endOffset: this.currentOffset + 1 }
-    this.currentId = randomReplicationId()
+    this.currentId = randomHexId()
     this.keepsBacklog = true
   }
 
@@ -45,12 +46,4 @@ export class ReplicationState {
       this.listeners.delete(listener)
     }
   }
-}
-
-// The global, not `node:crypto`: the browser demo's stand-in for that module
-// has nothing random.
-function randomReplicationId(): string {
-  return Buffer.from(
-    globalThis.crypto.getRandomValues(new Uint8Array(20)),
-  ).toString('hex')
 }
