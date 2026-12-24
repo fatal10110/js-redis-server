@@ -42,12 +42,13 @@ profile, on the mock or, with `--real`, on real servers).
    `git checkout <base> -- <changed src files>`, run the test (it must fail), then
    `git checkout <head> -- <same files>`. Never use `git stash` (the stash is shared by every
    worktree). Run each new integration file against real servers of the profiles it covers
-   (`probe.py up` + `TEST_BACKEND=real REDIS_STANDALONE_ONLY=1 REDIS_COMPAT=...
-   REDIS_STANDALONE_PORT=...`; remove any one-off container you start with the `probe.py down`
-   line it prints). Expectations that encode mock behavior rather than probed real behavior are a [blocker]. Check the tier
-   (typed client method > raw-tcp > `.call`), key isolation (`randomKey()`), and that fixed
+   (`heavy.sh python3 scripts/agent-tools/profile_tests.py --real [-p <profiles>] <files>`).
+   Expectations that encode mock behavior rather than probed real behavior are a [blocker]. Check
+   the tier (typed client method > raw-tcp > `.call`), key isolation (`randomKey()`), and that fixed
    entries left `socketless/known-gaps.ts`.
-5. Docs. `docs/COMMANDS.md` for commands, ARCHITECTURE for structure. `CHANGELOG.md` is unchanged
+5. Docs. The page that describes the change is updated: `docs/COMMANDS.md` for commands and closed
+   differences, PROFILE-DIFFERENCES for what varies by profile, API for exports and options,
+   SOCKETLESS-MOCKS for the client mocks, ARCHITECTURE for structure. `CHANGELOG.md` is unchanged
    (only the release PR edits it): never ask for an entry, and ask to revert one. PR body has every
    user-visible change in its Summary, breaking ones marked, Verification with versions, Closes / Part of lines, no model names.
 6. Run the scoped gates yourself through `heavy.sh`: `npx tsc --noEmit`, eslint and prettier on
