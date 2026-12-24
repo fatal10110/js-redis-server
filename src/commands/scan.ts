@@ -377,7 +377,8 @@ function readRequired(
  * Before Redis 7.4 / Valkey 8.0 only leading whitespace is refused, so an
  * empty cursor is 0 (redis@7.2.4 db.c:885-902). string2ull() after it refuses
  * an empty cursor and a negative int64 in its canonical form, and takes
- * leading whitespace (redis@7.4.4 util.c:510-522) (#869).
+ * leading whitespace (redis@7.4.4 util.c:510-522) (#869). Valkey 9.0 looks for
+ * that int64 in the whole argument, so one with a NUL after it is taken (#883).
  */
 function parseCursor(raw: Buffer, profile: CompatibilityProfile): bigint {
   const nul = raw.indexOf(0)
@@ -392,7 +393,10 @@ function parseCursor(raw: Buffer, profile: CompatibilityProfile): bigint {
   }
 
   const magnitude = BigInt(digits)
-  const negativeInt64 = (parseInt64(value) ?? 0n) < 0n
+  const int64Text = profile.has('scan.cursor-int64-whole')
+    ? raw.toString('latin1')
+    : value
+  const negativeInt64 = (parseInt64(int64Text) ?? 0n) < 0n
   if (magnitude > UINT64_MAX || (strict && negativeInt64)) {
     throw errors.invalidCursor()
   }

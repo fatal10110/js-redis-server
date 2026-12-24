@@ -65,18 +65,24 @@ function isValidClientAttribute(value: Buffer): boolean {
   return asCString(value).every(byte => byte >= 0x21 && byte <= 0x7e)
 }
 
-function assertValidClientName(name: Buffer): void {
-  for (const byte of name) {
-    if (byte >= 0x21 && byte <= 0x7e) {
-      continue
-    }
-
+function assertValidClientName(
+  name: Buffer,
+  profile: CompatibilityProfile,
+): void {
+  const holdsNul = name.includes(0)
+  const refusesNul = !profile.has('client.name-c-string')
+  if (!isValidClientAttribute(name) || (holdsNul && refusesNul)) {
     throw new RedisCommandError(INVALID_CLIENT_NAME_MESSAGE)
   }
 }
 
-function setClientName(session: RedisClientSession, name: Buffer): void {
-  assertValidClientName(name)
+/** Stores the whole name, also what follows a NUL. */
+function setClientName(
+  session: RedisClientSession,
+  name: Buffer,
+  profile: CompatibilityProfile,
+): void {
+  assertValidClientName(name, profile)
 
   session.attributes.name = name.length === 0 ? null : name
 }
@@ -853,7 +859,8 @@ const CLIENT_CAPA_FILTER = /^r*$/
 /**
  * One of the filters Valkey 9.0 added, and has in a NOT-* form too
  * (valkey@9.0.0:src/networking.c:4582-4699), stored in `conditions`. `false`
- * for any other option.
+ * for any other option. NAME, IP, FLAGS and CAPA are C strings, up to the first
+ * NUL (#879).
  */
 function parseValkey90ClientFilter(
   option: string,
@@ -863,7 +870,7 @@ function parseValkey90ClientFilter(
 ): boolean {
   switch (option) {
     case 'name':
-      conditions.name = value
+      conditions.name = asCString(value)
       return true
     case 'lib-name':
       conditions.libraryName = value
@@ -872,10 +879,10 @@ function parseValkey90ClientFilter(
       conditions.libraryVersion = value
       return true
     case 'ip':
-      conditions.ip = value.toString()
+      conditions.ip = asCString(value).toString()
       return true
     case 'flags': {
-      const flags = value.toString()
+      const flags = asCString(value).toString()
       if (!CLIENT_FLAG_FILTER.test(flags)) {
         throw new RedisCommandError(
           `Unknown flags found in the ${negated ? 'NOT-FLAGS' : 'provided'} filter: ${flags}`,
@@ -885,7 +892,7 @@ function parseValkey90ClientFilter(
       return true
     }
     case 'capa': {
-      const capabilities = value.toString()
+      const capabilities = asCString(value).toString()
       if (!CLIENT_CAPA_FILTER.test(capabilities)) {
         throw new RedisCommandError(
           `Unknown capa found in the ${negated ? 'NOT-CAPA' : 'provided'} filter: ${capabilities}`,
@@ -960,7 +967,8 @@ function clientConditionResults(
   if (type !== undefined) results.push(clientType(session) === type)
   if (user !== undefined) results.push(session.user === user)
   if (conditions.name !== undefined) {
-    results.push(clientAttributeEquals(name, conditions.name))
+    // `strcmp`, so a name counts up to its first NUL too.
+    results.push(name !== null && asCString(name).equals(conditions.name))
   }
   if (conditions.libraryName !== undefined) {
     results.push(clientAttributeEquals(libraryName, conditions.libraryName))
@@ -1134,10 +1142,10 @@ function parseHelloOptions(
       }
 
       if (collect) {
-        assertValidClientName(args[i + 1])
+        assertValidClientName(args[i + 1], ctx.server.profile)
         pendingName = args[i + 1]
       } else {
-        setClientName(ctx.session, args[i + 1])
+        setClientName(ctx.session, args[i + 1], ctx.server.profile)
       }
       i++
       continue
@@ -1346,7 +1354,7 @@ export const clientCommand = defineCommand({
         1,
         ctx.server.profile,
       )
-      setClientName(ctx.session, args.args[0])
+      setClientName(ctx.session, args.args[0], ctx.server.profile)
       return ok()
     }
 
@@ -1687,7 +1695,7 @@ export const helloCommand = defineCommand({
     }
 
     if (pendingName !== undefined) {
-      setClientName(ctx.session, pendingName)
+      setClientName(ctx.session, pendingName, ctx.server.profile)
     }
 
     ctx.session.setProtocolVersion(version)
