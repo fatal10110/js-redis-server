@@ -139,14 +139,7 @@ export const randomkeyCommand = defineCommand({
   schema: t.object({}),
   flags: ['readonly', 'random', 'fast'],
   keys: () => [],
-  execute: (_args, ctx) => {
-    const keys = ctx.db.keys()
-    if (keys.length === 0) {
-      return bulk(null)
-    }
-
-    return bulk(keys[ctx.server.random.index(keys.length)])
-  },
+  execute: (_args, ctx) => bulk(ctx.db.randomKey(ctx.server.random)),
 })
 
 export const ttlCommand = defineCommand({

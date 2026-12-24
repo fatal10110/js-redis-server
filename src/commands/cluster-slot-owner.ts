@@ -8,9 +8,15 @@ import { redirectBlockedClients, serveReadyKeys } from './blocking'
 // What a slot that changes hands does to its keys, clients and counters, for
 // CLUSTER SETSLOT and MIGRATESLOTS.
 
-/** The keys of `db` that hash to `slot`, in the database's order. */
+/**
+ * The keys of `db` that hash to `slot`, in the database's order, those that
+ * expired but are still stored included.
+ */
 export function keysInSlot(db: RedisDatabase, slot: number): Buffer[] {
-  return db.keys().filter(key => keyHashSlot(key) === slot)
+  return db
+    .storedEntries()
+    .map(({ key }) => key)
+    .filter(key => keyHashSlot(key) === slot)
 }
 
 /**
