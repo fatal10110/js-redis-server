@@ -6,7 +6,8 @@ import type { CompatibilityProfile } from '../core/compatibility'
 // even where it advertises something this server does not implement (CLIENT
 // CAPA, the Valkey CLIENT LIST filters, ...). Captured from redis-server
 // 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and valkey-server 8.0.0, 8.1 and 9.0.0;
-// pinned by tests-integration/compatibility/container-help-gates.test.ts.
+// pinned by tests-integration/compatibility/container-help-gates.test.ts and,
+// for CLUSTER, tests-integration/raw-tcp/cluster-node-queries.test.ts.
 
 const HEADER = (container: string) =>
   `${container} <subcommand> [<arg> [value] [opt] ...]. Subcommands are:`
@@ -427,5 +428,131 @@ export function memoryHelpLines(profile: CompatibilityProfile): string[] {
     redis7
       ? '    sampled up to <count> times (default: 5, 0 means sample all).'
       : '    sampled up to <count> times (default: 5).',
+  ]
+}
+
+export function clusterHelpLines(profile: CompatibilityProfile): string[] {
+  const redis7 = profile.has('cluster.links')
+  const redis72 = profile.has('cluster.myshardid')
+  const busLast = profile.has('help.cluster-bus-last')
+  const master = profile.has('help.cluster-valkey-text') ? 'primary' : 'master'
+
+  const countKeysInSlot = [
+    'COUNTKEYSINSLOT <slot>',
+    '    Return the number of keys in <slot>.',
+  ]
+  const getKeysInSlot = [
+    'GETKEYSINSLOT <slot> <count>',
+    '    Return key names stored by current node in a slot.',
+  ]
+  const info = ['INFO', '    Return information about the cluster.']
+  const keySlot = ['KEYSLOT <key>', '    Return the hash slot for <key>.']
+  const address = redis72 ? '<ip:port@bus-port[,hostname]>' : '<ip:port>'
+  const node = [
+    'MYID',
+    '    Return the node id.',
+    ...(redis72 ? ['MYSHARDID', "    Return the node's shard id."] : []),
+    'NODES',
+    '    Return cluster configuration seen by node. Output format:',
+    `    <id> ${address} <flags> <${master}> <pings> <pongs> <epoch> <link> <slot> ...`,
+  ]
+  const replicas = ['REPLICAS <node-id>', '    Return <node-id> replicas.']
+  const slots = [
+    'SLOTS',
+    '    Return information about slots range mappings. Each range is made of:',
+    `    start, end, ${master} and replicas IP addresses, ports and ids`,
+    ...(profile.has('help.cluster-slot-stats')
+      ? [
+          'SLOT-STATS',
+          '    Return an array of slot usage statistics for slots assigned to the current node.',
+        ]
+      : []),
+    ...(redis7
+      ? [
+          'SHARDS',
+          '    Return information about slot range mappings and the nodes associated with them.',
+        ]
+      : []),
+  ]
+  // Up to 7.2 the entries above stand among those below.
+  const unlessBusLast = (...entries: string[][]) =>
+    busLast ? [] : entries.flat()
+
+  return [
+    HEADER('CLUSTER'),
+    ...(busLast
+      ? [countKeysInSlot, getKeysInSlot, info, keySlot, node, replicas, slots]
+      : []
+    ).flat(),
+    'ADDSLOTS <slot> [<slot> ...]',
+    '    Assign slots to current node.',
+    ...(redis7
+      ? [
+          'ADDSLOTSRANGE <start slot> <end slot> [<start slot> <end slot> ...]',
+          '    Assign slots which are between <start-slot> and <end-slot> to current node.',
+        ]
+      : []),
+    'BUMPEPOCH',
+    '    Advance the cluster config epoch.',
+    'COUNT-FAILURE-REPORTS <node-id>',
+    '    Return number of failure reports for <node-id>.',
+    ...unlessBusLast(countKeysInSlot),
+    'DELSLOTS <slot> [<slot> ...]',
+    '    Delete slots information from current node.',
+    ...(redis7
+      ? [
+          'DELSLOTSRANGE <start slot> <end slot> [<start slot> <end slot> ...]',
+          '    Delete slots information which are between <start-slot> and <end-slot> from current node.',
+        ]
+      : []),
+    'FAILOVER [FORCE|TAKEOVER]',
+    '    Promote current replica node to being a master.',
+    'FORGET <node-id>',
+    '    Remove a node from the cluster.',
+    ...unlessBusLast(getKeysInSlot),
+    'FLUSHSLOTS',
+    '    Delete current node own slots information.',
+    ...unlessBusLast(info, keySlot),
+    'MEET <ip> <port> [<bus-port>]',
+    '    Connect nodes into a working cluster.',
+    ...unlessBusLast(node),
+    'REPLICATE <node-id>',
+    '    Configure current node as replica to <node-id>.',
+    'RESET [HARD|SOFT]',
+    '    Reset current node (default: soft).',
+    'SET-CONFIG-EPOCH <epoch>',
+    '    Set config epoch of current node.',
+    redis7
+      ? 'SETSLOT <slot> (IMPORTING <node-id>|MIGRATING <node-id>|STABLE|NODE <node-id>)'
+      : 'SETSLOT <slot> (IMPORTING|MIGRATING|STABLE|NODE <node-id>)',
+    '    Set slot state.',
+    ...unlessBusLast(replicas),
+    'SAVECONFIG',
+    '    Force saving cluster configuration on disk.',
+    ...unlessBusLast(slots),
+    ...(redis7
+      ? [
+          'LINKS',
+          '    Return information about all network links between this node and its peers.',
+          '    Output format is an array where each array element is a map containing attributes of a link',
+        ]
+      : []),
+    ...(profile.has('cluster.migrateslots')
+      ? [
+          'MIGRATESLOTS SLOTSRANGE start-slot end-slot [start-slot end-slot ...] NODE node-id [SLOTSRANGE start-slot end-slot [start-slot end-slot ...] NODE node-id ...]',
+          '    Migrate the specified slot ranges from this node to the specified node.',
+          'CANCELSLOTMIGRATIONS ALL',
+          '    Cancel all migrations.',
+          'GETSLOTMIGRATIONS',
+          '    Get information about ongoing and recently finished slot imports and exports.',
+        ]
+      : []),
+    ...(profile.has('help.cluster-migration')
+      ? [
+          'MIGRATION IMPORT <start-slot end-slot [start-slot end-slot ...]> |',
+          '          STATUS [ID <task-id> | ALL] | CANCEL [ID <task-id> | ALL]',
+          '    Start, monitor and cancel slot migration.',
+        ]
+      : []),
   ]
 }

@@ -36,8 +36,16 @@ import {
   migrateSlots,
 } from './cluster-slot-migration'
 import { clusterSlotStats } from './cluster-slot-stats'
-import { parseInt64Token, unknownSubcommandError } from './helpers'
-import { subcommandSyntaxError } from '../core/subcommand-errors'
+import { clusterHelpLines } from './container-help'
+import {
+  array,
+  expectSubcommandArgCount,
+  helpReply,
+  integer,
+  parseInt64Token,
+  unknownSubcommandError,
+} from './helpers'
+import { asCString, subcommandSyntaxError } from '../core/subcommand-errors'
 import { commandSubcommandInfo } from './introspection'
 
 const clusterSchema = t.object({
@@ -46,6 +54,8 @@ const clusterSchema = t.object({
   subcommand: t.bulk(),
   rest: t.variadic(t.bulk()),
 })
+
+const NODE_ID_LENGTH = 40
 
 // What Redis 8.4.0 reports for its slot migration subcommands.
 const REDIS_84_MIGRATION = {
@@ -81,25 +91,25 @@ const clusterIntrospection = {
     commandSubcommandInfo('cluster|replicate', profile =>
       profile.has('cluster.replicate-no-one') ? -3 : 3,
     ),
+    commandSubcommandInfo('cluster|replicas', 3),
+    commandSubcommandInfo('cluster|slaves', 3),
+    commandSubcommandInfo('cluster|count-failure-reports', 3),
+    commandSubcommandInfo('cluster|links', 2),
+    commandSubcommandInfo('cluster|help', 2),
     // Not implemented.
     commandSubcommandInfo('cluster|addslots', -3),
     commandSubcommandInfo('cluster|addslotsrange', -4),
     commandSubcommandInfo('cluster|bumpepoch', 2),
-    commandSubcommandInfo('cluster|count-failure-reports', 3),
     commandSubcommandInfo('cluster|delslots', -3),
     commandSubcommandInfo('cluster|delslotsrange', -4),
     commandSubcommandInfo('cluster|failover', -2),
     commandSubcommandInfo('cluster|flushslots', 2),
     commandSubcommandInfo('cluster|forget', 3),
-    commandSubcommandInfo('cluster|help', 2),
-    commandSubcommandInfo('cluster|links', 2),
     commandSubcommandInfo('cluster|meet', -4),
     commandSubcommandInfo('cluster|migration', -4, REDIS_84_MIGRATION),
-    commandSubcommandInfo('cluster|replicas', 3),
     commandSubcommandInfo('cluster|reset', -2),
     commandSubcommandInfo('cluster|saveconfig', 2),
     commandSubcommandInfo('cluster|set-config-epoch', 3),
-    commandSubcommandInfo('cluster|slaves', 3),
     commandSubcommandInfo('cluster|syncslots', -3, {
       ...REDIS_84_MIGRATION,
       tips: ['nondeterministic_output'],
@@ -137,7 +147,16 @@ export const clusterCommand = defineCommand({
       throw errors.clusterSupportDisabled()
     }
     const localNodeId = clusterNode.id
+    const { profile } = ctx.server
     const subcommand = asciiLowerCase(args.subcommand.toString())
+    const expectArgs = (count: number) =>
+      expectSubcommandArgCount(
+        'CLUSTER',
+        args.subcommand,
+        args.rest,
+        count,
+        profile,
+      )
 
     switch (subcommand) {
       case 'slots':
@@ -247,6 +266,25 @@ export const clusterCommand = defineCommand({
           return clusterReplicateNoOne(args.subcommand, args.rest, ctx.server)
         }
         break
+      case 'replicas':
+      case 'slaves':
+        expectArgs(1)
+        return clusterReplicas(args.rest[0], ctx.server, localNodeId)
+      case 'count-failure-reports':
+        expectArgs(1)
+        lookupNode(args.rest[0], ctx.server)
+        // No node of the mock ever fails.
+        return integer(0)
+      case 'links':
+        // An unknown subcommand on 6.2.
+        if (profile.has('cluster.links')) {
+          expectArgs(0)
+          return clusterLinks(ctx.server, localNodeId)
+        }
+        break
+      case 'help':
+        expectArgs(0)
+        return helpReply(clusterHelpLines(profile), profile)
     }
     throw unknownSubcommandError('CLUSTER', args.subcommand, ctx.server.profile)
   },
@@ -643,14 +681,8 @@ function clusterNodes(
   localNodeId: string,
   now: number,
 ): RedisResult {
-  const lines = topology.nodes.map(node =>
-    formatNodeLine(
-      node,
-      localNodeId,
-      topology.configEpoch(node),
-      topology,
-      now,
-    ),
+  const lines = topology.nodes.map(
+    node => `${formatNodeLine(node, localNodeId, topology, now)}\n`,
   )
 
   return RedisResult.create(
@@ -658,10 +690,77 @@ function clusterNodes(
   )
 }
 
+/**
+ * The node a client names by its id (`clusterLookupNode`). 6.2 compares the
+ * first 40 bytes, whatever follows them.
+ */
+function lookupNode(
+  id: Buffer,
+  { clusterTopology, profile }: RedisServerState,
+): RedisClusterNode {
+  const name = profile.has('cluster.node-id-whole')
+    ? id
+    : id.subarray(0, NODE_ID_LENGTH)
+  const node = clusterTopology.getNode(name.toString('latin1'))
+  if (!node) {
+    throw new RedisCommandError(
+      Buffer.concat([Buffer.from('Unknown node '), asCString(id)]),
+    )
+  }
+  return node
+}
+
+const text = (value: string) => RedisValue.bulkString(Buffer.from(value))
+
+/** CLUSTER REPLICAS | SLAVES: the CLUSTER NODES line of each replica. */
+function clusterReplicas(
+  masterId: Buffer,
+  server: RedisServerState,
+  localNodeId: string,
+): RedisResult {
+  const topology = server.clusterTopology
+  const master = lookupNode(masterId, server)
+  if (master.role !== 'master') {
+    throw new RedisCommandError('The specified node is not a master')
+  }
+  const now = server.clock.now()
+  return array(
+    replicasOf(topology, master.id).map(node =>
+      text(formatNodeLine(node, localNodeId, topology, now)),
+    ),
+  )
+}
+
+/**
+ * CLUSTER LINKS: a link to and one from every other node. The mock has no
+ * cluster bus, so they are as old as the server, idle, with nothing to send:
+ * 0 bytes on 7.0, which counts the buffer, and an empty queue's 48 from 7.2.
+ */
+function clusterLinks(
+  { clusterTopology, profile, startTime }: RedisServerState,
+  localNodeId: string,
+): RedisResult {
+  const buffered = profile.has('cluster.links-message-queue') ? 48 : 0
+  const link = (direction: 'to' | 'from', nodeId: string) =>
+    RedisValue.map([
+      [text('direction'), text(direction)],
+      [text('node'), text(nodeId)],
+      [text('create-time'), RedisValue.integer(startTime)],
+      [text('events'), text('r')],
+      [text('send-buffer-allocated'), RedisValue.integer(buffered)],
+      [text('send-buffer-used'), RedisValue.integer(buffered)],
+    ])
+  return array(
+    clusterTopology.nodes
+      .filter(({ id }) => id !== localNodeId)
+      .flatMap(({ id }) => [link('to', id), link('from', id)]),
+  )
+}
+
+/** `clusterGenNodeDescription`, without a newline. */
 function formatNodeLine(
   node: RedisClusterNode,
   localNodeId: string,
-  configEpoch: number,
   topology: RedisClusterTopology,
   now: number,
 ): string {
@@ -669,7 +768,8 @@ function formatNodeLine(
   const myself = node.id === localNodeId ? 'myself,' : ''
   const roleField =
     node.role === 'master' ? 'master -' : `slave ${node.masterId}`
-  const ping = `0 ${now}`
+  // A node does not ping itself.
+  const ping = node.id === localNodeId ? '0 0' : `0 ${now}`
   const slots =
     node.role === 'master'
       ? node.slots
@@ -689,7 +789,7 @@ function formatNodeLine(
           )
           .join('')
       : ''
-  return `${node.id} ${connection} ${myself}${roleField} ${ping} ${configEpoch} connected${slots}${openSlots}\n`
+  return `${node.id} ${connection} ${myself}${roleField} ${ping} ${topology.configEpoch(node)} connected${slots}${openSlots}`
 }
 
 function clusterInfo(

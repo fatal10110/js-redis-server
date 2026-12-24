@@ -1347,4 +1347,27 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // db.c:1267). Probed on cluster nodes of redis 6.2.14, 7.0.15, 7.2.4, 8.0.0
   // and valkey 8.0.0 (#891).
   'cluster.ignores-databases': { redis: '7.2.0', valkey: '7.2.0' },
+  // CLUSTER LINKS, and in CLUSTER HELP the entries of the subcommands Redis 7.0
+  // added (redis@7.0.0 cluster.c). Probed on cluster nodes of every profile
+  // (#923), as the gates below.
+  'cluster.links': { redis: '7.0.0', valkey: '7.2.0' },
+  // ... whose send buffers are the memory of a message queue, 48 bytes when
+  // empty (redis@7.2.0 cluster.c:5427), not the buffer's 0 (redis@7.0.15
+  // :4871).
+  'cluster.links-message-queue': { redis: '7.2.0', valkey: '7.2.0' },
+  // A node id is looked up at its whole length (redis@7.0.0 cluster.c:1211);
+  // 6.2 takes the first 40 bytes (redis@6.2.14 :1028).
+  'cluster.node-id-whole': { redis: '7.0.0', valkey: '7.2.0' },
+  // CLUSTER HELP lists the subcommands of any cluster first, then those of the
+  // cluster bus (`clusterCommandExtendedHelp`, redis@7.4.0 cluster_legacy.c).
+  // Valkey writes `primary` there from 8.0, and SLOT-STATS and MIGRATION are
+  // listed from the versions below. Captured from redis-server 7.4.4, 8.0.0,
+  // 8.2.0, 8.4.0 and valkey-server 8.0.0, 8.1.0.
+  'help.cluster-bus-last': { redis: '7.4.0', valkey: '8.0.0' },
+  'help.cluster-valkey-text': { valkey: '8.0.0' },
+  'help.cluster-slot-stats': { redis: '8.2.0', valkey: '8.0.0' },
+  'help.cluster-migration': { redis: '8.4.0' },
+  // CLIENT IMPORT-SOURCE (valkey@8.1.0 networking.c). Probed on valkey-server
+  // 8.0.0, 8.1.0 and 9.0.0 (#923).
+  'client.import-source': { valkey: '8.1.0' },
 }

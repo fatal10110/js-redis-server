@@ -119,6 +119,8 @@ export class RedisServerState {
   readonly profile: CompatibilityProfile
   /** The time of every deadline, idle time and timestamp of this server. */
   readonly clock: ServerClock
+  /** When this server started, by its {@link clock}. */
+  readonly startTime: number
   /** What the random answers are drawn from, except `math.random`'s. */
   readonly random: RandomSource
   /**
@@ -218,6 +220,7 @@ export class RedisServerState {
 
   constructor(options?: RedisServerStateOptions) {
     this.clock = options?.clock ?? new ServerClock()
+    this.startTime = this.clock.now()
     this.randomSeed = options?.randomSeed
     this.random = new RandomSource(this.randomSeed)
     this.clientPause = new ClientPauseState(this.clock)

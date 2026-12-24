@@ -1318,7 +1318,6 @@ export const clientCommand = defineCommand({
     subcommands: [
       commandSubcommandInfo('client|capa', -3),
       commandSubcommandInfo('client|id', 2),
-      // Not implemented. Valkey 8.1.0 has it, before the captured 9.0.
       commandSubcommandInfo('client|import-source', 3, {
         flags: ['noscript', 'loading', 'stale'],
         categories: ['@slow', '@connection'],
@@ -1634,6 +1633,26 @@ export const clientCommand = defineCommand({
         ctx.server.profile,
       )
       return clientTrackingInfo(ctx.session, ctx.server.clientTracking)
+    }
+
+    if (
+      subcommand === 'import-source' &&
+      ctx.server.profile.has('client.import-source')
+    ) {
+      expectSubcommandArgCount(
+        'CLIENT',
+        args.subcommand,
+        args.args,
+        1,
+        ctx.server.profile,
+      )
+      // There is no `import-mode` config, so the mode is always off, and only
+      // OFF is taken (`clientImportSourceCommand`, valkey@9.0.0
+      // networking.c:5546).
+      if (!equalsAscii(args.args[0], 'off')) {
+        throw new RedisCommandError('Server is not in import mode')
+      }
+      return ok()
     }
 
     if (subcommand === 'help') {

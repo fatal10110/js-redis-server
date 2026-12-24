@@ -11,6 +11,7 @@ const ALWAYS: VersionGate = { redis: '7.0.0', valkey: '7.2.0' }
 // Subcommands that also have a feature gate (their option or reply wording
 // varies by version too) take it from there, so a version is written once.
 const ACL_DRYRUN = FEATURE_GATES['acl.dryrun']
+const CLIENT_IMPORT_SOURCE = FEATURE_GATES['client.import-source']
 const CLIENT_NO_EVICT = FEATURE_GATES['client.no-evict']
 const CLIENT_NO_TOUCH = FEATURE_GATES['client.no-touch']
 const CLIENT_SETINFO = FEATURE_GATES['client.setinfo']
@@ -73,7 +74,7 @@ const CONTAINER_SUBCOMMANDS: Record<
     getredir: [ALWAYS, 2],
     help: [ALWAYS, 2],
     id: [ALWAYS, 2],
-    'import-source': [{ valkey: '8.1.0' }, 3],
+    'import-source': [CLIENT_IMPORT_SOURCE, 3],
     info: [ALWAYS, 2],
     kill: [ALWAYS, -3, 'admin'],
     list: [ALWAYS, -2, 'admin'],

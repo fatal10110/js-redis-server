@@ -295,6 +295,14 @@ export type FeatureId =
   | 'client.name-c-string'
   | 'scan.cursor-int64-whole'
   | 'cluster.ignores-databases'
+  | 'cluster.links'
+  | 'cluster.links-message-queue'
+  | 'cluster.node-id-whole'
+  | 'help.cluster-bus-last'
+  | 'help.cluster-valkey-text'
+  | 'help.cluster-slot-stats'
+  | 'help.cluster-migration'
+  | 'client.import-source'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor
