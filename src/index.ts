@@ -58,6 +58,7 @@ export {
   NodeRedisMockClient,
   NodeRedisMockCluster,
   NodeRedisMockMulti,
+  NodeRedisMockClusterMulti,
   type CreateNodeRedisMockOptions,
   type CreateNodeRedisMockStandaloneOptions,
   type CreateNodeRedisMockClusterOptions,
