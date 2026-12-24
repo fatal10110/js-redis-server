@@ -34,6 +34,7 @@ export type BackendOptions = Pick<
   | 'requirepass'
   | 'luaInstructionLimit'
   | 'randomSeed'
+  | 'clock'
 > & {
   /**
    * Build a cluster instead of a standalone server. With `basePort` 0 every
@@ -99,8 +100,9 @@ export class Backend {
 
   /** Moves the clock the nodes share, then expires what is due by it. */
   async moveTime(move: (clock: ServerClock) => void): Promise<void> {
-    move(this.nodes[0].state.clock)
-    await this.inEveryTurn(state => state.sweepExpired())
+    const { clock } = this.nodes[0].state
+    move(clock)
+    await clock.sweep()
   }
 
   /**

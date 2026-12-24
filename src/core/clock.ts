@@ -17,6 +17,7 @@ export class ServerClock {
   private offsetMs = 0
   private waitOffsetMs = 0
   private readonly listeners = new Set<() => void>()
+  private readonly sweeps = new Set<() => Promise<void>>()
 
   /** Unix time in milliseconds. */
   now(): number {
@@ -67,6 +68,22 @@ export class ServerClock {
     return () => {
       this.listeners.delete(listener)
     }
+  }
+
+  /**
+   * Have {@link sweep} call `sweep`, until the returned function is called: how
+   * each open server lets go of what expired by this clock.
+   */
+  onSweep(sweep: () => Promise<void>): () => void {
+    this.sweeps.add(sweep)
+    return () => {
+      this.sweeps.delete(sweep)
+    }
+  }
+
+  /** Expire what is due on every open server that goes by this clock. */
+  async sweep(): Promise<void> {
+    await Promise.all([...this.sweeps].map(sweep => sweep()))
   }
 
   private move(offsetMs: number): void {

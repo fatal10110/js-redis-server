@@ -10,6 +10,7 @@ import {
   type RedisFunctionLibrary,
   type RedisMutationEvent,
   type RedisScriptCache,
+  type RedisServerStateOptions,
   type ReplicationState,
   type ScriptCacheChange,
   type Unsubscribe,
@@ -86,7 +87,9 @@ export type ClusterNodes = {
  * the replica→master replication links — **without** binding any TCP socket.
  * The cluster half of `createBackend`, which every factory goes through.
  */
-export function buildClusterNodes(options: RedisClusterOptions): ClusterNodes {
+export function buildClusterNodes(
+  options: RedisClusterOptions & Pick<RedisServerStateOptions, 'clock'>,
+): ClusterNodes {
   validateOptions(options)
 
   const host = options.host ?? '127.0.0.1'
@@ -252,14 +255,18 @@ function createClusterNodeStates(
     requirepass,
     luaInstructionLimit,
     randomSeed,
+    clock = new ServerClock(),
   }: Pick<
-    RedisClusterOptions,
-    'availabilityZone' | 'requirepass' | 'luaInstructionLimit' | 'randomSeed'
+    RedisServerStateOptions,
+    | 'availabilityZone'
+    | 'requirepass'
+    | 'luaInstructionLimit'
+    | 'randomSeed'
+    | 'clock'
   >,
 ): Map<string, RedisServerState> {
   const states = new Map<string, RedisServerState>()
   const followedMasters = new Set<RedisServerState>()
-  const clock = new ServerClock()
 
   for (const node of nodes) {
     states.set(
