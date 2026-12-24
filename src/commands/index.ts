@@ -217,6 +217,7 @@ export {
   vectorsCommands,
   vgetattrCommand,
   vinfoCommand,
+  vismemberCommand,
   vlinksCommand,
   vrandmemberCommand,
   vremCommand,

@@ -1071,6 +1071,7 @@ approximate/exact similarity search. Gated behind the `redis-8.0`+ profiles
 - [x] `VEMB key element [RAW]` - Return an element's vector
 - [x] `VGETATTR key element` - Return an element's JSON attributes
 - [x] `VSETATTR key element json` - Set an element's JSON attributes
+- [x] `VISMEMBER key element` - Check whether an element is in the set
 - [x] `VLINKS key element [WITHSCORES]` - Return an element's HNSW graph neighbors (approximated: its nearest elements, see the notes)
 - [x] `VRANDMEMBER key [count]` - Return one or more random elements
 - [x] `VINFO key` - Return vector set metadata
