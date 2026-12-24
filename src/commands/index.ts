@@ -1,4 +1,3 @@
-import { asciiLowerCase } from '../core/ascii-case'
 import type { CommandDefinition } from '../core/command-definition'
 import { CommandExecutor } from '../core/command-executor'
 import { CommandRegistry } from '../core/command-registry'
@@ -100,9 +99,7 @@ export function createRedisCommandRegistry(
   registry.registerAll(
     filterCompatibleCommands(redisCommandDefinitions, profile),
   )
-  const extraNames = new Set(
-    extraCommands.map(definition => asciiLowerCase(definition.name)),
-  )
+  const extraNames = new Set(extraCommands.map(definition => definition.name))
   registry.registerAll(
     filterCompatibleCommands(
       standaloneClusterCommands.filter(

@@ -62,15 +62,10 @@ describe('CommandRegistry', () => {
     // instance is a legal definition. A registry that spread-copied its input
     // would strip the prototype and lose `keys`/`execute` entirely, and would
     // break identity for anything keying metadata off the definition object.
-    // The name is deliberately mixed-case: a registry that normalized by
-    // copying would take its copy branch here and nowhere else, since every
-    // in-repo definition already declares a lowercase name.
-    //
-    // Note the instance is registered *directly*. That is the supported path
-    // for a class-based definition, not an incidental detail of the test:
-    // `defineCommand` would spread it and strip the prototype right here.
+    // `defineCommand` refuses a class instance, so this one is registered
+    // directly.
     class ClassCommand implements CommandDefinition<Record<string, never>> {
-      readonly name = 'ClassCmd'
+      readonly name = 'classcmd'
       readonly schema = t.object({})
       readonly flags: readonly CommandFlag[] = ['readonly']
       keys(): readonly Buffer[] {
@@ -93,9 +88,6 @@ describe('CommandRegistry', () => {
 
     const stored = registry.get('classcmd')
     assert.strictEqual(stored, definition)
-    // register files it under the lowercased key but leaves the object — and
-    // therefore its `name` — exactly as handed in.
-    assert.strictEqual(stored?.name, 'ClassCmd')
     assert.strictEqual(typeof stored?.keys, 'function')
     assert.deepStrictEqual(stored?.keys(), [])
     assert.strictEqual(
@@ -105,17 +97,28 @@ describe('CommandRegistry', () => {
     assert.strictEqual(registry.getAll()[0], definition)
   })
 
-  test('rejects duplicate registration unless override is explicit', () => {
+  test('rejects a name that is already registered', () => {
     const registry = new CommandRegistry()
     const first = makeCommand('get')
-    const replacement = makeCommand('GET', ['write'])
 
     registry.register(first)
 
-    assert.throws(() => registry.register(replacement), /already registered/)
+    assert.throws(
+      () => registry.register(makeCommand('GET', ['write'])),
+      new Error("Command 'get' is already registered"),
+    )
+    assert.strictEqual(registry.get('get'), first)
+  })
 
-    registry.register(replacement, { override: true })
-    assert.strictEqual(registry.get('get'), replacement)
+  test('rejects a definition whose name is not lowercase (#365)', () => {
+    const registry = new CommandRegistry()
+    const definition = { ...makeCommand('get'), name: 'GeT' }
+
+    assert.throws(
+      () => registry.register(definition),
+      new TypeError("Command name 'GeT' must be lowercase"),
+    )
+    assert.strictEqual(registry.get('get'), undefined)
   })
 
   test('registerAll preserves registered commands and names', () => {
