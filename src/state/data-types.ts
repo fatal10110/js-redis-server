@@ -14,6 +14,18 @@ export type RedisStringData = {
   encoding?: 'embstr' | 'raw'
   /** An integer object of the key's own, where SET would share one (COPY). */
   unshared?: boolean
+  /**
+   * The EXEC whose queue still holds the object, as the argument it was
+   * written from (OBJECT REFCOUNT). It means nothing once that EXEC is done.
+   */
+  heldBy?: QueueReference
+}
+
+export type QueueReference = {
+  /** {@link RedisClientSession.runningTransaction} of the writer. */
+  transaction: symbol
+  /** Whether the object can take a deadline without being made anew. */
+  expireRoom: boolean
 }
 
 /** How a real server would hold a hash (`hash-encoding.ts`, #657). */
@@ -242,6 +254,7 @@ export function cloneRedisDataValue(
         value: Buffer.from(value.value),
         ...(value.encoding && { encoding: value.encoding }),
         ...(value.unshared && { unshared: true }),
+        ...(value.heldBy && { heldBy: value.heldBy }),
       }
     case 'hash':
       return {

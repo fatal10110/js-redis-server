@@ -9,6 +9,7 @@ import { errors } from '../core/redis-error'
 import { RedisResult } from '../core/redis-result'
 import { RedisValue } from '../core/redis-value'
 import type { RedisDatabase, RedisDataValue, StoredView } from '../state'
+import { allocated } from '../state/allocation'
 import type { RedisStringData, RedisVectorSetData } from '../state/data-types'
 import { hashEncoding } from '../state/hash-encoding'
 import { setEncoding } from '../state/set-encoding'
@@ -57,12 +58,6 @@ const VECTOR_SAMPLES = 20
 /** What an idle server uses (redis-server 7.2.4). */
 const STARTUP_BYTES = 865_864
 const PAGE_BYTES = 4096
-
-/** The jemalloc size class of an allocation: four per power of two. */
-function allocated(bytes: number): number {
-  const step = bytes <= 64 ? 8 : 2 ** (Math.ceil(Math.log2(bytes)) - 3)
-  return Math.ceil(bytes / step) * step
-}
 
 /** A string allocated on its own: its header, the bytes and a NUL. */
 function sdsBytes(length: number): number {

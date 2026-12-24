@@ -33,7 +33,7 @@ import { addInt64, type Int64 } from '../core/int64'
 import { WrongTypeRedisError } from '../core/redis-error'
 import { accessed, newKeyAccess, type KeyAccess } from './key-access'
 import { KeySignals, type KeySwap } from './key-signals'
-import { embedsWithKey, stringEncoding } from './string-encoding'
+import { embedsWithKey, hasExpireRoom, stringEncoding } from './string-encoding'
 import {
   TrackedHashData,
   TrackedListData,
@@ -79,6 +79,12 @@ export class RedisDatabase {
    * {@link unpropagated} view.
    */
   readonly originUnpropagated: boolean = false
+  /**
+   * The running EXEC whose queue holds the string this handle's command
+   * stores ({@link RedisStringData.heldBy}); set only on a {@link withOrigin}
+   * view.
+   */
+  private readonly originTransaction: symbol | undefined = undefined
   /**
    * The keys this handle's command missed ({@link announceKeyMiss}) and has
    * not put on an event yet ({@link RedisMutationEvent.missedKeys}); set only
@@ -155,7 +161,8 @@ export class RedisDatabase {
    * into the same database meanwhile (#444).
    *
    * `touch: false`: the command's lookups are no access to a key (OBJECT
-   * IDLETIME / FREQ), as under CLIENT NO-TOUCH.
+   * IDLETIME / FREQ), as under CLIENT NO-TOUCH. `transaction`: the running
+   * EXEC, for a command that stores an argument of its own.
    *
    * The view is a prototype link, not a copy: all state (`entries`,
    * `mutations`) is read through to this database, and only
@@ -167,6 +174,7 @@ export class RedisDatabase {
     client?: object,
     viaScript?: boolean,
     touch = true,
+    transaction?: symbol,
   ): RedisDatabase {
     const byName = typeof command === 'string'
     return Object.create(this, {
@@ -182,6 +190,10 @@ export class RedisDatabase {
         enumerable: true,
       },
       originUnpropagated: { value: false, enumerable: true },
+      originTransaction: {
+        value: byName ? this.originTransaction : transaction,
+        enumerable: true,
+      },
       // A view by event name is one more handle of the same command.
       missedKeys: { value: byName ? this.missedKeys : [], enumerable: true },
       accessedKeys: {
@@ -284,6 +296,8 @@ export class RedisDatabase {
       },
     }
     this.accessedKeys?.add(keyId(key))
+    // Where the object embeds its key, another key takes another object.
+    if (this.embedsKeys) dropReference(entry, true)
 
     this.store(entry)
     // The new value is stored before the old deadline is removed.
@@ -462,7 +476,22 @@ export class RedisDatabase {
   }
 
   setString(key: Buffer, value: Buffer, options?: SetOptions): void {
-    this.set(key, createStringData(value, options?.encoding), options)
+    const data = createStringData(value, options?.encoding)
+    // An edited string is a new object, not the argument (APPEND).
+    if (!this.originTransaction || data.encoding === 'raw') {
+      this.set(key, data, options)
+      return
+    }
+
+    const hadDeadline = this.getLiveEntry(key)?.expiresAt !== undefined
+    this.set(key, data, options)
+    const entry = this.entries.get(keyId(key))
+    if (entry?.value.type !== 'string') return
+    entry.value.heldBy = {
+      transaction: this.originTransaction,
+      expireRoom:
+        hadDeadline || entry.expiresAt !== undefined || hasExpireRoom(key),
+    }
   }
 
   delete(key: Buffer): boolean {
@@ -498,6 +527,8 @@ export class RedisDatabase {
       return false
     }
 
+    // Where the object embeds its deadline, one without room is made anew.
+    if (this.embedsKeys) dropReference(entry, false)
     entry.expiresAt = expiresAt
     this.noteKeyExpiry(expiresAt)
     this.settleEmbedding(entry)
@@ -1440,5 +1471,12 @@ export function isEmptyCollection(value: StoredView<RedisDataValue>): boolean {
     case 'string':
     case 'stream':
       return false
+  }
+}
+
+/** Ends a string's {@link RedisStringData.heldBy}: its object is a new one. */
+function dropReference({ value }: StoredEntry, always: boolean): void {
+  if (value.type === 'string' && (always || !value.heldBy?.expireRoom)) {
+    delete value.heldBy
   }
 }

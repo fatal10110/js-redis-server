@@ -376,7 +376,7 @@ Redis 6.2 always runs it.
 - [x] `EXISTS key [key ...]` - Determine how many of the given keys exist
 - [x] `TOUCH key [key ...]` - Count the given keys that exist without changing key values
 - [x] `OBJECT ENCODING key` - The internal encoding a real server of the profile would hold the value in: `int` / `embstr` / `raw` strings by value and by the command that wrote them (on valkey 9.0 an `embstr` shares 64 bytes with its key and TTL), `ziplist` on 6.2 and `listpack` from 7.0 for small hashes and sorted sets, `listpackex` for a redis 7.4+ hash with a field TTL, `intset` / `listpack` (7.2+) / `hashtable` sets, `quicklist` lists with `listpack` for small ones from 7.2, `skiplist` for a large or `SORT`ed sorted set, `stream`. The live `*-max-*` encoding limits apply
-- [x] `OBJECT REFCOUNT key` - `2147483647` for the shared integers 0-9999, else `1` (always `1` on valkey 9.0). The extra reference a queued `SET` still holds inside `MULTI` is not modeled
+- [x] `OBJECT REFCOUNT key` - `2147483647` for the shared integers 0-9999, else `1` (never shared on valkey 9.0). Inside `MULTI`, `2` for a string an earlier command of the same transaction stored from its arguments
 - [x] `OBJECT IDLETIME key` / `OBJECT FREQ key` - Seconds since the last access, or under an LFU `maxmemory-policy` the logarithmic access counter; each is an error under the other kind of policy. `TTL`, `TYPE`, `EXISTS`, `OBJECT` and a client in `CLIENT NO-TOUCH` do not access a key; `RESTORE ... IDLETIME | FREQ` sets the value. The counter uses the default `lfu-log-factor` and `lfu-decay-time`. Known limit: before valkey 8.1 the shared integers 0-9999 have one access time and counter per value, which `SET` does not reset and a read of any key holding that value updates; here every key has its own, new with the key
 - [x] `OBJECT HELP`
 - [x] `TYPE key` - Return the type of the value stored at key
@@ -1045,6 +1045,17 @@ order, as Redis does; a repeated clause is allowed and the last one wins.
 `BYPOLYGON` is Valkey 9.0+ (`geosearch.bypolygon`), a syntax error elsewhere:
 it replaces both FROM and BY, and distances are in meters from the centroid of
 the vertices.
+
+Known differences from Redis:
+
+- About 0.3% of the distances that `STOREDIST` writes as scores
+  (`GEOSEARCHSTORE`, `GEORADIUS`, `GEORADIUSBYMEMBER`) differ from a real server
+  in the last digit: Redis takes `sin` / `cos` / `asin` from glibc, which rounds
+  a small share of arguments the other way from the correctly rounded values
+  computed here. The 4-decimal replies of `GEODIST` and `WITHDIST` showed no
+  difference in the measurements
+  ([#746](https://github.com/fatal10110/js-redis-server/issues/746)). Compare
+  stored distances with a tolerance.
 
 ## 20. Vector Set Commands (Redis 8.0+)
 

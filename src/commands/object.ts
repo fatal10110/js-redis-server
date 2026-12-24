@@ -95,11 +95,21 @@ function encodingOf(value: Value): string {
   }
 }
 
+/**
+ * How many references the value has: the keyspace's, and inside EXEC the one of
+ * the queue to an argument a command stored.
+ */
 export function referenceCount(
   value: Value,
   ctx: RedisExecutionContext,
 ): number {
-  return isShared(value, ctx) ? SHARED_REFCOUNT : 1
+  if (isShared(value, ctx)) return SHARED_REFCOUNT
+  const { runningTransaction } = ctx.session
+  const held =
+    runningTransaction !== undefined &&
+    value.type === 'string' &&
+    value.heldBy?.transaction === runningTransaction
+  return held ? 2 : 1
 }
 
 /**
