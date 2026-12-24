@@ -235,6 +235,8 @@ export class ClientSession implements RedisClientSession {
   private readonly pushQueue: RedisResult[] = []
   private readonly pushWaiters = new Set<() => void>()
   private deferredPushes: RedisResult[] | null = null
+  /** Pushes made while a reply is held back, see {@link waitForHeldReply}. */
+  private pushesDuringHold: RedisResult[] | null = null
   /** Pushes for this connection made by the command EXEC is running. */
   private transactionPushes: RedisResult[] | null = null
   private pushQueueClosed = false
@@ -1115,6 +1117,11 @@ export class ClientSession implements RedisClientSession {
       return
     }
 
+    if (this.pushesDuringHold) {
+      this.pushesDuringHold.push(result)
+      return
+    }
+
     if (this.transactionPushes && !beforeReply) {
       this.transactionPushes.push(result)
       return
@@ -1355,39 +1362,58 @@ export class ClientSession implements RedisClientSession {
       }
     }
 
-    if (this.executor.holdReply) {
-      await this.waitForHeldReply(rawCommand, rawArgs)
-    }
-
-    return this.deliverTrackingAfter(
+    const reply = this.deliverTrackingAfter(
       this.deliverHeldPushesAfter(result, releaseHeld),
       deliverTracking,
     )
+    return this.executor.holdReply
+      ? this.waitForHeldReply(rawCommand, rawArgs, reply)
+      : reply
   }
 
   /**
    * Wait out {@link CommandExecutor.holdReply}. The client counts as parked, so
-   * its socket is read on and a hang-up ends the wait.
+   * its socket is read on and a hang-up ends the wait. What other clients push
+   * meanwhile follows the reply and the pushes of the command itself: a real
+   * server has the reply in the client's output buffer by then.
    */
   private async waitForHeldReply(
     rawCommand: Buffer | string,
     rawArgs: readonly Buffer[],
-  ): Promise<void> {
-    const held = this.executor.holdReply?.(
+    reply: RedisResult,
+  ): Promise<RedisResult> {
+    const wait = this.executor.holdReply?.(
       rawCommand,
       rawArgs,
       AbortSignal.any([this.signal, this.inputEnd.signal]),
     )
-    if (!held) {
-      return
+    if (!wait) {
+      return reply
     }
+    const pushes: RedisResult[] = []
+    this.pushesDuringHold = pushes
     this.parkedCommands += 1
     try {
       for (const listener of [...this.parkListeners]) listener()
-      await held
+      await wait
     } finally {
       this.parkedCommands -= 1
     }
+    const afterReply = reply.options?.afterReply
+    return new RedisResult(
+      reply.value,
+      {
+        ...reply.options,
+        afterReply: () => {
+          this.pushesDuringHold = null
+          afterReply?.()
+          // Output added after CLIENT_CLOSE_AFTER_REPLY is dropped.
+          if (closesConnection(reply)) return
+          for (const push of pushes) this.enqueuePush(push)
+        },
+      },
+      reply.encoded,
+    )
   }
 
   /**

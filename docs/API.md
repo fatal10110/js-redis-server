@@ -545,6 +545,8 @@ mock.delay('INCR', 0) // no delay any more
   the replies held back so far.
 - What a script or `EXEC` runs is not delayed: delay `EVAL` or `EXEC` instead.
 - The delay is real time: `advanceTime()` does not shorten it.
+- What other clients push to the connection meanwhile (messages, invalidations)
+  follows the reply, as on a real server.
 
 Both take a command name in any case, or one subcommand as `'CONFIG|GET'`, and
 throw for a command the mock does not have. `reset()` forgets all failures and

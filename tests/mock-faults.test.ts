@@ -310,6 +310,23 @@ describe('mock.delay() (#723)', { timeout: 20_000 }, () => {
     )
   })
 
+  test('a message published during a held QUIT is dropped', async t => {
+    const mock = await startMock(t)
+    const slow = await openClient(t, mock.port)
+    const other = await openClient(t, mock.port)
+    await call(slow, 'SUBSCRIBE', 'ch')
+    mock.delay('QUIT', HOUR)
+    let answer = ''
+    slow.on('data', chunk => (answer += chunk.toString()))
+    const ended = once(slow, 'close')
+    slow.write(commandFrame('QUIT'))
+    await callUntil(other, a => a.includes('cmd=quit '), 'CLIENT', 'LIST')
+    await call(other, 'PUBLISH', 'ch', 'hi')
+    mock.delay('QUIT', 0)
+    await ended
+    assert.strictEqual(answer, '+OK\r\n')
+  })
+
   test('close() does not wait for a held reply', async t => {
     const mock = await startMock(t)
     const slow = await openClient(t, mock.port)
@@ -322,3 +339,97 @@ describe('mock.delay() (#723)', { timeout: 20_000 }, () => {
     await ended
   })
 })
+
+const HELLO = ['HELLO', '3']
+const TRACKING = ['CLIENT', 'TRACKING', 'ON']
+const PUBLISH_OWN = "return redis.call('publish', 'ch', 'own')"
+
+function frame(type: '*' | '>', ...parts: string[]): string {
+  const bulks = parts.map(part => `$${part.length}\r\n${part}\r\n`)
+  return `${type}${parts.length}\r\n${bulks.join('')}`
+}
+
+function invalidation(key: string): string {
+  return `>2\r\n$10\r\ninvalidate\r\n*1\r\n$${key.length}\r\n${key}\r\n`
+}
+
+// A real server has the reply in the client's output buffer by the time other
+// clients push something: read late there, the order is the same.
+for (const compatibility of [
+  'redis-6.2',
+  'redis-7.4',
+  'redis-8.0',
+  'valkey-9.0',
+] as const) {
+  describe(`pushes during mock.delay(), ${compatibility} (#723)`, () => {
+    /**
+     * What a client gets when the reply to its `command` is held back until
+     * another client has run `meanwhile`.
+     */
+    async function assertAnswer(
+      t: TestContext,
+      setup: string[][],
+      command: string[],
+      meanwhile: string[],
+      expected: string,
+    ): Promise<void> {
+      const mock = await startMock(t, { compatibility })
+      const slow = await openClient(t, mock.port)
+      const other = await openClient(t, mock.port)
+      await call(other, 'MSET', 'k', 'old', 'k2', 'old')
+      for (const args of setup) await call(slow, ...args)
+
+      let answer = ''
+      slow.on('data', chunk => (answer += chunk.toString()))
+      const [name] = command
+      mock.delay(name, HOUR)
+      slow.write(commandFrame(...command))
+      const ran = `cmd=${name.toLowerCase()} `
+      await callUntil(other, list => list.includes(ran), 'CLIENT', 'LIST')
+      await call(other, ...meanwhile)
+      mock.delay(name, 0)
+      while (answer.length < expected.length) await once(slow, 'data')
+      assert.strictEqual(answer, expected)
+    }
+
+    test('an invalidation follows the reply it is about', t =>
+      assertAnswer(
+        t,
+        [HELLO, TRACKING],
+        ['GET', 'k'],
+        ['SET', 'k', 'new'],
+        `$3\r\nold\r\n${invalidation('k')}`,
+      ))
+
+    test("another client's invalidation follows the command's own", t =>
+      assertAnswer(
+        t,
+        [HELLO, TRACKING, ['GET', 'k'], ['GET', 'k2']],
+        ['SET', 'k', 'new'],
+        ['DEL', 'k2'],
+        `+OK\r\n${invalidation('k')}${invalidation('k2')}`,
+      ))
+
+    test('a message follows the confirmation of SUBSCRIBE', t =>
+      assertAnswer(
+        t,
+        [],
+        ['SUBSCRIBE', 'ch'],
+        ['PUBLISH', 'ch', 'hi'],
+        `*3\r\n$9\r\nsubscribe\r\n$2\r\nch\r\n:1\r\n${frame('*', 'message', 'ch', 'hi')}`,
+      ))
+
+    test('a message the command made stays where it is without a delay', t => {
+      const own = frame('>', 'message', 'ch', 'own')
+      const reply =
+        compatibility === 'redis-6.2' ? `${own}:1\r\n` : `:1\r\n${own}`
+      return assertAnswer(
+        t,
+        [HELLO, ['SUBSCRIBE', 'ch']],
+        ['EVAL', PUBLISH_OWN, '0'],
+        ['PUBLISH', 'ch', 'hi'],
+        `${reply}${frame('>', 'message', 'ch', 'hi')}`,
+      )
+    })
+  })
+}
