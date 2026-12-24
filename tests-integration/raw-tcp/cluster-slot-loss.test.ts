@@ -1,5 +1,6 @@
 import { after, before, describe, test } from 'node:test'
 import assert from 'node:assert'
+import { setTimeout as delay } from 'node:timers/promises'
 import clusterKeySlot from 'cluster-key-slot'
 import { needsCluster, TestRunner } from '../test-config'
 import { activeProfile, commandFrame, randomKey } from '../utils'
@@ -9,9 +10,10 @@ import { expectReply } from './helpers'
 // What the clients of a slot see when it is resharded: one blocked on a key
 // is answered MOVED (#846), shard subscribers are unsubscribed (#850), on the
 // replica too, and valkey 9.0 refuses MOVE and COPY to another database while
-// the slot is open (#807). Run against real clusters of redis 6.2.14, 7.0.15,
-// 7.2.4, 7.4.4, 8.0.0 and valkey 8.0.0, 9.0.0. Every test moves a slot of its
-// own, and moves it back.
+// the slot is open (#807). An old owner told by the new one deletes the keys it
+// still holds (#884). Run against real clusters of redis 6.2.14, 7.0.15, 7.2.4,
+// 7.4.4, 8.0.0 and valkey 8.0.0, 9.0.0. Every test moves a slot of its own, and
+// moves it back.
 
 const testRunner = new TestRunner()
 
@@ -66,6 +68,36 @@ describe(clusterSuite, needsCluster, () => {
     }
   }
 
+  /** Waits until the nodes agree on an epoch of its own for each master. */
+  async function epochsSettled(conns: RawRedisConnection[]): Promise<void> {
+    const deadline = Date.now() + 20_000
+    for (;;) {
+      const views: string[][] = []
+      for (const conn of conns) {
+        conn.write(commandFrame('CLUSTER', 'NODES'))
+        views.push(
+          respText(await conn.readFrame())
+            .trim()
+            .split('\n')
+            .map(line => line.split(' '))
+            .filter(([, , flags]) => flags.includes('master'))
+            .map(([id, , , , , , epoch]) => `${epoch} ${id}`)
+            .sort(),
+        )
+      }
+      const [first, ...others] = views
+      const epochs = new Set(first.map(entry => entry.split(' ')[0]))
+      if (
+        epochs.size === first.length &&
+        others.every(view => view.join() === first.join())
+      ) {
+        return
+      }
+      assert.ok(Date.now() < deadline, `epochs: ${JSON.stringify(views)}`)
+      await delay(50)
+    }
+  }
+
   /** The source, its replica, and another master of a random slot. */
   async function pickSlot() {
     const tag = `{slot-loss:${randomKey()}}`
@@ -93,11 +125,21 @@ describe(clusterSuite, needsCluster, () => {
       )
     return {
       tag,
+      number: String(slot),
       source,
       replica,
       onSource,
       onTarget,
       moved: `-MOVED ${slot} ${target.host}:${target.port}\r\n`,
+      /**
+       * Only the new owner is told. The source believes it for the greater
+       * epoch, so not while the last move's epochs still collide.
+       */
+      async take() {
+        await epochsSettled([onSource, onTarget])
+        await setSlot(onTarget, 'IMPORTING', source.id)
+        await setSlot(onTarget, 'NODE', target.id)
+      },
       async open() {
         await setSlot(onTarget, 'IMPORTING', source.id)
         await setSlot(onSource, 'MIGRATING', target.id)
@@ -223,6 +265,87 @@ describe(clusterSuite, needsCluster, () => {
       }
     },
   )
+
+  test('the old owner deletes the keys it still holds', async () => {
+    const slot = await pickSlot()
+    const { tag, source, replica, onSource } = slot
+    const [key, stream] = [`${tag}k`, `${tag}s`]
+    // Before 7.2 they go without a trace, and the replica keeps them.
+    const silent = ['redis-6.2', 'redis-7.0'].includes(activeProfile)
+    // A real redis 7.2.4 crashes on the blocked client; 7.2.17 answers MOVED.
+    const blocks =
+      activeProfile !== 'redis-7.2' ||
+      testRunner.getBackendName() === 'Mock Redis Server'
+    const waitForCount = async (conn: RawRedisConnection, count: number) => {
+      const deadline = Date.now() + 10_000
+      let reply: string
+      do {
+        conn.write(commandFrame('CLUSTER', 'COUNTKEYSINSLOT', slot.number))
+        reply = await readText(conn)
+        if (reply === `:${count}\r\n`) return
+        await delay(20)
+      } while (Date.now() < deadline)
+      assert.strictEqual(reply, `:${count}\r\n`)
+    }
+
+    await expectReply(onSource, ['SET', key, 'v'], '+OK\r\n')
+    await expectReply(
+      onSource,
+      ['XGROUP', 'CREATE', stream, 'g', '$', 'MKSTREAM'],
+      '+OK\r\n',
+    )
+    const onReplica = await connect(replica)
+    await waitForCount(onReplica, 2)
+    await expectReply(onReplica, ['READONLY'], '+OK\r\n')
+    const watchers = [await connect(source), onReplica]
+    for (const conn of watchers) {
+      await expectReply(conn, ['WATCH', key], '+OK\r\n')
+    }
+    const tracking = await connect(source)
+    tracking.write(commandFrame('HELLO', '3'))
+    await tracking.readRawFrame()
+    await expectReply(tracking, ['CLIENT', 'TRACKING', 'ON'], '+OK\r\n')
+    await expectReply(tracking, ['GET', key], '$1\r\nv\r\n')
+    const blocked = await connect(source)
+    if (blocks) {
+      const group = ['XREADGROUP', 'GROUP', 'g', 'c']
+      blocked.write(
+        commandFrame(...group, 'BLOCK', '0', 'STREAMS', stream, '>'),
+      )
+    }
+
+    await slot.take()
+    await waitForCount(onSource, 0)
+    try {
+      if (blocks) {
+        assert.strictEqual(
+          await readText(blocked),
+          activeProfile === 'redis-7.0'
+            ? '-UNBLOCKED the stream key no longer exists\r\n'
+            : slot.moved,
+        )
+      }
+      if (!silent) {
+        assert.strictEqual(
+          await readText(tracking),
+          `>2\r\n$10\r\ninvalidate\r\n*1\r\n$${key.length}\r\n${key}\r\n`,
+        )
+      }
+      await expectReply(tracking, ['PING'], '+PONG\r\n')
+      await waitForCount(await connect(replica), silent ? 2 : 0)
+      for (const conn of watchers) {
+        await expectReply(conn, ['MULTI'], '+OK\r\n')
+        await expectReply(conn, ['PING'], '+QUEUED\r\n')
+        await expectReply(
+          conn,
+          ['EXEC'],
+          silent ? '*1\r\n+PONG\r\n' : '*-1\r\n',
+        )
+      }
+    } finally {
+      await slot.takeBack()
+    }
+  })
 
   test('MOVE and COPY to another database on an open slot', async () => {
     const slot = await pickSlot()
