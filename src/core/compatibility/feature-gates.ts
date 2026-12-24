@@ -1331,4 +1331,20 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // :7061). Probed on clusters of redis 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0 and
   // valkey 8.0.0, 9.0.0 (#884).
   'cluster.lost-keys-signalled': { redis: '7.2.0', valkey: '7.2.0' },
+  // CLIENT SETNAME and HELLO SETNAME check a name up to its first NUL
+  // (`validateClientAttr`, redis@7.2.0 networking.c:2870, valkey@7.2.5 alike);
+  // 6.2 and 7.0 check every byte. Probed on the pinned version of every
+  // profile (#879).
+  'client.name-c-string': { redis: '7.2.0', valkey: '7.2.0' },
+  // string2ull() gets the length of the SCAN cursor, so a NUL hides the
+  // negative number before it (valkey@9.0.0 db.c:1100, util.c:655; a C string
+  // in valkey@8.1.0 db.c:1040). Probed on the pinned version of every profile
+  // (#883).
+  'scan.cursor-int64-whole': { valkey: '9.0.0' },
+  // A cluster node has one database whatever `databases` says (redis@7.2.0
+  // config.c:622, valkey@7.2.5 alike; `cluster-databases` in Valkey 9.0), so
+  // COPY ... DB 1 is out of range; 6.2 and 7.0 refuse it by name (redis@7.0.15
+  // db.c:1267). Probed on cluster nodes of redis 6.2.14, 7.0.15, 7.2.4, 8.0.0
+  // and valkey 8.0.0 (#891).
+  'cluster.ignores-databases': { redis: '7.2.0', valkey: '7.2.0' },
 }

@@ -89,6 +89,8 @@ type HsetexArgs = {
   condition: HsetexCondition | undefined
   plan: HsetexPlan
   pairs: FieldValuePair[]
+  /** `numfields`, which on Valkey can differ from the number of pairs. */
+  fieldCount: bigint
 }
 
 /** Redis' HFE_MAX_ABS_TIME_MSEC; Valkey's limit is INT64_MAX (#665). */
@@ -197,14 +199,15 @@ function parseValkeyTimedFields(rawArgs: readonly Buffer[]): Buffer[] {
  * HSETEX, HGETEX and the HEXPIRE family on Valkey: the first FIELDS from index
  * `from` on, the options between `args[0]` and it, and only then the count
  * (valkey@9.0.0 t_hash.c:1194, 1376, 1633). Without a FIELDS the options are
- * not looked at.
+ * not looked at. The count times `argsPerField` is an int64 that can wrap, so
+ * HSETEX takes some negative counts (:1203) (#909).
  */
 function parseValkeyFields<TOptions>(
   args: readonly Buffer[],
   from: 0 | 1,
   argsPerField: 1 | 2,
   parseOptions: (options: readonly Buffer[]) => TOptions,
-): { options: TOptions; rest: Buffer[] } {
+): { options: TOptions; rest: Buffer[]; fieldCount: bigint } {
   const fieldsIndex = args.findIndex(
     (arg, i) =>
       i >= from && i < args.length - 1 && asciiUpperToken(arg) === 'FIELDS',
@@ -216,14 +219,12 @@ function parseValkeyFields<TOptions>(
   const options = parseOptions(args.slice(1, fieldsIndex))
   const fieldCount = parseInt64Token(args[fieldsIndex + 1])
   const rest = args.slice(fieldsIndex + 2)
-  if (
-    fieldCount === 0n ||
-    fieldCount * BigInt(argsPerField) !== BigInt(rest.length)
-  ) {
+  const argCount = BigInt.asIntN(64, fieldCount * BigInt(argsPerField))
+  if (fieldCount === 0n || argCount !== BigInt(rest.length)) {
     throw errors.numFieldsInvalid()
   }
 
-  return { options, rest }
+  return { options, rest, fieldCount }
 }
 
 /** Redis looks at one option, and reads its time before the fields. */
@@ -326,6 +327,7 @@ function parseHsetexArgs(
     condition,
     plan: plan ?? { kind: 'clear' },
     pairs: pairUp(rest),
+    fieldCount,
   }
 }
 
@@ -346,20 +348,23 @@ function readValkeyHsetexArgs(
   ctx: RedisExecutionContext,
   now: number,
 ): HsetexArgs {
-  const { options, rest } = parseValkeyFields([key, ...rawArgs], 0, 2, tokens =>
-    parseValkeyExtendedOptions(tokens, 'KEEPTTL'),
+  const { options, rest, fieldCount } = parseValkeyFields(
+    [key, ...rawArgs],
+    0,
+    2,
+    tokens => parseValkeyExtendedOptions(tokens, 'KEEPTTL'),
   )
   ctx.db.readHash(key)
 
   const { condition, flag, expire } = options
-  const pairs = pairUp(rest)
+  const fields = { key, condition, pairs: pairUp(rest), fieldCount }
   if (!expire) {
-    return { key, condition, plan: { kind: flag ? 'keepttl' : 'clear' }, pairs }
+    return { ...fields, plan: { kind: flag ? 'keepttl' : 'clear' } }
   }
 
   const { profile } = ctx.server
   const at = resolveHashExpireTime(expire, 'hsetex', profile, now)
-  return { key, condition, plan: { kind: 'expireAt', at }, pairs }
+  return { ...fields, plan: { kind: 'expireAt', at } }
 }
 
 /**
@@ -421,7 +426,9 @@ function setexHashFields(
   const { plan } = args
   const rules = hashEncodingRules(ctx.server)
   const past = plan.kind === 'expireAt' && plan.at <= now
-  if (past && profile.has('hash.past-time-expires')) {
+  // Without a pair there is nothing to set either.
+  const setsNothing = args.pairs.length === 0
+  if (setsNothing || (past && profile.has('hash.past-time-expires'))) {
     return expireHsetexFields(args, ctx)
   }
 
@@ -473,7 +480,12 @@ function setexHashFields(
     })
   }
 
-  return integer(1)
+  return hsetexReply(args, args.pairs.length)
+}
+
+/** 1 only when it changed as many fields as `numfields` says. */
+function hsetexReply({ fieldCount }: HsetexArgs, changed: number): RedisResult {
+  return integer(BigInt(changed) === fieldCount ? 1 : 0)
 }
 
 function meetsHsetexCondition(
@@ -481,6 +493,7 @@ function meetsHsetexCondition(
   { condition, pairs }: HsetexArgs,
 ): boolean {
   if (!condition) return true
+  if (condition === 'FXX' && hash.size === 0) return false
   return pairs.every(
     ({ field }) => hash.hasField(field) === (condition === 'FXX'),
   )
@@ -507,7 +520,7 @@ function expireHsetexFields(
   if (deleted === null) return integer(0)
 
   if (deleted === 0) ctx.db.addEmptyHash(key)
-  return integer(deleted === pairs.length ? 1 : 0)
+  return hsetexReply(args, deleted)
 }
 
 function countLiveFields(

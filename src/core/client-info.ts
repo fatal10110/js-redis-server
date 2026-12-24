@@ -24,7 +24,7 @@ export function clientInfoLine(
     `addr=${clientPeerAddress(session)}`,
     `laddr=${clientLocalAddress(session)}`,
     `fd=${session.fd ?? -1}`,
-    `name=${name?.toString() ?? ''}`,
+    `name=${cStringText(name)}`,
     `age=${clientAgeSeconds(session, now)}`,
     `idle=${clientIdleSeconds(session, now)}`,
     `flags=${clientFlags(session, tracking)}`,
