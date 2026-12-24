@@ -56,7 +56,7 @@ test('docs/TESTING.md: createIoredisMock()', async () => {
   await redis.quit()
 
   const cluster = await createIoredisMock({
-    cluster: { masters: 3, replicasPerMaster: 1 },
+    cluster: { masters: 3, replicas: 1 },
   })
   await cluster.set('alpha', '1')
   assert.strictEqual(cluster.nodes('master').length, 3)

@@ -344,6 +344,7 @@ createRedisMock(options?: CreateRedisMockOptions): Promise<RedisMock>
 | `cluster`       | `{ masters: number; replicas?: number }` | `undefined`   | When set, builds a cluster mock instead of a standalone one. |
 | `host`          | `string`                                 | `'127.0.0.1'` | Address to bind; `0.0.0.0` accepts other machines.           |
 | `databaseCount` | `number`                                 | `16`          | Standalone-only: logical database count.                     |
+| `databasesPerNode` | `number`                              | `1`           | Cluster-only: databases per node.                            |
 | `enableDebugCommand` | `'no' \| 'local' \| 'yes'` | `'no'` | Who may run `DEBUG`; Redis 6.2 ignores it. |
 | `compatibility` | `CompatibilitySpec`                      | `'redis-8.0'` | Redis / Valkey compatibility profile.                        |
 | `availabilityZone` | `string` | `''` | Zone CONFIG GET and HELLO report (Valkey 8.0+). |
@@ -471,7 +472,7 @@ in-process across the synthetic nodes:
 
 ```typescript
 const cluster = await createIoredisMock({
-  cluster: { masters: 3, replicasPerMaster: 1 }, // replicasPerMaster optional
+  cluster: { masters: 3, replicas: 1 }, // replicas optional
 })
 
 await cluster.set('alpha', '1') // routed to its owning master

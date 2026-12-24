@@ -1,4 +1,4 @@
-import { createRedisCommandExecutor } from './commands'
+import { createBackend } from './backend'
 import { ClientSession } from './core/client-session'
 import type { CompatibilitySpec } from './core/compatibility'
 import type { CommandExecutor } from './core/command-executor'
@@ -25,10 +25,8 @@ import {
 } from './core/redis-error'
 import type { RedisValue } from './core/redis-value'
 import { RedisResult } from './core/redis-result'
-import { seedStandalone, type SeedEntry } from './seed'
-import { RedisServerState, type EnableDebugCommand } from './state'
-
-const DEFAULT_DATABASE_COUNT = 16
+import type { SeedEntry } from './seed'
+import type { EnableDebugCommand, RedisServerState } from './state'
 
 /** A command argument the in-memory client accepts. */
 export type RedisCommandArgument = string | number | Buffer
@@ -350,20 +348,17 @@ export class InMemoryRedis {
 export async function createInMemoryRedis(
   options: CreateInMemoryRedisOptions = {},
 ): Promise<InMemoryRedis> {
-  const state = new RedisServerState({
-    databaseCount: options.databaseCount ?? DEFAULT_DATABASE_COUNT,
+  const backend = createBackend({
+    databaseCount: options.databaseCount,
     enableDebugCommand: options.enableDebugCommand,
     compatibility: options.compatibility,
     randomSeed: options.randomSeed,
   })
-  const executor = createRedisCommandExecutor({
-    compatibility: options.compatibility,
-  })
-
   if (options.seed) {
-    await seedStandalone(state, options.seed)
+    await backend.seed(options.seed)
   }
 
+  const { state, executor } = backend.nodes[0]
   return new InMemoryRedis(state, executor)
 }
 

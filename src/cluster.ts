@@ -58,8 +58,8 @@ export type RedisClusterOptions = {
 }
 
 /**
- * A single cluster node assembled without any TCP socket: its synthetic
- * `host:port`, replicated state, and the executor all nodes share.
+ * A single cluster node, or a standalone server, assembled without any TCP
+ * socket: its synthetic `host:port`, state, and the executor all nodes share.
  */
 export type ClusterNodePipeline = {
   id: string
@@ -73,7 +73,7 @@ export type ClusterNodePipeline = {
 /**
  * The TCP-free product of {@link buildClusterNodes}: the shared topology, every
  * node pipeline, and the replication links wiring replicas to their masters
- * (the caller owns their teardown via `close()`).
+ * (a `Backend` closes them, else the caller does).
  */
 export type ClusterNodes = {
   topology: RedisClusterTopology
@@ -84,8 +84,7 @@ export type ClusterNodes = {
 /**
  * Assembles cluster node pipelines — topology, per-node state + executor, and
  * the replica→master replication links — **without** binding any TCP socket.
- * Shared by the socket-backed {@link createRedisCluster} and the in-memory
- * client-mock cluster, so cluster routing/replication semantics never diverge.
+ * The cluster half of `createBackend`, which every factory goes through.
  */
 export function buildClusterNodes(options: RedisClusterOptions): ClusterNodes {
   validateOptions(options)

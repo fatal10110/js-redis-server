@@ -852,13 +852,14 @@ to direct `js-redis-server/core` consumers.
 
 ## Cluster mode
 
-[`createRedisCluster`](../src/cluster-server.ts) computes a slot-range topology
+[`buildClusterNodes`](../src/cluster.ts), which `createBackend` (see
+[Backend](#backend)) calls for a cluster, computes a slot-range topology
 ([`RedisClusterTopology`](../src/state/cluster-topology.ts), 16384 slots
 split across masters as `redis-cli --cluster create` does, with optional
-replicas), then spins up one
-`Resp2Server` per node — each with its **own** `RedisServerState` (so data is
-genuinely partitioned) but **sharing** the topology object and **one**
-`CommandExecutor`.
+replicas), then builds the nodes — each with its **own** `RedisServerState` (so
+data is genuinely partitioned) but **sharing** the topology object and **one**
+`CommandExecutor`. [`createRedisCluster`](../src/cluster-server.ts) puts one
+`Resp2Server` on each.
 
 A node's identity is on its [`RedisServerState`](../src/state/server-state.ts): the
 `clusterNodeId` it is built with names its entry in the topology (`clusterNode`),
@@ -881,25 +882,39 @@ There is no separate "cluster commander" type — cluster mode is the same
 database 0); any non-zero index is rejected. Multi-database commands such as
 `MOVE` are rejected in cluster mode.
 
+## Backend
+
+[`createBackend`](../src/backend.ts) (internal) builds a server without a
+transport: the nodes of a cluster, or a standalone server as the one node of a
+`Backend` whose topology is empty. It is the one place that turns factory
+options into states, an executor, a topology and replication links, and it
+resolves the compatibility profile once for all of them. The `Backend` seeds,
+flushes, resets and moves the clock of its nodes, and its `close()` ends the
+replication and releases every state (`reopen()` undoes it).
+
+Every factory is a front end on one:
+
+- `createRedisServer`, `createRedisMock` and `createRedisCluster` put a
+  `Resp2Server` on each node; the CLI goes through `createRedisServer`. A
+  `RedisCluster` closes and reopens its backend along with its listeners.
+- `createIoredisMock` gives ioredis a connector that opens a virtual connection
+  to `backend.resolve(host, port)`.
+- `createNodeRedisMock` runs sessions on the nodes, routed by
+  `backend.topology`.
+- `createInMemoryRedis` runs sessions on the one node.
+
+`backend.ts` imports neither `Resp2Server` nor a client library, so the
+socketless factories load no TCP listener (the browser demo runs on them).
+
 ## Test-mock facade
 
 [`createRedisMock`](../src/mock.ts) is the public entry point for using the
-server as a test mock. It sits on top of the existing wiring rather than
-beside it:
-
-- standalone mocks go through [`createRedisServer`](../src/mock.ts) — the
-  standalone analog to `createRedisCluster` that wires `RedisServerState` (16
-  databases by default), `createRedisCommandExecutor`, and a `Resp2Server`.
-  [`cli.ts`](../src/cli.ts) `runSingle` is built on the same helper, so the CLI
-  and the mock never drift.
-- cluster mocks delegate straight to `createRedisCluster`.
-
-The returned `RedisMock` exposes connection helpers (`addresses()`, `url`),
-`flush()` (→ `state.flushAllDatabases()` on every node), `reset()` (the same,
-plus the script cache, `resetConfig`, `CLIENT PAUSE` and the clock),
-`advanceTime()` / `setTime()` (move the shared `ServerClock`, then sweep every
-node), and `state`/`nodes` escape hatches. All of them run under each server's
-turn (`state.runInTurn`).
+server as a test mock. The returned `RedisMock` exposes connection helpers
+(`addresses()`, `url`), `flush()` (→ `state.flushAllDatabases()` on every node),
+`reset()` (the same, plus the script cache, `resetConfig`, `CLIENT PAUSE` and
+the clock), `advanceTime()` / `setTime()` (move the shared `ServerClock`, then
+sweep every node), and `state`/`nodes` escape hatches. The `Backend` does the
+work, under each server's turn (`state.runInTurn`).
 
 [`createInMemoryClient`](../src/in-memory-client.ts) returns an
 `InMemoryRedisClient` — a socketless client (the bespoke-client sibling of

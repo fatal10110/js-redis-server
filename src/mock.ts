@@ -1,36 +1,25 @@
-import { createRedisCommandExecutor } from './commands'
-import { resetConfig } from './commands/config'
+import { createBackend, type Backend } from './backend'
 import {
-  createRedisCluster,
+  serveCluster,
   type RedisCluster,
   type RedisClusterNodeHandle,
 } from './cluster-server'
-import type { ServerClock } from './core/clock'
-import type { CommandExecutor } from './core/command-executor'
+import type { CompatibilitySpec } from './core/compatibility'
 import { connectableHost, formatHostPort } from './core/network-address'
 import { Resp2Server } from './core/transports/resp2/server'
-import { RedisServerState, type EnableDebugCommand } from './state'
-import { seedCluster, seedStandalone, type SeedEntry } from './seed'
 import type { Logger } from './logger'
-import {
-  resolveCompatibilityProfile,
-  type CompatibilitySpec,
-} from './core/compatibility'
-
-const DEFAULT_DATABASE_COUNT = 16
+import type { SeedEntry } from './seed'
+import type { EnableDebugCommand, RedisServerState } from './state'
 
 export type RedisAddress = { host: string; port: number }
 
-export type CreateRedisServerOptions = {
+/** What every factory of a listening server takes. */
+type TcpServerOptions = {
   /**
    * Address or host name to bind. Defaults to `127.0.0.1` (loopback only); a
    * wildcard (`0.0.0.0`, `::`) accepts connections on every interface.
    */
   host?: string
-  /** Port to bind. Defaults to `0` (OS-assigned free port). */
-  port?: number
-  /** Logical database count. Defaults to 16, matching real Redis. */
-  databaseCount?: number
   /**
    * Whether clients may run DEBUG (Redis' `enable-debug-command`): `yes`,
    * `local` (loopback clients) or `no`, the default. Always on for Redis 6.2.
@@ -64,49 +53,20 @@ export type CreateRedisServerOptions = {
   logger?: Pick<Logger, 'error'>
 }
 
-export type CreateRedisServerClusterOptions = {
+export type CreateRedisServerOptions = TcpServerOptions & {
+  /** Port to bind. Defaults to `0` (OS-assigned free port). */
+  port?: number
+  /** Logical database count. Defaults to 16, matching real Redis. */
+  databaseCount?: number
+}
+
+export type CreateRedisServerClusterOptions = TcpServerOptions & {
   /** Build a (listening) cluster instead of a standalone server. */
   cluster: RedisMockClusterOptions
-  /**
-   * Address or host name to bind. Defaults to `127.0.0.1` (loopback only); a
-   * wildcard (`0.0.0.0`, `::`) accepts connections on every interface.
-   */
-  host?: string
   /** Cluster base port. Defaults to `0` (each node OS-assigned). */
   basePort?: number
   /** Databases per cluster node. Defaults to 1. */
   databasesPerNode?: number
-  /**
-   * Whether clients may run DEBUG (Redis' `enable-debug-command`): `yes`,
-   * `local` (loopback clients) or `no`, the default. Always on for Redis 6.2.
-   */
-  enableDebugCommand?: EnableDebugCommand
-  compatibility?: CompatibilitySpec
-  /**
-   * Valkey's `--availability-zone` (8.0+ profiles), which CONFIG GET and HELLO
-   * report; every node of a cluster gets it.
-   */
-  availabilityZone?: string
-  /**
-   * Password of the server (Redis' `requirepass`, which CONFIG SET changes);
-   * every node of a cluster gets it. Clients must be given it as well: no
-   * address or URL carries it.
-   */
-  requirepass?: string
-  /**
-   * How many Lua instructions a script or function may run before it is ended
-   * with an error, 1 to 4294967295. Defaults to 50,000,000. Real servers have
-   * no such limit: `lua-time-limit` is a time, and ends nothing.
-   */
-  luaInstructionLimit?: number
-  /**
-   * Makes the random answers (`SPOP`, `SRANDMEMBER`, `RANDOMKEY`, `HRANDFIELD`,
-   * `ZRANDMEMBER`, Lua's `math.random`, ...) repeat: servers with the same seed
-   * answer the same commands the same. An integer from 0 to 4294967295. Unset
-   * by default: random, and `math.random` as on a real server.
-   */
-  randomSeed?: number
-  logger?: Pick<Logger, 'error'>
 }
 
 export type RedisServerHandle = {
@@ -118,36 +78,55 @@ export type RedisServerHandle = {
   close(): Promise<void>
 }
 
-/** Build a standalone keyspace + command pipeline (no transport). */
-function createStandalonePipeline(
-  options: Pick<
-    CreateRedisServerOptions,
-    | 'databaseCount'
-    | 'enableDebugCommand'
-    | 'compatibility'
-    | 'availabilityZone'
-    | 'requirepass'
-    | 'luaInstructionLimit'
-    | 'randomSeed'
-  >,
-): {
-  state: RedisServerState
-  executor: CommandExecutor
-} {
-  const profile = resolveCompatibilityProfile(options.compatibility)
-  const state = new RedisServerState({
-    databaseCount: options.databaseCount ?? DEFAULT_DATABASE_COUNT,
+/** The transport-free backend the options of any TCP factory describe. */
+function createTcpBackend(options: CreateRedisMockOptions): Backend {
+  const { cluster } = options
+  return createBackend({
+    cluster: cluster && {
+      masters: cluster.masters,
+      replicas: cluster.replicas,
+      basePort: options.basePort ?? 0,
+    },
+    databaseCount: cluster ? options.databasesPerNode : options.databaseCount,
+    host: options.host,
     enableDebugCommand: options.enableDebugCommand,
-    compatibility: profile,
+    compatibility: options.compatibility,
     availabilityZone: options.availabilityZone,
     requirepass: options.requirepass,
     luaInstructionLimit: options.luaInstructionLimit,
     randomSeed: options.randomSeed,
   })
+}
+
+async function listenStandalone(
+  backend: Backend,
+  options: CreateRedisMockOptions,
+): Promise<RedisServerHandle> {
+  const { state, executor } = backend.nodes[0]
+  const server = new Resp2Server({
+    server: state,
+    executor,
+    logger: options.logger,
+    host: options.host,
+  })
+  await server.listen(options.port ?? 0)
+
   return {
+    host: connectableHost(server.host),
+    port: server.getPort(),
     state,
-    executor: createRedisCommandExecutor({ compatibility: profile }),
+    server,
+    close: () => server.close(),
   }
+}
+
+async function listenCluster(
+  backend: Backend,
+  options: CreateRedisMockOptions,
+): Promise<RedisCluster> {
+  const cluster = serveCluster(backend, options)
+  await cluster.listen()
+  return cluster
 }
 
 /**
@@ -169,44 +148,12 @@ export function createRedisServer(
   options: CreateRedisServerClusterOptions,
 ): Promise<RedisCluster>
 export async function createRedisServer(
-  options: CreateRedisServerOptions | CreateRedisServerClusterOptions = {},
+  options: CreateRedisMockOptions = {},
 ): Promise<RedisServerHandle | RedisCluster> {
-  if ('cluster' in options) {
-    const cluster = createRedisCluster({
-      masters: options.cluster.masters,
-      replicasPerMaster: options.cluster.replicas ?? 0,
-      basePort: options.basePort ?? 0,
-      host: options.host,
-      databasesPerNode: options.databasesPerNode,
-      enableDebugCommand: options.enableDebugCommand,
-      compatibility: options.compatibility,
-      availabilityZone: options.availabilityZone,
-      requirepass: options.requirepass,
-      luaInstructionLimit: options.luaInstructionLimit,
-      randomSeed: options.randomSeed,
-      logger: options.logger,
-    })
-    await cluster.listen()
-    return cluster
-  }
-
-  const { state, executor } = createStandalonePipeline(options)
-  const server = new Resp2Server({
-    server: state,
-    executor,
-    logger: options.logger,
-    host: options.host,
-  })
-
-  await server.listen(options.port ?? 0)
-
-  return {
-    host: connectableHost(server.host),
-    port: server.getPort(),
-    state,
-    server,
-    close: () => server.close(),
-  }
+  const backend = createTcpBackend(options)
+  return options.cluster
+    ? listenCluster(backend, options)
+    : listenStandalone(backend, options)
 }
 
 export type RedisMockClusterOptions = {
@@ -214,51 +161,17 @@ export type RedisMockClusterOptions = {
   replicas?: number
 }
 
-export type CreateRedisMockOptions = {
+export type CreateRedisMockOptions = TcpServerOptions & {
   /** When set, builds a cluster mock instead of a standalone one. */
   cluster?: RedisMockClusterOptions
   /** Standalone-only: logical database count (defaults to 16). */
   databaseCount?: number
-  /**
-   * Address or host name to bind. Defaults to `127.0.0.1` (loopback only); a
-   * wildcard (`0.0.0.0`, `::`) accepts connections on every interface.
-   */
-  host?: string
   /** Standalone bind port. Defaults to `0` (OS-assigned). */
   port?: number
   /** Cluster base port. Defaults to `0` (each node OS-assigned). */
   basePort?: number
-  /**
-   * Whether clients may run DEBUG (Redis' `enable-debug-command`): `yes`,
-   * `local` (loopback clients) or `no`, the default. Always on for Redis 6.2.
-   */
-  enableDebugCommand?: EnableDebugCommand
-  compatibility?: CompatibilitySpec
-  /**
-   * Valkey's `--availability-zone` (8.0+ profiles), which CONFIG GET and HELLO
-   * report; every node of a cluster gets it.
-   */
-  availabilityZone?: string
-  /**
-   * Password of the server (Redis' `requirepass`, which CONFIG SET changes);
-   * every node of a cluster gets it. Clients must be given it as well: no
-   * address or URL carries it.
-   */
-  requirepass?: string
-  /**
-   * How many Lua instructions a script or function may run before it is ended
-   * with an error, 1 to 4294967295. Defaults to 50,000,000. Real servers have
-   * no such limit: `lua-time-limit` is a time, and ends nothing.
-   */
-  luaInstructionLimit?: number
-  /**
-   * Makes the random answers (`SPOP`, `SRANDMEMBER`, `RANDOMKEY`, `HRANDFIELD`,
-   * `ZRANDMEMBER`, Lua's `math.random`, ...) repeat: servers with the same seed
-   * answer the same commands the same. An integer from 0 to 4294967295. Unset
-   * by default: random, and `math.random` as on a real server.
-   */
-  randomSeed?: number
-  logger?: Pick<Logger, 'error'>
+  /** Cluster-only: databases per node (defaults to 1). */
+  databasesPerNode?: number
 }
 
 /**
@@ -333,122 +246,45 @@ export interface RedisMock {
 export async function createRedisMock(
   options: CreateRedisMockOptions = {},
 ): Promise<RedisMock> {
+  const backend = createTcpBackend(options)
   if (options.cluster) {
-    return createClusterMock(options.cluster, options)
+    const cluster = await listenCluster(backend, options)
+    return {
+      ...mockFacade(backend, () =>
+        cluster.nodes.map(({ host, port }) => ({ host, port })),
+      ),
+      close: () => cluster.close(),
+      nodes: cluster.nodes,
+    }
   }
-  return createTcpStandaloneMock(options)
+
+  const { host, state, close } = await listenStandalone(backend, options)
+  return {
+    // `state.port`, not the one at startup: CONFIG SET port moves the listener.
+    ...mockFacade(backend, () => [{ host, port: state.port }]),
+    close,
+    state,
+  }
 }
 
 /** Alternative name for the same factory; compatibility defaults are unchanged. */
 export const createValkeyMock = createRedisMock
 
-async function createTcpStandaloneMock(
-  options: CreateRedisMockOptions,
-): Promise<RedisMock> {
-  const { state, executor } = createStandalonePipeline(options)
-  const server = new Resp2Server({
-    server: state,
-    executor,
-    logger: options.logger,
-    host: options.host,
-  })
-  await server.listen(options.port ?? 0)
-
-  const address: RedisAddress = {
-    host: connectableHost(server.host),
-    port: server.getPort(),
-  }
-
+/** What a mock does the same way standalone and as a cluster. */
+function mockFacade(
+  backend: Backend,
+  addresses: () => RedisAddress[],
+): Omit<RedisMock, 'close' | 'state' | 'nodes'> {
+  const [{ host, port }] = addresses()
   return {
-    host: address.host,
-    port: address.port,
-    url: `redis://${formatHostPort(address.host, address.port)}`,
-    // Not `address.port`: CONFIG SET port moves the listener.
-    addresses: () => [{ host: address.host, port: state.port }],
-    seed: entries => seedStandalone(state, entries),
-    flush: () => flushServers([state]),
-    reset: () => resetServers([state]),
-    advanceTime: ms => moveTime([state], clock => clock.advance(ms)),
-    setTime: time => moveTime([state], clock => clock.setTime(time)),
-    close: async () => {
-      await server.close()
-    },
-    state,
+    host,
+    port,
+    url: `redis://${formatHostPort(host, port)}`,
+    addresses,
+    seed: entries => backend.seed(entries),
+    flush: () => backend.flush(),
+    reset: () => backend.reset(),
+    advanceTime: ms => backend.moveTime(clock => clock.advance(ms)),
+    setTime: time => backend.moveTime(clock => clock.setTime(time)),
   }
-}
-
-async function createClusterMock(
-  cluster: RedisMockClusterOptions,
-  options: CreateRedisMockOptions,
-): Promise<RedisMock> {
-  const built = createRedisCluster({
-    masters: cluster.masters,
-    replicasPerMaster: cluster.replicas ?? 0,
-    basePort: options.basePort ?? 0,
-    host: options.host,
-    enableDebugCommand: options.enableDebugCommand,
-    compatibility: options.compatibility,
-    availabilityZone: options.availabilityZone,
-    requirepass: options.requirepass,
-    luaInstructionLimit: options.luaInstructionLimit,
-    randomSeed: options.randomSeed,
-    logger: options.logger,
-  })
-
-  await built.listen()
-
-  const first = built.nodes[0]
-  const servers = built.nodes.map(node => node.server)
-
-  return {
-    host: first.host,
-    port: first.port,
-    url: `redis://${formatHostPort(first.host, first.port)}`,
-    addresses: () =>
-      built.nodes.map(node => ({ host: node.host, port: node.port })),
-    seed: entries => seedCluster(built, entries),
-    flush: () => flushServers(servers),
-    reset: () => resetServers(servers),
-    advanceTime: ms => moveTime(servers, clock => clock.advance(ms)),
-    setTime: time => moveTime(servers, clock => clock.setTime(time)),
-    close: () => built.close(),
-    nodes: built.nodes,
-  }
-}
-
-async function flushServers(
-  servers: readonly RedisServerState[],
-): Promise<void> {
-  await Promise.all(
-    servers.map(server => server.runInTurn(() => server.flushAllDatabases())),
-  )
-}
-
-/** Moves the clock the servers share, then expires what is due by it. */
-async function moveTime(
-  servers: readonly RedisServerState[],
-  move: (clock: ServerClock) => void,
-): Promise<void> {
-  move(servers[0].clock)
-  await Promise.all(
-    servers.map(server => server.runInTurn(() => server.sweepExpired())),
-  )
-}
-
-async function resetServers(
-  servers: readonly RedisServerState[],
-): Promise<void> {
-  await Promise.all(
-    servers.map(server =>
-      server.runInTurn(async () => {
-        server.flushAllDatabases()
-        server.scriptCache.flush()
-        // A pause left over would end by the moved clock, maybe hours away.
-        server.clientPause.unpause()
-        server.clock.reset()
-        server.persistence.reset()
-        await resetConfig(server)
-      }),
-    ),
-  )
 }

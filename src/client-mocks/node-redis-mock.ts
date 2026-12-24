@@ -1,7 +1,10 @@
 import { EventEmitter } from 'node:events'
 import { createRequire } from 'node:module'
-import { createRedisCommandExecutor } from '../commands'
-import { buildClusterNodes, type ClusterNodePipeline } from '../cluster'
+import {
+  createBackend,
+  SOCKETLESS_CLUSTER_BASE_PORT,
+  type Backend,
+} from '../backend'
 import { ClientSession } from '../core/client-session'
 import type { CommandExecutor } from '../core/command-executor'
 import type {
@@ -22,10 +25,10 @@ import type { RedisValue } from '../core/redis-value'
 import type { RespVersion } from '../core/resp-encoder'
 import {
   REDIS_CLUSTER_SLOT_COUNT,
-  RedisServerState,
-  RedisClusterTopology,
   type EnableDebugCommand,
   type RedisClusterNode,
+  type RedisClusterTopology,
+  type RedisServerState,
 } from '../state'
 import { keyHashSlot } from '../state/cluster-topology'
 import {
@@ -67,8 +70,6 @@ import {
  * replies to native JS via the shared {@link decodeReply}. This avoids the
  * `ioredis-mock` whack-a-mole trap of hand-shaping every command's reply.
  */
-
-const DEFAULT_DATABASE_COUNT = 16
 
 // node-redis throws its own error types (`instanceof WatchError` / `ErrorReply`
 // is the documented user idiom), so when the `redis` package is present — it
@@ -542,14 +543,12 @@ export async function createNodeRedisMock(
       randomSeed,
     )
   }
-  const databaseCount = options.databaseCount ?? DEFAULT_DATABASE_COUNT
-  const state = new RedisServerState({
-    databaseCount,
+  const { state, executor } = createBackend({
+    databaseCount: options.databaseCount,
     enableDebugCommand,
     compatibility,
     randomSeed,
-  })
-  const executor = createRedisCommandExecutor({ compatibility })
+  }).nodes[0]
   return new NodeRedisMockClient({
     state,
     executor,
@@ -2854,27 +2853,20 @@ function transformQueuedReply(
   return queued ? queued.transform(reply, queued.preserve, typeMapping) : reply
 }
 
-/** First synthetic node port of a {@link NodeRedisMockCluster}. */
-const CLUSTER_BASE_PORT = 7000
-
 /**
- * In-memory node-redis cluster facade. Reuses {@link buildClusterNodes} for a
- * TCP-free cluster and, like a real `RedisCluster`, keeps one client per node
- * ({@link nodeClient}), to which it routes each command by slot. The curated
- * method surface is inherited unchanged from {@link CommandRunner}.
+ * In-memory node-redis cluster facade over a cluster {@link Backend}. Like a
+ * real `RedisCluster`, it keeps one client per node ({@link nodeClient}), to
+ * which it routes each command by slot. The curated method surface is inherited unchanged from {@link CommandRunner}.
  */
 // eslint-disable-next-line @typescript-eslint/no-unsafe-declaration-merging -- see NodeRedisCommandMethods
 export class NodeRedisMockCluster extends CommandRunner {
   private readonly topology: RedisClusterTopology
-  /** Every node's pipeline, replicas included. */
-  private readonly pipelines: readonly ClusterNodePipeline[]
   /**
-   * Whether this client built the nodes. Only the creator closes their state
-   * and replication links; a {@link duplicate} shares them and closes just its
-   * own sessions, as the standalone client's `ownsState` does.
+   * Whether this client built the backend. Only the creator closes it; a
+   * {@link duplicate} shares it and closes just its own sessions, as the
+   * standalone client's `ownsState` does.
    */
-  private readonly ownsNodes: boolean
-  private nodesReleased = false
+  private readonly ownsBackend: boolean
   private readonly useReplicas: boolean
   /** node-redis' node objects, one per node id, kept so they compare by identity. */
   private readonly nodeObjects = new Map<string, NodeRedisMockClusterNode>()
@@ -2890,9 +2882,8 @@ export class NodeRedisMockCluster extends CommandRunner {
   private readonly routing = new ClusterRouting<
     NodeRedisMockClusterNode,
     NodeRedisMockClient
-  >(this, () => this.pipelines[0].state.clock.now())
+  >(this, () => this.backend.nodes[0].state.clock.now())
   private readonly socketOptions: NodeRedisMockClientOptions['socket']
-  private readonly replicationLinks: { close(): void }[]
   /**
    * RESP version for the client as a whole, not for one node. Real node-redis
    * hands its `RESP` setting to every node client when it builds the slot map
@@ -2921,18 +2912,14 @@ export class NodeRedisMockCluster extends CommandRunner {
   private readonly resp: NodeRedisRespVersion
 
   private constructor(
-    topology: RedisClusterTopology,
-    pipelines: readonly ClusterNodePipeline[],
-    replicationLinks: readonly { close(): void }[],
+    private readonly backend: Backend,
     options: NodeRedisMockClusterOverrides,
-    ownsNodes = true,
+    ownsBackend = true,
   ) {
     super(options.commandOptions)
-    this.topology = topology
-    this.pipelines = pipelines
+    this.topology = backend.topology
     this.useReplicas = options.useReplicas ?? false
-    this.replicationLinks = [...replicationLinks]
-    this.ownsNodes = ownsNodes
+    this.ownsBackend = ownsBackend
     this.resp = options.RESP ?? nodeRedisDefaultResp()
     this.clientRespVersion = this.resp
     this.socketOptions = options.socket
@@ -2949,18 +2936,17 @@ export class NodeRedisMockCluster extends CommandRunner {
     enableDebugCommand?: EnableDebugCommand,
     randomSeed?: number,
   ): NodeRedisMockCluster {
-    const { topology, nodes, replicationLinks } = buildClusterNodes({
-      masters: options.masters,
-      replicasPerMaster: options.replicas ?? 0,
-      // Synthetic ports, as the ioredis mock uses: nothing listens on them,
-      // but each node gets its own `host:port` — the identity node-redis'
-      // `masters` / `slots` nodes and CLUSTER SLOTS / NODES / MOVED carry.
-      basePort: CLUSTER_BASE_PORT,
+    const backend = createBackend({
+      cluster: {
+        masters: options.masters,
+        replicas: options.replicas,
+        basePort: SOCKETLESS_CLUSTER_BASE_PORT,
+      },
       enableDebugCommand,
       compatibility,
       randomSeed,
     })
-    return new NodeRedisMockCluster(topology, nodes, replicationLinks, {
+    return new NodeRedisMockCluster(backend, {
       ...clientOptions,
       useReplicas: options.useReplicas,
     })
@@ -2987,9 +2973,7 @@ export class NodeRedisMockCluster extends CommandRunner {
     overrides: NodeRedisMockClusterOverrides = {},
   ): NodeRedisMockCluster {
     return new NodeRedisMockCluster(
-      this.topology,
-      this.pipelines,
-      this.replicationLinks,
+      this.backend,
       {
         RESP: 'RESP' in overrides ? overrides.RESP : this.resp,
         socket: 'socket' in overrides ? overrides.socket : this.socketOptions,
@@ -3089,7 +3073,7 @@ export class NodeRedisMockCluster extends CommandRunner {
     const nodes = [master, ...replicas]
     const turn =
       this.readTurns.get(master.id) ??
-      this.pipelines[0].state.random.index(nodes.length)
+      this.backend.nodes[0].state.random.index(nodes.length)
     this.readTurns.set(master.id, turn + 1)
     return nodes[turn % nodes.length]
   }
@@ -3389,8 +3373,8 @@ export class NodeRedisMockCluster extends CommandRunner {
   }
 
   protected get profile(): CompatibilityProfile {
-    // Every node shares one hoisted profile (see buildClusterNodes).
-    return this.pipelines[0].state.profile
+    // Every node shares one hoisted profile (see createBackend).
+    return this.backend.nodes[0].state.profile
   }
 
   // --- pub/sub -------------------------------------------------------------
@@ -3665,7 +3649,7 @@ export class NodeRedisMockCluster extends CommandRunner {
         // That node's client was closed already.
       }
     }
-    this.releaseNodes()
+    this.releaseBackend()
     this.emit('disconnect')
   }
 
@@ -3681,7 +3665,7 @@ export class NodeRedisMockCluster extends CommandRunner {
     this.closed = true
     // `async`, since closing a closed client may throw.
     await Promise.allSettled(this.allClients().map(async c => close(c)))
-    this.releaseNodes()
+    this.releaseBackend()
     this.emit('disconnect')
   }
 
@@ -3693,19 +3677,10 @@ export class NodeRedisMockCluster extends CommandRunner {
     ]
   }
 
-  /** Stop the nodes, if this client built them; a duplicate leaves them be. */
-  private releaseNodes(): void {
-    if (!this.ownsNodes || this.nodesReleased) {
-      return
-    }
-    this.nodesReleased = true
-    for (const link of this.replicationLinks) {
-      link.close()
-    }
-    // Clears each state's active-expiry timer. (Replicas are built with expiry
-    // disabled, so only masters arm one.)
-    for (const node of this.pipelines) {
-      node.state.close()
+  /** Stop the backend, if this client built it; a duplicate leaves it be. */
+  private releaseBackend(): void {
+    if (this.ownsBackend) {
+      this.backend.close()
     }
   }
 
@@ -3751,7 +3726,7 @@ export class NodeRedisMockCluster extends CommandRunner {
    * Two invariants this leans on, neither enforced by a type:
    *
    *  - Planning is registry + schema only — no policy runs — so the node does
-   *    not matter: `buildClusterNodes` gives all of them one executor. Per-node
+   *    not matter: `createBackend` gives all of them one executor. Per-node
    *    profiles would break it.
    *  - Every `RedisCommandError` out of `plan()` means "no keys we can route
    *    on" — an unregistered name, or an argument list the schema rejects.
@@ -3780,7 +3755,7 @@ export class NodeRedisMockCluster extends CommandRunner {
     }
     const [name, ...rest] = encoded
     try {
-      return this.pipelines[0].executor.plan(name, rest).keys
+      return this.backend.nodes[0].executor.plan(name, rest).keys
     } catch (err) {
       if (err instanceof RedisCommandError) {
         return []
@@ -3811,7 +3786,7 @@ export class NodeRedisMockCluster extends CommandRunner {
     if (this.closed) {
       throw clientClosedError()
     }
-    const node = this.pipelines.find(({ id }) => id === nodeId)
+    const node = this.backend.nodes.find(({ id }) => id === nodeId)
     if (!node) {
       throw new Error(`No pipeline for cluster node ${nodeId}`)
     }
