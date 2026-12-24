@@ -1,3 +1,4 @@
+import { allocated } from './allocation'
 import type { RedisStringData, StoredView } from './data-types'
 import { intsetValue } from './set-encoding'
 
@@ -53,4 +54,17 @@ export function embedsWithKey(
   const embeddedKey = 1 + keyHeader + key.length + 1
   const embeddedValue = 3 + value.length + 1
   return object + embeddedKey + embeddedValue <= 64
+}
+
+/**
+ * Whether the object Valkey 8.1+ stores a string in has room for an expire
+ * time the key does not have: a long key's always does, a shorter one's if the
+ * allocation has 8 bytes to spare (`createObjectWithKeyAndExpire()`,
+ * valkey@9.0.0 object.c:55). An embedded string's never does: it takes up to
+ * 64 bytes, and the size classes up to there are 8 bytes apart.
+ */
+export function hasExpireRoom(key: Buffer): boolean {
+  if (key.length >= 128) return true
+  const size = 16 + 1 + (key.length < 32 ? 1 : 3) + key.length + 1
+  return allocated(size) >= size + 8
 }

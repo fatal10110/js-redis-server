@@ -1005,6 +1005,32 @@ function touchesKeys(
   return !session.attributes.noTouch || name === 'touch'
 }
 
+/**
+ * The commands that store an argument itself, not a copy. INCRBYFLOAT puts its
+ * result in the place of its arguments (redis@7.2.4 t_string.c).
+ */
+const ARGUMENT_STORING_COMMANDS = new Set([
+  'append',
+  'getset',
+  'incrbyfloat',
+  'mset',
+  'msetnx',
+  'psetex',
+  'set',
+  'setex',
+  'setnx',
+])
+
+/** The running EXEC, if its queue holds the string the command stores. */
+function holdingTransaction(
+  { name }: CommandPlan['definition'],
+  { session, inScript }: RedisExecutionContext,
+): symbol | undefined {
+  return !inScript && ARGUMENT_STORING_COMMANDS.has(name)
+    ? session.runningTransaction
+    : undefined
+}
+
 function withMutationOrigin(
   plan: CommandPlan,
   ctx: RedisExecutionContext,
@@ -1024,6 +1050,7 @@ function withMutationOrigin(
             ctx.session,
             ctx.inScript === true,
             touchesKeys(definition, ctx),
+            holdingTransaction(definition, ctx),
           )
         }
         return view
