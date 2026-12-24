@@ -131,7 +131,7 @@ function shardSlots(server: RedisServerState): number[] {
 function countKeys(server: RedisServerState): ReadonlyMap<number, number> {
   const counts = new Map<number, number>()
   for (const database of server.databases) {
-    for (const key of database.keys()) {
+    for (const { key } of database.storedEntries()) {
       const slot = keyHashSlot(key)
       counts.set(slot, (counts.get(slot) ?? 0) + 1)
     }

@@ -332,7 +332,7 @@ const KEYSIZES_TYPES = [
 function infoKeysizesLines(server: RedisServerState): string[] {
   const lines: string[] = []
   for (const [index, database] of server.databases.entries()) {
-    const entries = database.readEntries()
+    const entries = database.storedEntries()
     for (const [type, label] of KEYSIZES_TYPES) {
       const bins = new Map<number, number>()
       for (const { value } of entries) {

@@ -281,12 +281,14 @@ describe('INFO keyspace', () => {
     )
   })
 
-  test('drops expired keys and reports each database', async () => {
+  test('reports each database that still stores a key', async () => {
     const session = createServer('redis-7.2').connect()
     await session.execute('set', buf('gone', 'v', 'PX', '1'))
+    await new Promise(resolve => setTimeout(resolve, 5))
+    // The access removes it; INFO itself does not (#887).
+    await session.execute('exists', buf('gone'))
     await session.execute('select', buf('3'))
     await session.execute('set', buf('kept', 'v'))
-    await new Promise(resolve => setTimeout(resolve, 5))
 
     assert.strictEqual(
       await infoSection(session, 'keyspace'),
