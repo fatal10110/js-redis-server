@@ -485,6 +485,73 @@ keeps when it is shut down cleanly (`SIGTERM`) and started again:
 To restart without the data, as after a crash with nothing saved, call
 `mock.flush()` first. The counters of `INFO` and the client ids go on.
 
+#### Failing and delaying commands
+
+A `createRedisMock()` handle, standalone or cluster, can make commands fail or
+answer late, to test how your application copes. This retry succeeds on the
+third attempt:
+
+```typescript
+async function getWithRetry(client: Redis, key: string, attempts = 3) {
+  for (;;) {
+    try {
+      return await client.get(key)
+    } catch (err) {
+      const loading = (err as Error).message.startsWith('LOADING')
+      if (!loading || --attempts === 0) throw err
+    }
+  }
+}
+
+const mock = await createRedisMock()
+const client = new Redis(mock.url) // ioredis
+await mock.seed([{ key: 'greeting', type: 'string', value: 'hello' }])
+
+const loading = 'LOADING Redis is loading the dataset in memory'
+mock.failNext('GET', loading)
+mock.failNext('GET', loading)
+assert.strictEqual(await getWithRetry(client, 'greeting'), 'hello')
+```
+
+`failNext(command, error)` answers the next such command, of any client and on
+any node, with `error` and does not run it. Calls add up, as above.
+
+- `error` is the code and the message, as in the reply. One that does not start
+  with a code in capitals gets `ERR`.
+- The mock refuses the command where a real server answers `LOADING` or `BUSY`.
+  So in `MULTI` the command is not queued, and `EXEC` answers `EXECABORT`. A
+  command that was queued before you called `failNext()` fails when `EXEC` runs
+  it: its error is in the array, and the other commands run.
+- In a script or function, `redis.call()` raises the error and `redis.pcall()`
+  returns it.
+- A command that the server refuses for another reason does not count as the next
+  one: `NOAUTH`, `NOPERM`, `MOVED`, a wrong number of arguments.
+
+`delay(command, ms)` sends the reply to every such command `ms` milliseconds
+late, errors and `+QUEUED` included:
+
+```typescript
+const client = new Redis(mock.url, { commandTimeout: 100 })
+mock.delay('INCR', 60_000)
+await assert.rejects(client.incr('hits'), /Command timed out/)
+mock.delay('INCR', 0) // no delay any more
+```
+
+- The command itself runs at once, so above `hits` is 1 after the timeout.
+- Other clients are not held up. Later commands of the same connection wait, as
+  replies keep their order.
+- `delay(command, 0)` ends the delay and sends the replies it holds back.
+- A second `delay()` for the same command replaces the first one, and also sends
+  the replies held back so far.
+- What a script or `EXEC` runs is not delayed: delay `EVAL` or `EXEC` instead.
+- The delay is real time: `advanceTime()` does not shorten it.
+- What other clients push to the connection meanwhile (messages, invalidations)
+  follows the reply, as on a real server.
+
+Both take a command name in any case, or one subcommand as `'CONFIG|GET'`, and
+throw for a command the mock does not have. `reset()` forgets all failures and
+delays; `flush()`, `disconnectClients()` and `restart()` keep them.
+
 ---
 
 ### `createRedisCluster`

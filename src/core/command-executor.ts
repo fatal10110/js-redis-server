@@ -73,13 +73,41 @@ export type CommandExecutorOptions = {
  */
 export class CommandExecutor {
   private readonly registry: CommandRegistry
-  private readonly policies: readonly ExecutionPolicy[]
+  private policies: readonly ExecutionPolicy[]
   readonly profile: CompatibilityProfile
+  /**
+   * Set while a test delays commands (`RedisMock.delay`): what the reply to a
+   * client's command waits for once the command has run and its turn is over.
+   */
+  holdReply?: (
+    rawCommand: Buffer | string,
+    rawArgs: readonly Buffer[],
+    signal: AbortSignal,
+  ) => Promise<void> | undefined
 
   constructor(options: CommandExecutorOptions) {
     this.registry = options.registry
     this.policies = options.policies ?? []
     this.profile = options.profile ?? resolveCompatibilityProfile()
+  }
+
+  /**
+   * Run `policy` ahead of the one named `before`, until the returned function
+   * is called.
+   */
+  insertPolicy(policy: ExecutionPolicy, before: string): () => void {
+    const index = this.policies.findIndex(({ name }) => name === before)
+    if (index === -1) {
+      throw new Error(`No execution policy '${before}'`)
+    }
+    this.policies = [
+      ...this.policies.slice(0, index),
+      policy,
+      ...this.policies.slice(index),
+    ]
+    return () => {
+      this.policies = this.policies.filter(other => other !== policy)
+    }
   }
 
   getCommandDefinition(name: string): CommandDefinition<unknown> | undefined {
