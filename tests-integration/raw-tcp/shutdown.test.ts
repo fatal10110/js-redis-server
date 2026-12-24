@@ -7,7 +7,7 @@ import { RawRedisConnection } from './raw-connection'
 import { expectReply } from './helpers'
 
 /**
- * SHUTDOWN's options and how it closes the connection (#216, #655).
+ * SHUTDOWN's options and how it closes the connection (#216, #655, #829).
  *
  * The rows that shut down run on the mock only: a real server would be gone
  * for every other suite. They were captured from servers of their own (redis
@@ -20,6 +20,8 @@ const mockOnly = { skip: testRunner.backend === 'real' }
 
 const SYNTAX = '-ERR syntax error\r\n'
 const NOT_IN_PROGRESS = '-ERR No shutdown in progress.\r\n'
+const CLUSTER_ONLY =
+  '-ERR SHUTDOWN FAILOVER is only supported in cluster mode.\r\n'
 
 describe(`Raw TCP SHUTDOWN (${testRunner.getBackendName()}, ${activeProfile})`, () => {
   let port: number
@@ -84,6 +86,25 @@ describe(`Raw TCP SHUTDOWN (${testRunner.getBackendName()}, ${activeProfile})`, 
       await expectReply(conn, ['SHUTDOWN', 'NOSAVE', 'SAFE'], SYNTAX)
     },
   )
+
+  test('FAILOVER is an option from Valkey 9.0, for a cluster only', async () => {
+    const conn = await connect()
+    const expected = valkey9 ? CLUSTER_ONLY : SYNTAX
+    await expectReply(conn, ['SHUTDOWN', 'FAILOVER'], expected)
+    await expectReply(conn, ['SHUTDOWN', 'failover', 'FAILOVER'], expected)
+    await expectReply(conn, ['SHUTDOWN', 'SAFE', 'FAILOVER'], expected)
+    await expectReply(conn, ['SHUTDOWN', 'SAVE', 'FAILOVER'], expected)
+    await expectReply(conn, ['SHUTDOWN', 'NOSAVE', 'FAILOVER'], expected)
+    await expectReply(conn, ['SHUTDOWN', 'NOW', 'FORCE', 'FAILOVER'], expected)
+  })
+
+  test('FAILOVER in an illegal combination is a syntax error', async () => {
+    const conn = await connect()
+    await expectReply(conn, ['SHUTDOWN', 'FAILOVER', 'ABORT'], SYNTAX)
+    await expectReply(conn, ['SHUTDOWN', 'ABORT', 'FAILOVER'], SYNTAX)
+    await expectReply(conn, ['SHUTDOWN', 'SAVE', 'NOSAVE', 'FAILOVER'], SYNTAX)
+    await expectReply(conn, ['SHUTDOWN', 'FAILOVER', 'BOGUS'], SYNTAX)
+  })
 
   test('it closes without a reply', mockOnly, async () => {
     const rows = [

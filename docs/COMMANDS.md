@@ -954,7 +954,7 @@ Redis 7.0+, so the `redis-6.2` profile rejects it.
 - [x] `BGSAVE [SCHEDULE | CANCEL]` - Reply that the background save started (or is scheduled, inside `MULTI` from 7.0); the save is done at once, in memory like `SAVE`'s. `CANCEL` needs Valkey 8.1+
 - [x] `BGREWRITEAOF` - Reply that the rewrite started (or is scheduled, inside `MULTI` from 7.0); there is no append-only file
 - [x] `LASTSAVE` - Return the Unix timestamp of the last successful save (the last `SAVE`, `BGSAVE`, `DEBUG RELOAD` or, with `save` points, `FLUSHALL`, or the server start time before any)
-- [x] `SHUTDOWN [NOSAVE|SAVE] [NOW] [FORCE] [SAFE]` - Close the current connection without a reply, also inside `MULTI` on 6.2; the server itself and its other connections stay up. `NOW` and `FORCE` need 7.0+, `SAFE` Valkey 9.0+ (refused on a cluster master without `FORCE`)
+- [x] `SHUTDOWN [NOSAVE|SAVE] [NOW] [FORCE] [SAFE] [FAILOVER]` - Close the current connection without a reply, also inside `MULTI` on 6.2; the server itself and its other connections stay up. `NOW` and `FORCE` need 7.0+, `SAFE` Valkey 9.0+ (refused on a cluster master with slots without `FORCE`), and so does `FAILOVER` (refused outside a cluster; on a cluster master no replica takes over, since the node stays up)
 - [x] `SHUTDOWN ABORT` - Return Redis' no-shutdown-in-progress error
 
 ## 16. ACL Commands
