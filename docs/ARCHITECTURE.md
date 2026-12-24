@@ -949,7 +949,7 @@ compatibility profile (`toLuaCompat`), which picks the sandbox (`print`, `os`,
 the `server` alias), the error model and the version-specific wording, and
 with the `redis.*` members the engine leaves to the host (`luaRedisProps`:
 `REPL_*`, `set_repl`, `replicate_commands`, `REDIS_VERSION`, Valkey's
-`VALKEY_VERSION`, ...). The engine hands every script-aborting error back with
+`VALKEY_VERSION`, ...; `acl_check_cmd` calls back into the runtime). The engine hands every script-aborting error back with
 metadata (`line`, `sha`, and a `kind` for its own errors, `compile` for a
 script that is not valid Lua); [`renderScriptError`](../src/core/lua-runtime.ts)
 turns it into the profile's wire form. The host callback also receives the
@@ -965,11 +965,11 @@ a compile error, and `SCRIPT LOAD` compiles it first (`RedisLuaRuntime.compile`)
 and refuses invalid Lua, as Redis does.
 
 From 7.0 a script may open with a `#!lua [flags=...]` shebang
-([`parseScriptShebang`](../src/core/script-shebang.ts)). The engine does not
-skip it (fatal10110/lua-redis-wasm#98), so the host checks the shebang with
-Redis's wording, hands the engine the body with that line blanked (its line
-feed kept, so line numbers count it) and renders errors with the SHA of the
-script the client sent. The declared flags are checked like Redis's
+([`parseScriptShebang`](../src/core/script-shebang.ts)). The engine accepts
+one itself since lua-redis-wasm 2.2, but the host still does the work (#894):
+it checks the shebang with Redis's wording, hands the engine the body with
+that line blanked (its line feed kept, so line numbers count it) and renders
+errors with the SHA of the script the client sent. The declared flags are checked like Redis's
 `scriptPrepareForRun`: `no-writes` runs the script read-only (refusing
 writes and Redis's `may-replicate` commands), `EVAL_RO` refuses a script
 without it, `no-cluster` refuses to run on a cluster node, and a shebang

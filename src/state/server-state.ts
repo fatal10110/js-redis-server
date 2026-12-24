@@ -556,7 +556,7 @@ export class RedisServerState {
     return { removed: users.size, sessions }
   }
 
-  /** Back to the default user alone, as it was at startup. */
+  /** Back to the default user alone and `acl-pubsub-default`, as at startup. */
   resetAclUsers(): void {
     const names = this.acl
       .list()
@@ -565,7 +565,7 @@ export class RedisServerState {
     for (const session of this.removeAclUsers(names).sessions) {
       session.kill('acl users reset')
     }
-    this.acl.resetDefaultUser(this.startPassword)
+    this.acl.resetDefaults(this.startPassword)
   }
 
   /**

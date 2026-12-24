@@ -664,6 +664,11 @@ export const errors = Object.freeze({
         ? 'Please specify at least one argument for this call'
         : 'Please specify at least one argument for this redis lib call',
     ),
+  /** `redis.acl_check_cmd()` of an unknown command. Valkey 8.0+ says `server.`. */
+  scriptAclCheckUnknownCommand: (profile?: CompatibilityProfile) =>
+    new RedisCommandError(
+      `Invalid command passed to ${profile?.has('script.unknown-command-valkey-wording') ? 'server' : 'redis'}.acl_check_cmd()`,
+    ),
   /**
    * A script's call that fails the command-table arity check (7.0+; 6.2 has
    * its own wording, see `scriptRejection` in lua-runtime.ts). Valkey 8.0+

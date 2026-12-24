@@ -6,6 +6,7 @@ import {
   type LuaEngine,
   type LuaWasmModule,
   type RedisCallContext,
+  type RedisPropArg,
   type RedisProps,
   type ReplyError,
   type ReplyValue,
@@ -19,6 +20,7 @@ import { aclDenial } from './acl-check'
 import { commandTableEntry } from './compatibility/command-table'
 import { mayReplicate } from './compatibility/may-replicate'
 import type { CommandDefinition, CommandPlan } from './command-definition'
+import { rawCommandKeys } from './key-specs'
 import { failsTableArity, lookupTableArity } from './command-arity'
 import { countRefusal } from './command-stats-accounting'
 import { formatRedisDouble, type DoubleFormatProfile } from './double-format'
@@ -314,6 +316,48 @@ export class RedisLuaRuntime {
       server.stats.scriptErrors.add(code ? `${code} ${err}` : err.toString())
     }
     return reply
+  }
+
+  /**
+   * `redis.acl_check_cmd()`: whether the user running the script may make the
+   * call. It only looks the command up and asks the rules: no arity,
+   * `noscript` or read-only check, and a refusal is neither logged nor counted
+   * (redis@7.2.4:src/script_lua.c:1121-1154).
+   */
+  aclCheckCmd(args: readonly RedisPropArg[]): ReplyValue {
+    const ctx = this.hostState.ctx
+    if (!ctx) {
+      throw new Error('ERR Lua runtime is not initialized')
+    }
+
+    const profile = ctx.server.profile
+    if (args.length === 0) {
+      return redisErrorToLuaReply(errors.scriptCallNoCommand(profile))
+    }
+
+    const argv: Buffer[] = []
+    for (const arg of args) {
+      if (typeof arg === 'number') {
+        argv.push(Buffer.from(formatRedisDouble(arg, profile)))
+      } else if (Buffer.isBuffer(arg)) {
+        argv.push(arg)
+      } else {
+        return redisErrorToLuaReply(errors.scriptArgumentType(profile))
+      }
+    }
+
+    const [rawCommand, ...rawArgs] = argv
+    const definition = ctx.executor.getCommandDefinition(rawCommand.toString())
+    if (
+      !definition ||
+      ctx.executor.lookupCommandName(rawCommand, rawArgs) === null
+    ) {
+      return redisErrorToLuaReply(errors.scriptAclCheckUnknownCommand(profile))
+    }
+
+    const keys = rawCommandKeys(definition, rawCommand, rawArgs, profile)
+    const call = { definition, rawArgs, keys }
+    return aclDenial(ctx.session.user, call, profile) === undefined
   }
 
   // Host callback for redis.call()/redis.pcall(). Both modes share the same
@@ -663,12 +707,19 @@ export async function createRedisLuaRuntime(
   // #541 and #454). A referenced timer keeps the loop alive, so Node keeps
   // polling instead of entering that drain until the engine has loaded.
   const keepAlive = setTimeout(() => {}, KEEP_ALIVE_MS)
+  // Scripts only run once the runtime exists, so the members can call it.
+  let runtime: RedisLuaRuntime | undefined
   try {
     const options: LoadOptions = {
       ...luaWasmLoadOptions,
       ...(profile ? toLuaCompat(profile) : {}),
       redisProps: {
         ...luaRedisProps(profile),
+        ...(profile?.has('acl.check-cmd') && {
+          acl_check_cmd: {
+            call: (args: RedisPropArg[]) => runtime!.aclCheckCmd(args),
+          },
+        }),
         ...luaWasmLoadOptions.redisProps,
       },
       limits: {
@@ -683,7 +734,8 @@ export async function createRedisLuaRuntime(
     const module = await (hasPrint
       ? withPrintOnStderr(() => load(options))
       : load(options))
-    return new RedisLuaRuntime(module)
+    runtime = new RedisLuaRuntime(module)
+    return runtime
   } finally {
     clearTimeout(keepAlive)
   }

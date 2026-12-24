@@ -25,6 +25,16 @@ export type AclLogEntry = AclLogEvent & {
   updatedAtMs: number
 }
 
+/** How many events of each reason there were, for INFO. */
+export type AclDenialCounts = Record<AclLogReason, number>
+
+const noDenials = (): AclDenialCounts => ({
+  auth: 0,
+  command: 0,
+  key: 0,
+  channel: 0,
+})
+
 const DEFAULT_MAX_LENGTH = 128n
 /** `ACL_LOG_GROUPING_MAX_TIME_DELTA`. */
 const GROUPING_WINDOW_MS = 60_000
@@ -38,6 +48,12 @@ export class AclLog {
    * log once a new entry is added.
    */
   maxLength = DEFAULT_MAX_LENGTH
+  /**
+   * INFO's `acl_access_denied_*`: every event since startup, listed or not.
+   * Neither `ACL LOG RESET` nor `CONFIG RESETSTAT` resets them
+   * (redis@7.2.4:src/acl.c:2547-2578, server.c:2702-2706).
+   */
+  denied: Readonly<AclDenialCounts> = noDenials()
   /** Newest first. */
   private entries: AclLogEntry[] = []
   private nextId = 0
@@ -50,6 +66,9 @@ export class AclLog {
 
   /** Count the event on a recent entry like it, or add an entry. */
   record(event: AclLogEvent, now: number): void {
+    const { reason } = event
+    this.denied = { ...this.denied, [reason]: this.denied[reason] + 1 }
+
     if (this.maxLength === 0n && this.profile.has('acl.log-off-at-zero')) {
       this.entries = []
       return
@@ -87,6 +106,7 @@ export class AclLog {
   /** Back to the state at startup. */
   reset(): void {
     this.clear()
+    this.denied = noDenials()
     this.nextId = 0
     this.maxLength = DEFAULT_MAX_LENGTH
   }
