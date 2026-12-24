@@ -4,6 +4,7 @@ import { t, type ParseContext } from '../../core/command-schema'
 import type { RedisExecutionContext } from '../../core/redis-context'
 import { RedisCommandError } from '../../core/redis-error'
 import { RedisResult } from '../../core/redis-result'
+import { deferredLength } from '../../core/deferred-length'
 import { RedisValue } from '../../core/redis-value'
 import type {
   RedisStreamData,
@@ -118,12 +119,15 @@ function readStreamEntries(
     }
 
     if (entries.length > 0) {
-      results.push([RedisValue.bulkString(key), RedisValue.array(entries)])
+      results.push([
+        RedisValue.bulkString(key),
+        deferredLength(RedisValue.array(entries)),
+      ])
     }
   }
 
   return results.length > 0
-    ? RedisResult.create(RedisValue.mapPairs(results))
+    ? RedisResult.create(deferredLength(RedisValue.mapPairs(results)))
     : null
 }
 

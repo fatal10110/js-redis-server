@@ -3,6 +3,7 @@ import { defineCommand } from '../../core/command-definition'
 import { t } from '../../core/command-schema'
 import type { RedisExecutionContext } from '../../core/redis-context'
 import { WrongNumberOfArgumentsError, errors } from '../../core/redis-error'
+import { deferredLength } from '../../core/deferred-length'
 import { RedisValue } from '../../core/redis-value'
 import type {
   RedisSortedSetData,
@@ -223,14 +224,23 @@ function buildStoredMembers(
   )
 }
 
-function buildRangeResult(
-  members: RedisSortedSetMember[],
-  withScores: boolean,
+function rangeReply(
+  args: ZrangeSelectionArgs & { withScores: boolean },
+  ctx: RedisExecutionContext,
 ): RedisResult {
-  if (withScores) {
-    return RedisResult.create(scorePairs(members))
-  }
-  return array(members.map(entry => RedisValue.bulkString(entry.member)))
+  const select = parseZrangeSelection(args, ctx)
+  const zset = ctx.db.readSortedSet(args.key)
+  if (!zset) return array([])
+  const members = select(zset)
+  const reply = args.withScores
+    ? scorePairs(members)
+    : RedisValue.array(
+        members.map(entry => RedisValue.bulkString(entry.member)),
+      )
+  // Only a range by rank, unless empty, has its length from the start.
+  return RedisResult.create(
+    args.by === 'index' && members.length > 0 ? reply : deferredLength(reply),
+  )
 }
 
 function sliceByIndex(
@@ -255,7 +265,7 @@ export const zrangeCommand = defineCommand({
   keys: args => [args.key],
   checkBeforeLookup: parseZrangeSelection,
   execute: (args, ctx) => {
-    return buildRangeResult(selectZrangeMembers(args, ctx), args.withScores)
+    return rangeReply(args, ctx)
   },
 })
 
@@ -294,6 +304,6 @@ export const zrevrangeCommand = defineCommand({
   keys: args => [args.key],
   checkBeforeLookup: parseZrangeSelection,
   execute: (args, ctx) => {
-    return buildRangeResult(selectZrangeMembers(args, ctx), args.withScores)
+    return rangeReply(args, ctx)
   },
 })

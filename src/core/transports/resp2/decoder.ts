@@ -5,6 +5,8 @@ import { shareClass } from '../../shared-class'
 export type Resp2CommandFrame = {
   command: Buffer
   args: Buffer[]
+  /** Sent as an inline request, not as a multibulk one. */
+  inline?: true
 }
 
 export type Resp2CommandDecoderOptions = {
@@ -454,7 +456,7 @@ export class Resp2CommandDecoder {
     }
 
     const [command, ...args] = parts
-    return { command: command!, args }
+    return { command: command!, args, inline: true }
   }
 
   /**

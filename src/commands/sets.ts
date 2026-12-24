@@ -16,6 +16,7 @@ import {
   setReply,
 } from './helpers'
 import { RedisResult } from '../core/redis-result'
+import { deferredLength } from '../core/deferred-length'
 import { RedisValue } from '../core/redis-value'
 import {
   WrongNumberOfArgumentsError,
@@ -55,18 +56,18 @@ export function setEncodingRules(server: RedisServerState): SetEncodingRules {
  * `sinterGenericCommand()`'s walk: the sets sorted smallest first (a stable
  * sort, so equal sizes keep argument order), and the members of the smallest
  * that every other set holds, in its storage order. A missing key is an empty
- * set, so it empties the result. SINTERCARD's `limit` ends the walk early;
+ * set, so there is no result: `null`. SINTERCARD's `limit` ends the walk early;
  * every key's type is checked before it.
  */
 function intersectInOrder(
   db: RedisDatabase,
   keys: Buffer[],
   limit = Infinity,
-): Buffer[] {
+): Buffer[] | null {
   const sets = keys.map(key => db.readSet(key))
   const present: StoredView<RedisSetData>[] = []
   for (const set of sets) {
-    if (!set) return []
+    if (!set) return null
     present.push(set)
   }
   present.sort((a, b) => a.members.size - b.members.size)
@@ -177,6 +178,13 @@ function bulkMembers(members: Iterable<Buffer>) {
 // `addReplySetLen` in Redis (t_set.c): a RESP3 set (`~`), an array on RESP2.
 function setMembers(members: Iterable<Buffer>) {
   return setReply(Array.from(members, member => RedisValue.bulkString(member)))
+}
+
+/** SINTER's reply, which SMEMBERS shares; `null` when a key is missing. */
+function intersection(members: Iterable<Buffer> | null | undefined) {
+  const reply = setMembers(members ?? [])
+  if (members) deferredLength(reply.value)
+  return reply
 }
 
 function parseSintercardCount(token: Buffer): number {
@@ -295,8 +303,7 @@ export const smembersCommand = defineCommand({
   keys: args => [args.key],
   execute: (args, ctx) => {
     const set = ctx.db.readSet(args.key)
-    if (!set) return setMembers([])
-    return setMembers(set.members.values())
+    return intersection(set && set.members.values())
   },
 })
 
@@ -473,7 +480,7 @@ export const sinterCommand = defineCommand({
   schema: t.object({ keys: t.variadic(t.key(), { min: 1 }) }),
   flags: ['readonly'],
   keys: args => args.keys,
-  execute: (args, ctx) => setMembers(intersectInOrder(ctx.db, args.keys)),
+  execute: (args, ctx) => intersection(intersectInOrder(ctx.db, args.keys)),
 })
 
 // ---------------------------------------------------------------------------
@@ -490,7 +497,7 @@ export const sintercardCommand = defineCommand({
   execute: (args, ctx) => {
     // LIMIT 0 is no limit.
     const limit = args.limit || undefined
-    return integer(intersectInOrder(ctx.db, args.keys, limit).length)
+    return integer(intersectInOrder(ctx.db, args.keys, limit)?.length ?? 0)
   },
 })
 
@@ -588,7 +595,7 @@ export const sinterstoreCommand = defineCommand({
     // integers is then stored as an intset, sorted (`maybeConvertToIntset`).
     const rules = setEncodingRules(ctx.server)
     const inter = createSetData()
-    for (const member of intersectInOrder(ctx.db, args.keys)) {
+    for (const member of intersectInOrder(ctx.db, args.keys) ?? []) {
       addSetMember(inter, member, rules)
     }
     convertToIntsetIfPossible(inter, rules)

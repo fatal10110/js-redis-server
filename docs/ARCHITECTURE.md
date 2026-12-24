@@ -400,7 +400,12 @@ cron or once gossip tells it; only the node asked unsubscribes at once.
 While `cluster-slot-stats-enabled` is on (Valkey 8.0+), the policy also tells
 the executor the slot a command counts for (`CommandDispatch.slot`), and
 [`accountSlotStats`](../src/core/slot-stats-accounting.ts) adds its time and
-bytes to the node's `ClusterSlotStats`, which `CLUSTER SLOT-STATS` reads.
+bytes to the node's `ClusterSlotStats`, which `CLUSTER SLOT-STATS` reads. A
+push sent with `sendPush` counts too, with the reply of the command it falls in
+or of the client's next one (`outputBytes`). A command whose length the server
+fills in last marks its reply with
+[`deferredLength`](../src/core/deferred-length.ts), since Valkey 8.0 leaves that
+header out.
 
 Every command is also counted for INFO: around the policies and `execute`,
 [`accountCommandStats`](../src/core/command-stats-accounting.ts) decides whether

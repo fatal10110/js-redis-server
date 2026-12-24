@@ -7,6 +7,7 @@ import {
 import { t, type ParseContext } from '../../core/command-schema'
 import { WrongNumberOfArgumentsError, errors } from '../../core/redis-error'
 import { RedisResult } from '../../core/redis-result'
+import { deferredLength } from '../../core/deferred-length'
 import { RedisValue } from '../../core/redis-value'
 import type {
   RedisStreamConsumer,
@@ -347,9 +348,11 @@ function streamInfoReply(
   // FULL lists the entries before the groups.
   fields.push(
     bulkString('entries'),
-    RedisValue.array(
-      limited(stream.entries, options.count).map(entry =>
-        entryToReply(entry.id, entry.fields),
+    deferredLength(
+      RedisValue.array(
+        limited(stream.entries, options.count).map(entry =>
+          entryToReply(entry.id, entry.fields),
+        ),
       ),
     ),
     bulkString('groups'),
@@ -399,18 +402,20 @@ function fullGroupInfoReply(
     bulkString('pel-count'),
     integerValue(group.pending.size),
     bulkString('pending'),
-    RedisValue.array(
-      limited(pendingEntriesSorted(group), count).map(pending =>
-        RedisValue.array([
-          streamIdValue(pending.id),
-          bulkString(
-            group.consumers.get(pending.consumerId)?.name ??
-              Buffer.from(pending.consumerId, 'hex'),
-          ),
-          // The last delivery, as a Unix time in milliseconds.
-          integerValue(pending.deliveredAt),
-          integerValue(pending.deliveryCount),
-        ]),
+    deferredLength(
+      RedisValue.array(
+        limited(pendingEntriesSorted(group), count).map(pending =>
+          RedisValue.array([
+            streamIdValue(pending.id),
+            bulkString(
+              group.consumers.get(pending.consumerId)?.name ??
+                Buffer.from(pending.consumerId, 'hex'),
+            ),
+            // The last delivery, as a Unix time in milliseconds.
+            integerValue(pending.deliveredAt),
+            integerValue(pending.deliveryCount),
+          ]),
+        ),
       ),
     ),
     bulkString('consumers'),
@@ -450,13 +455,15 @@ function fullConsumerInfoReply(
     bulkString('pel-count'),
     integerValue(pending.length),
     bulkString('pending'),
-    RedisValue.array(
-      limited(pending, count).map(entry =>
-        RedisValue.array([
-          streamIdValue(entry.id),
-          integerValue(entry.deliveredAt),
-          integerValue(entry.deliveryCount),
-        ]),
+    deferredLength(
+      RedisValue.array(
+        limited(pending, count).map(entry =>
+          RedisValue.array([
+            streamIdValue(entry.id),
+            integerValue(entry.deliveredAt),
+            integerValue(entry.deliveryCount),
+          ]),
+        ),
       ),
     ),
   )

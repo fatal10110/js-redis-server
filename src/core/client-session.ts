@@ -22,7 +22,10 @@ import { encodeRedisValue, type RespVersion } from './resp-encoder'
 import { type RedisTurnHandle } from './turn-queue'
 import type { Logger } from '../logger'
 import type { AclUser } from '../state/acl-users'
-import type { RedisClusterNodeRole } from '../state/cluster-topology'
+import {
+  keyHashSlot,
+  type RedisClusterNodeRole,
+} from '../state/cluster-topology'
 import type { RedisDatabase } from '../state/database'
 import type { RedisServerState } from '../state/server-state'
 import type { Unsubscribe } from '../state/mutation-events'
@@ -233,6 +236,7 @@ export class ClientSession implements RedisClientSession {
     shard: new Map(),
     pattern: new Map(),
   }
+  outputBytes = 0
   private readonly pushQueue: RedisResult[] = []
   private readonly pushWaiters = new Set<() => void>()
   private deferredPushes: RedisResult[] | null = null
@@ -921,7 +925,10 @@ export class ClientSession implements RedisClientSession {
           this.server.pubsubBroker,
           value,
           items => {
-            this.enqueuePush(pubsubFrame(spec.message, items))
+            this.sendPush(pubsubFrame(spec.message, items))
+            if (kind === 'shard') {
+              this.countShardMessage(value)
+            }
           },
         )
 
@@ -1128,6 +1135,26 @@ export class ClientSession implements RedisClientSession {
     this.wakePushWaiters()
   }
 
+  sendPush(result: RedisResult, beforeReply = false): void {
+    const { slotStats, clusterEnabled } = this.server
+    if (slotStats.enabled && clusterEnabled) {
+      this.outputBytes += this.encodePush(result).length
+    }
+    this.enqueuePush(result, beforeReply)
+  }
+
+  /**
+   * A shard message counts for its channel's slot, with all that was written
+   * to its subscriber before, and that client's count starts over
+   * (`clusterSlotStatsAddNetworkBytesOutForShardedPubSubInternalPropagation`).
+   */
+  private countShardMessage(channel: Buffer): void {
+    this.server.slotStats.add(keyHashSlot(channel), {
+      networkBytesOut: this.outputBytes,
+    })
+    this.outputBytes = 0
+  }
+
   async *readPushes(signal: AbortSignal): AsyncIterable<RedisResult> {
     while (!signal.aborted && !this.signal.aborted) {
       const frame = this.pushQueue.shift()
@@ -1180,6 +1207,7 @@ export class ClientSession implements RedisClientSession {
   async execute(
     rawCommand: Buffer | string,
     rawArgs: readonly Buffer[],
+    inlineRequest = false,
   ): Promise<RedisResult> {
     this.signal.throwIfAborted()
 
@@ -1278,7 +1306,13 @@ export class ClientSession implements RedisClientSession {
         this.lastCommandName = commandName
       }
       this.lastInteraction = this.server.clock.now()
-      const ctx = this.createExecutionContext(turnAccess)
+      const ctx = this.createExecutionContext(
+        turnAccess,
+        undefined,
+        undefined,
+        false,
+        inlineRequest,
+      )
       const droppedFromStart = dropsReply(this)
       const wasInTransaction = this.sessionMode === 'transaction'
       startOffset = this.server.replication.offset
@@ -1303,6 +1337,7 @@ export class ClientSession implements RedisClientSession {
         this.rememberReplicationOffset(startOffset)
       }
     } finally {
+      this.outputBytes = 0
       this.lastInteraction = this.server.clock.now()
       this.ownMonitorLines = null
       releaseHeld = this.holdPushesUntilReply(ownPushes, ownLines)
@@ -1467,6 +1502,7 @@ export class ClientSession implements RedisClientSession {
     parkOverride?: ParkHandler,
     monitor?: RedisMonitorContext,
     transactionReplay = false,
+    inlineRequest = false,
   ): RedisExecutionContext {
     // `db` is a live getter, not a snapshot: a queued `SELECT N` runs mid-EXEC
     // and updates `selectedDatabaseId`, so every command must resolve the
@@ -1481,6 +1517,7 @@ export class ClientSession implements RedisClientSession {
       session: this,
       executor: this.executor,
       ...(transactionReplay ? { transactionReplay } : {}),
+      ...(inlineRequest ? { inlineRequest } : {}),
       // A replica may have become a master (CLUSTER REPLICATE NO ONE).
       ...(this.nodeRole
         ? { nodeRole: this.server.clusterNode?.role ?? this.nodeRole }

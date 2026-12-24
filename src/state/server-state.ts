@@ -389,9 +389,9 @@ export class RedisServerState {
    * (`clusterPropagatePublish`, redis@7.2.4:src/cluster.c:3865-3888).
    */
   spublish(channel: Buffer, message: Buffer): number {
-    const receivers = this.deliverShardMessage(channel, message)
+    const receivers = this.pubsubBroker.spublish(channel, message)
     for (const peer of this.shardPeers) {
-      void peer.runInTurn(() => peer.deliverShardMessage(channel, message))
+      void peer.runInTurn(() => peer.pubsubBroker.spublish(channel, message))
     }
     return receivers
   }
@@ -411,20 +411,9 @@ export class RedisServerState {
         continue
       }
       for (const frame of session.pubsubUnsubscribe('shard', channels)) {
-        session.enqueuePush(frame)
+        session.sendPush(frame)
       }
     }
-  }
-
-  /** To this server's subscribers, counted as the slot's bytes out. */
-  private deliverShardMessage(channel: Buffer, message: Buffer): number {
-    const receivers = this.pubsubBroker.spublish(channel, message)
-    if (this.slotStats.enabled && this.clusterEnabled) {
-      this.slotStats.add(keyHashSlot(channel), {
-        networkBytesOut: receivers * shardMessageBytes(channel, message),
-      })
-    }
-    return receivers
   }
 
   /**
@@ -729,12 +718,4 @@ export class RedisServerState {
       turn.release()
     }
   }
-}
-
-/** A `smessage` push of three bulk strings, as long in RESP2 as in RESP3. */
-function shardMessageBytes(channel: Buffer, message: Buffer): number {
-  return [Buffer.from('smessage'), channel, message].reduce(
-    (bytes, { length }) => bytes + `$${length}\r\n`.length + length + 2,
-    '*3\r\n'.length,
-  )
 }
