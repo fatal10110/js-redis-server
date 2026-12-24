@@ -1292,6 +1292,9 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // before it. Probed on redis-server 7.4.4, 8.0.0 and valkey-server 9.0.0
   // (#780, #808).
   'hash.past-time-expires': { valkey: '9.0.0' },
+  // SET ... IFEQ (valkey@8.1.0 t_string.c:274; a syntax error in 8.0.0). Probed
+  // on valkey-server 8.0.0, 8.1.0 and 9.0.0 (#871).
+  'set.ifeq': { valkey: '8.1.0' },
   // SHUTDOWN FAILOVER (valkey@9.0.0 db.c:1398, absent in 8.1.0); a syntax
   // error before. Probed on redis-server 6.2.14, 7.0.15, 7.2.4, 7.4.4, 8.0.0
   // and valkey-server 8.0.0, 9.0.0 (#829).
