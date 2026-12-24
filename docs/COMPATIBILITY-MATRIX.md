@@ -361,6 +361,7 @@ One row per `FeatureId`. A gate that is `-` everywhere is met only by a custom
 | `set.nx-get` | - | yes | yes | yes | yes | yes | yes | [#305](https://github.com/fatal10110/js-redis-server/issues/305) |
 | `set.past-deadline-deletes` | - | - | - | - | - | yes | yes | [#527](https://github.com/fatal10110/js-redis-server/issues/527) |
 | `set.union-diff-hashtable` | - | - | - | - | yes | yes | yes | [#504](https://github.com/fatal10110/js-redis-server/issues/504), [#443](https://github.com/fatal10110/js-redis-server/issues/443) |
+| `shutdown.failover` | - | - | - | - | - | - | yes | [#829](https://github.com/fatal10110/js-redis-server/issues/829) |
 | `shutdown.now-force-abort` | - | yes | yes | yes | yes | yes | yes | [#216](https://github.com/fatal10110/js-redis-server/issues/216) |
 | `shutdown.safe` | - | - | - | - | - | - | yes | [#655](https://github.com/fatal10110/js-redis-server/issues/655) |
 | `sort.cluster-get-hash` | - | - | - | yes | yes | - | yes | [#387](https://github.com/fatal10110/js-redis-server/issues/387) |
@@ -405,4 +406,4 @@ Known version differences of the real servers that no profile reproduces.
 | --- | --- | --- |
 | Redis Stack module commands bundled with Redis 8.0 (`FT.*`, `JSON.*`, `bf.*`, `cf.*`, `cms.*`, `topk.*`, `tdigest.*`, `TS.*`), and their `HELLO` `modules` entries | redis 8.0.0 | out of scope |
 | `COMMANDLOG` | valkey 9.0.0 (new in 8.1) | [#300](https://github.com/fatal10110/js-redis-server/issues/300) |
-| `SHUTDOWN FAILOVER` | valkey 9.0.0 | [#829](https://github.com/fatal10110/js-redis-server/issues/829) |
+| The takeover by a replica after `SHUTDOWN FAILOVER` on a cluster master (the option itself is accepted) | valkey 9.0.0 | [#829](https://github.com/fatal10110/js-redis-server/issues/829) |
