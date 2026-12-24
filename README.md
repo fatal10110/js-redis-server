@@ -1,93 +1,83 @@
 # js-redis-server
 
+[![npm: js-redis-server](https://img.shields.io/npm/v/js-redis-server?label=js-redis-server&logo=npm)](https://www.npmjs.com/package/js-redis-server)
+[![npm: js-valkey-server](https://img.shields.io/npm/v/js-valkey-server?label=js-valkey-server&logo=npm)](https://www.npmjs.com/package/js-valkey-server)
+[![npm downloads](https://img.shields.io/npm/dm/js-redis-server)](https://www.npmjs.com/package/js-redis-server)
+[![Node.js version](https://img.shields.io/node/v/js-redis-server?logo=nodedotjs)](https://nodejs.org)
+[![Types included](https://img.shields.io/npm/types/js-redis-server)](https://www.npmjs.com/package/js-redis-server)
 [![CI](https://github.com/fatal10110/js-redis-server/actions/workflows/ci.yml/badge.svg)](https://github.com/fatal10110/js-redis-server/actions/workflows/ci.yml)
-[![npm version](https://img.shields.io/npm/v/js-redis-server.svg)](https://www.npmjs.com/package/js-redis-server)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/npm/l/js-redis-server)](LICENSE)
 
-**An in-memory Redis-compatible server implemented in JavaScript/TypeScript.**
-Run it from the CLI, start a TCP server from code, or use a socketless mock.
-No native Redis binary or Docker required. Lua scripting runs via WebAssembly.
+**An in-memory Redis and Valkey server written in TypeScript, for tests and
+local development.** It needs no Redis binary and no Docker: install it from npm
+and connect your usual client.
 
-[Try the browser demo](https://fatal10110.github.io/js-redis-server/) ·
-[Supported commands](https://github.com/fatal10110/js-redis-server/blob/main/docs/COMMANDS.md) · [Testing guide](https://github.com/fatal10110/js-redis-server/blob/main/docs/TESTING.md) ·
-[Server API](https://github.com/fatal10110/js-redis-server/blob/main/docs/API.md)
+[Try it in the browser](https://fatal10110.github.io/js-redis-server/) ·
+[Supported commands](https://github.com/fatal10110/js-redis-server/blob/main/docs/COMMANDS.md) ·
+[Testing guide](https://github.com/fatal10110/js-redis-server/blob/main/docs/TESTING.md) ·
+[API reference](https://github.com/fatal10110/js-redis-server/blob/main/docs/API.md) ·
+[Changelog](https://github.com/fatal10110/js-redis-server/blob/main/CHANGELOG.md)
 
-## Choose how to run it
+- **Works with real clients.** It speaks RESP2 and RESP3 over TCP, so ioredis,
+  node-redis and others connect to it unchanged.
+- **Answers like the version you run.** Pick a profile from Redis 6.2 to 8.0, or
+  Valkey 8.0 and 9.0.
+- **Covers more than strings.** Hashes, lists, sets, sorted sets, streams,
+  geo, vector sets, pub/sub, transactions, Lua scripts, functions, ACLs and
+  cluster mode.
+- **Built for tests.** Seed data, move time, drop connections, and make a
+  command fail or answer late.
 
-| Mode                                                      | Entry point                                 | Real TCP? |
-| --------------------------------------------------------- | ------------------------------------------- | --------- |
-| CLI server for local development                          | `npx js-redis-server`                       | Yes       |
-| Server started from code / isolated test server           | `createRedisServer()` / `createRedisMock()` | Yes       |
-| Socketless mock backed by the same command implementation | `createIoredisMock()`                       | No        |
-
-TCP mode lets unmodified ioredis or node-redis clients connect normally.
-Socketless mode runs entirely in-process; it does not open a listening port
-or make a real TCP connection.
+> This is a separate implementation, not the Redis or Valkey engine. Do not use
+> it as a production datastore, and keep some tests against a real server for
+> persistence, failover and performance.
 
 ## Install
 
-Requires **Node.js 22.6+**. Examples below use ESM: save JavaScript snippets as
-`.mjs` files and run them with `node`.
+Requires **Node.js 22.6 or newer**.
 
 ```bash
 npm install --save-dev js-redis-server
 ```
 
-For the ioredis examples, also install its supported major version:
+The same code is also published as
+[`js-valkey-server`](https://www.npmjs.com/package/js-valkey-server), with a
+`js-valkey-server` command. Install either one: the version and the API are the
+same.
 
-```bash
-npm install --save-dev ioredis@5
-```
+## Choose how to run it
 
-The same package is also published as `js-valkey-server` (with a
-`js-valkey-server` CLI and `createValkeyMock` as an alias of `createRedisMock`).
-Install either name; they share source, version and API. The existing package
-and GitHub repository are not being renamed or deprecated.
+| You want                                | Use                   | Opens a TCP port |
+| --------------------------------------- | --------------------- | ---------------- |
+| A local server for development          | `npx js-redis-server` | Yes              |
+| A server in your tests                  | `createRedisMock()`   | Yes              |
+| A server in your own program            | `createRedisServer()` | Yes              |
+| A client for tests that must stay off the network | `createIoredisMock()` | No     |
 
-## 1. Run from the CLI
+The examples below are ES modules. Save them as `.mjs` files.
+
+### From the command line
 
 ```bash
 npx js-redis-server --port 6380
 ```
 
-Connect your application to `redis://127.0.0.1:6380`; press Ctrl+C to stop.
-The default port is 6379. For a cluster or the full option list:
+Connect to `redis://127.0.0.1:6380`, and press Ctrl+C to stop. Without `--port`
+it listens on 6379.
 
 ```bash
+npx js-redis-server --compat valkey-9.0
 npx js-redis-server --cluster --masters 3 --base-port 30000
 npx js-redis-server --help
 ```
 
-[CLI options](https://github.com/fatal10110/js-redis-server/blob/main/docs/API.md#cli)
+See [all CLI options](https://github.com/fatal10110/js-redis-server/blob/main/docs/API.md#cli).
 
-## 2. Start a TCP server from code
+### In tests
 
-`createRedisServer()` starts listening immediately. This example stays running
-until Ctrl+C so another process can connect:
-
-```javascript
-import { once } from 'node:events'
-import { createRedisServer } from 'js-redis-server'
-
-const server = await createRedisServer({ port: 6380 })
-try {
-  console.log(`Connect to redis://${server.host}:${server.port}`)
-  await once(process, 'SIGINT')
-} finally {
-  await server.close()
-}
-```
-
-The server accepts connections from this machine only; pass `host: '0.0.0.0'`
-to accept them from others. Omit `port` to choose an available port. Call `await server.close()` when your
-application is done. [Server and cluster API](https://github.com/fatal10110/js-redis-server/blob/main/docs/API.md)
-
-### Use a TCP server in tests
-
-`createRedisMock()` adds a connection URL, seeding, and reset helpers around
-the listening server. **It still uses real TCP.** Here is a complete
-`node:test` example; save it as `redis.test.mjs` and run
-`node --test redis.test.mjs`:
+`createRedisMock()` starts a real TCP server on a free port and gives you its
+URL. This test uses ioredis (`npm install --save-dev ioredis`). Save it as
+`redis.test.mjs` and run `node --test redis.test.mjs`:
 
 ```javascript
 import { test } from 'node:test'
@@ -97,79 +87,111 @@ import { createRedisMock } from 'js-redis-server'
 
 test('stores a value', async t => {
   const mock = await createRedisMock()
-  let client
+  const client = new Redis(mock.url)
   t.after(async () => {
-    client?.disconnect()
+    client.disconnect()
     await mock.close()
   })
-  client = new Redis(mock.url)
 
   await client.set('greeting', 'hello')
   assert.equal(await client.get('greeting'), 'hello')
 })
 ```
 
-Use a fresh mock per test, or `await mock.flush()` between tests. Close all
-clients before closing their server: `mock.close()` drops connections that are
-still open, and a client left running would try to reconnect. For apps that connect at import time,
-supply the mock URL before importing the app.
+Create one mock per test, or share one and call `await mock.flush()` between
+tests. Disconnect your clients before you close the mock, or they will try to
+reconnect.
 
-[node-redis, Vitest/Jest, seeding and options](https://github.com/fatal10110/js-redis-server/blob/main/docs/TESTING.md)
+The mock also helps with the cases that are hard to reach with a real server:
 
-## 3. Mock without real TCP
+| Method                                    | What it does                                      |
+| ----------------------------------------- | ------------------------------------------------- |
+| `mock.seed([...])`                        | Loads keys before the test                        |
+| `mock.flush()` / `mock.reset()`           | Clears the data / the data and all settings       |
+| `mock.advanceTime(ms)`                    | Expires keys and ends timeouts without sleeping   |
+| `mock.failNext('GET', error)`             | Makes the next matching command fail              |
+| `mock.delay('GET', ms)`                   | Makes a command answer late                       |
+| `mock.disconnectClients()` / `mock.restart()` | Tests how your application reconnects         |
+| `mock.waitForBlocked(key)`                | Waits until a consumer is blocked on a key        |
+| `mock.on('command', listener)`            | Shows the commands your application sends         |
 
-`createIoredisMock()` connects a real ioredis client to the in-memory command
-pipeline through a virtual socket. No Redis process, listening port, or real
-TCP connection is involved:
+The [testing guide](https://github.com/fatal10110/js-redis-server/blob/main/docs/TESTING.md)
+covers node-redis, Vitest, Jest, cluster mocks and seeding.
+
+### In your own program
+
+`createRedisServer()` starts a server and keeps it running until you close it:
+
+```javascript
+import { once } from 'node:events'
+import { createRedisServer } from 'js-redis-server'
+
+const server = await createRedisServer({ port: 6380 })
+console.log(`Listening on redis://${server.host}:${server.port}`)
+
+await once(process, 'SIGINT')
+await server.close()
+```
+
+It accepts connections from this machine only. Pass `host: '0.0.0.0'` to accept
+them from other machines, and leave out `port` to use a free one.
+
+### Without a network connection
+
+`createIoredisMock()` returns a real ioredis client that is wired straight to
+the in-memory server, with no port and no TCP connection:
 
 ```javascript
 import { createIoredisMock } from 'js-redis-server'
 
 const client = await createIoredisMock()
-try {
-  await client.set('greeting', 'hello')
-  console.log(await client.get('greeting')) // hello
-} finally {
-  await client.quit()
-}
+
+await client.set('greeting', 'hello')
+console.log(await client.get('greeting')) // hello
+
+await client.quit()
 ```
 
-This helper is **experimental**: it exercises ioredis' RESP handling but skips
-the operating-system network path. It is not a guaranteed drop-in replacement
-for every `ioredis-mock` test or every Redis behavior.
+There is a node-redis counterpart, `createNodeRedisMock()`, and two clients that
+need no Redis package at all. These socketless mocks are **experimental**. See
+[how to choose between them](https://github.com/fatal10110/js-redis-server/blob/main/docs/SOCKETLESS-MOCKS.md).
 
-Also available: `createNodeRedisMock()` provides a node-redis-shaped facade
-(not the real node-redis client, but node-redis' own command methods);
-`createInMemoryClient()` exposes a
-client-independent `command()` API with native JavaScript replies and no RESP
-encoding, and `createInMemoryRedis()` opens several such connections to one
-keyspace. [Socketless APIs and examples](https://github.com/fatal10110/js-redis-server/blob/main/docs/TESTING.md#experimental-socketless-client-mocks)
+## Choose a Redis or Valkey version
 
-## Capabilities and limits
+The server behaves like Redis 8.0 unless you ask for another version. Match the
+one you run in production:
 
-- Standalone and cluster modes; RESP2 and RESP3; Lua scripting via WebAssembly.
-- Strings, hashes, lists, sets, sorted sets, streams, transactions and pub/sub:
-  check [command coverage](https://github.com/fatal10110/js-redis-server/blob/main/docs/COMMANDS.md) for specific operations.
-- Redis/Valkey compatibility profiles gate implemented behavior; the default
-  is `redis-8.0`. [Profiles and differences](https://github.com/fatal10110/js-redis-server/blob/main/docs/API.md#compatibility-profiles)
-- TypeScript definitions and both ESM/CommonJS exports are included.
-- This is a separate in-memory implementation, **not the native Redis/Valkey
-  engine or a production datastore**. Keep real-server tests for compatibility,
-  persistence, failover, timing and failure behavior.
-- Unlike an API-only client mock, TCP mode exercises the real client and wire
-  protocol. Unlike a binary-backed test server, it does not run genuine Redis.
+```javascript
+const mock = await createRedisMock({ compatibility: 'redis-7.2' })
+```
 
-## Documentation and contributing
+The presets are `redis-6.2`, `redis-7.0`, `redis-7.2`, `redis-7.4`, `redis-8.0`,
+`valkey-8.0` and `valkey-9.0`. A profile decides which commands exist, what they
+reply and how their errors read. Read more about
+[compatibility profiles](https://github.com/fatal10110/js-redis-server/blob/main/docs/API.md#compatibility-profiles).
 
-- [Testing guide](https://github.com/fatal10110/js-redis-server/blob/main/docs/TESTING.md) — clients, test frameworks, seeding, reset and socketless APIs
-- [Server API and CLI](https://github.com/fatal10110/js-redis-server/blob/main/docs/API.md) — standalone, cluster, profiles and low-level building blocks
-- [Supported commands](https://github.com/fatal10110/js-redis-server/blob/main/docs/COMMANDS.md) · [Architecture](https://github.com/fatal10110/js-redis-server/blob/main/docs/ARCHITECTURE.md)
-- [Contributing](https://github.com/fatal10110/js-redis-server/blob/main/CONTRIBUTING.md) · [Integration test setup](https://github.com/fatal10110/js-redis-server/blob/main/docs/TEST-INTEGRATION.md)
+## Documentation
 
-For repository development, use **Node.js 24**, as CI does. Run `npm ci`,
-`npm run build`, `npm test` and `npm run lint`. Runtime consumers require Node.js
-22.6 or newer.
+| Page | Read it for |
+| ---- | ----------- |
+| [Testing guide](https://github.com/fatal10110/js-redis-server/blob/main/docs/TESTING.md) | Test frameworks, clients, seeding, time, cluster mocks |
+| [Socketless mocks](https://github.com/fatal10110/js-redis-server/blob/main/docs/SOCKETLESS-MOCKS.md) | Client mocks that open no port |
+| [API reference](https://github.com/fatal10110/js-redis-server/blob/main/docs/API.md) | Every function and option, and the CLI |
+| [Supported commands](https://github.com/fatal10110/js-redis-server/blob/main/docs/COMMANDS.md) | What each command supports, and where it differs from a real server |
+| [Profile differences](https://github.com/fatal10110/js-redis-server/blob/main/docs/PROFILE-DIFFERENCES.md) | What changes between versions |
+| [Compatibility matrix](https://github.com/fatal10110/js-redis-server/blob/main/docs/COMPATIBILITY-MATRIX.md) | Which commands exist in which version |
+| [Why not ioredis-mock?](https://github.com/fatal10110/js-redis-server/blob/main/docs/why-not-ioredis-mock.md) | How this differs from an API-level mock |
+| [Changelog](https://github.com/fatal10110/js-redis-server/blob/main/CHANGELOG.md) | What changed in each release |
 
-MIT — see [LICENSE](LICENSE). The command documentation `COMMAND DOCS` answers is
-copied from Redis and Valkey, under their licenses: see
+## Contributing
+
+Bug reports and pull requests are welcome. Start with
+[CONTRIBUTING.md](https://github.com/fatal10110/js-redis-server/blob/main/CONTRIBUTING.md);
+the [architecture page](https://github.com/fatal10110/js-redis-server/blob/main/docs/ARCHITECTURE.md)
+explains how the code is organised.
+
+## License
+
+MIT, see [LICENSE](LICENSE). The replies of `COMMAND DOCS` are copied from Redis
+and Valkey under their own licenses, listed in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

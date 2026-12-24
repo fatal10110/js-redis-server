@@ -18,478 +18,332 @@ The package publishes two entry points and they are treated differently here:
 The same content ships under the `js-valkey-server` name; the subpath is
 `js-valkey-server/core`.
 
-Entries are added when a change lands on `main`, not when a release is cut —
-releases are manual (`git tag vX.Y.Z` triggers `.github/workflows/release.yml`),
-so the PR body is not a durable home for a breaking-change note.
+Entries are written in the release pull request, from the pull requests merged
+since the last release. Numbers in brackets link to the issue or pull request
+with the details.
 
 ## [Unreleased]
 
-### Fixed
+## [0.6.0] - 2026-12-24
 
-- Integer arguments take the whole int64 range, as every Redis and Valkey
-  version does ([#704]). Values past ±(2^53 - 1), such as a client's
-  `Long.MAX_VALUE` for "to the end", used to be refused or rounded by LRANGE,
-  LTRIM, LSET, LREM, ZRANGE / ZREVRANGE / ZRANGESTORE by index,
-  ZREMRANGEBYRANK, LMPOP / BLMPOP / ZMPOP / BZMPOP, SINTERCARD, ZINTERCARD,
-  the ZUNION family's `numkeys`, SRANDMEMBER, ZRANDMEMBER, HRANDFIELD,
-  BITCOUNT, BITPOS, BITFIELD `#` offsets, GEOSEARCH / GEORADIUS `COUNT`, the
-  SCAN family's `COUNT`, XPENDING and HELLO. Spellings Redis refuses (`007`,
-  `1.0`, `1e2`) no longer pass in SINTERCARD, ZINTERCARD, ZRANGE by index,
-  ZRANDMEMBER, SCAN, XRANGE, XPENDING, XSETID and XTRIM.
-- Key deadlines and stream delivery counters keep int64 precision ([#704]):
-  PTTL after `EXPIRE k 99999999999999`, `PEXPIRETIME`, and XPENDING / XINFO
-  after `XCLAIM ... RETRYCOUNT 9007199254740993` are exact.
-- LSET looks the key up before it reads the index, and from Redis 7.2 (and on
-  every Valkey) truncates the index to a C int: `LSET l 4294967296 x` sets
-  element 0 ([#704]). New `FeatureId` member `lset.int-index`.
-- A count of -9223372036854775808 is out of range for SRANDMEMBER,
-  ZRANDMEMBER and HRANDFIELD, and for LREM from Redis 7.4 / Valkey 8.0
-  ([#704]); ZRANDMEMBER WITHSCORES and HRANDFIELD WITHVALUES refuse counts
-  past ±4611686018427387903. New `FeatureId` member
-  `lrem.count-range-check`.
-- XRANGE and XREVRANGE answer a null array for a `COUNT` of 0 or less on an
-  existing stream, XPENDING an empty array, and XPENDING takes a negative
-  `IDLE`; `XSETID ... ENTRIESADDED -1` answers `entries_added must be
-  positive` ([#704]).
-- SCAN, HSCAN, SSCAN and ZSCAN return every element that is there for the whole
-  iteration, whatever is added, deleted or expires between two calls
-  ([#685]). The cursor was an index, so the usual "delete each batch while
-  scanning" loop skipped half of the elements. It is now a place in hash order,
-  as on a real server; a paged scan no longer returns elements in insertion
-  order.
-- HSCAN, SSCAN and ZSCAN answer a small collection whole with cursor `0`,
-  whatever the cursor and `COUNT`, as every version does for a listpack,
-  ziplist or intset; only a hashtable or a skiplist is paged ([#657]). A hash
-  is a hashtable past `hash-max-listpack-entries` or with a field or value over
-  `hash-max-listpack-value`, and on Valkey 9 once a field has a TTL; a set of
-  strings is one past the `set-max-listpack-*` limits, and always before 7.2.
-  A value stays one when it shrinks. New `FeatureId` members
-  `hash.encoding-size-hint`, `hash.write-length-check` and
-  `hash.field-ttl-hashtable`.
-- Pipelines, `MULTI` blocks and concurrent commands no longer cost about 40 ms
-  each over TCP ([#686]). Accepted sockets set `TCP_NODELAY`, and the replies
-  to the commands of one read leave in one write, as in real Redis (more than
-  64KB of replies is split). The reply bytes and their order are unchanged.
-- `close()` settles while clients are connected ([#688]): it drops every
-  connection, including one parked in a blocking command, instead of waiting
-  for the clients to leave. This holds for `createRedisServer`,
-  `createRedisMock`, clusters and `Resp2Server`. The CLI exits on the first
-  `SIGINT` or `SIGTERM`.
-- `close()` can be called again, and before `listen()`, on a standalone server
-  as on a cluster ([#688]); it used to reject with `ERR_SERVER_NOT_RUNNING`.
-- XADD and XTRIM trim as real Redis does ([#700]). `=` is accepted after
-  `MAXLEN` and `MINID`; `~` removes whole stream nodes only (100 entries or
-  4096 bytes each), so a short stream keeps all its entries, and `LIMIT` caps
-  what it removes. XADD takes its options in any order, and `NOMKSTREAM` and
-  `LIMIT` may repeat. Invalid options answer Redis' own errors, before the key
-  is looked up.
-- An XADD that trims entries publishes `xtrim` after `xadd`, and trimming no
-  longer changes a stream's `max-deleted-entry-id` ([#700]). On a stream at the
-  last possible ID, XADD with an explicit ID answers `The stream has exhausted
-  the last possible ID` too.
-- BITCOUNT and BITPOS on Redis 6.2, 7.0 and 7.2 look the key up before they
-  read the range ([#658]): `BITCOUNT missing a b` answers `0` and a key of the
-  wrong type `WRONGTYPE`, whatever the range says. Redis 7.4+ and Valkey
-  report the bad range first, as before. New `FeatureId` member
-  `bitmap.range-before-lookup`.
-- SETBIT and BITFIELD calls that change nothing (the same bit or value,
-  `INCRBY 0`, `OVERFLOW FAIL`) no longer dirty a WATCH or publish a keyspace
-  event, except on Redis 6.2, which signals every one ([#703]). New
-  `FeatureId` member `bitmap.noop-write-unsignalled` and `SetOptions` member
-  `unsignalled`.
-- BITFIELD `OVERFLOW SAT` with a negative SET on an unsigned field stores the
-  field's maximum, not 0, and a type width with a leading zero (`u08`) is
-  refused ([#703]).
-- BITPOS finds neither bit in an existing empty string, clamps a range such as
-  `-4 -9` instead of refusing it, reads the unit before the end, and answers
-  `value is not an integer or out of range` for a bit that is not a number
-  ([#703]). BITCOUNT and BITPOS scan by byte, so a 512 MB bitmap takes
-  a few seconds rather than half a minute.
-- XRANGE, XREVRANGE, XPENDING and XAUTOCLAIM read their IDs as real Redis does
-  ([#701]). A bad ID or option is an error on a missing key and on a key of
-  another type too; `(-` and `(+` are invalid, and an exclusive bound with
-  nothing past it answers `invalid start ID for the interval` or `invalid end
-  ID for the interval`. XRANGE and XREVRANGE take a repeated `COUNT` (the last
-  one wins) and answer `syntax error` for a bad option. XPENDING reads its
-  count before the IDs and answers `syntax error` for a wrong number of
-  arguments. In every stream command an ID number may have a `+` sign or
-  leading blanks, as `strtoull` allows, and XDEL looks the key up before it
-  reads the IDs.
-- XSETID checks the stream as real Redis does ([#701]): the ID against the last
-  entry still there (not the last generated ID), `ENTRIESADDED` against the
-  length, `MAXDELETEDID` against the ID, and, from Redis 7.2 and on every
-  Valkey, the ID against the stream's max deleted ID. On 6.2 a missing key
-  beats a bad ID. New `FeatureId` member `xsetid.max-deleted-check`.
-- Blocked XREAD and XREADGROUP follow the version ([#701]). On 7.0 an
-  XREADGROUP whose key is deleted or overwritten answers `UNBLOCKED the stream
-  key no longer exists`, and on 6.2 it stays blocked; on both, a lost group
-  answers `NOGROUP the consumer group this client was blocked on no longer
-  exists`, and a client is served from the first ready key only, with an empty
-  array when the new entries are already gone. From 7.2 the command is
-  re-executed, as before. New `FeatureId` members `blocking.reexecute-on-wake`
-  and `xreadgroup.unblocked-error`.
-- XREADGROUP treats the ID `18446744073709551615-18446744073709551615` as `>`
-  ([#701]).
-- Repeated options answer as on real servers ([#702]). SET and GETEX accept an
-  option given twice (`EX 10 EX 20`, `NX NX`, `PERSIST PERSIST`) and use, and
-  validate, only the last value; SINTERCARD, ZINTERCARD, ZRANGEBYLEX and
-  ZREVRANGEBYLEX use the last `LIMIT`. ZRANGE and ZRANGESTORE refuse a repeated
-  `REV`, `BYSCORE` or `BYLEX` with a syntax error.
-- ZREVRANGE reads its options as ZRANGE does ([#702]): `WITHSCORES` may repeat,
-  and other options get ZRANGE's errors instead of `wrong number of arguments`.
-  ZRANGEBYLEX and ZREVRANGEBYLEX name `WITHSCORES` as the unsupported option.
-- SRANDMEMBER with extra arguments ([#702]) and ZINCRBY with a ZADD option word
-  as its increment, such as `ZINCRBY z XX a` ([#718]), answer `syntax error`.
-- Clients blocked on several keys are served as real Redis does when a
-  transaction or a script fills more than one ([#708]). Ready keys are served in
-  the order they became ready, each to the clients in the order they blocked on
-  it, so a client no longer takes an element another one was first in line for.
-  On 6.2 and 7.0, `BLPOP k1 k2 0` (and BRPOP, BZPOPMIN, BZPOPMAX, BLMPOP and
-  BZMPOP) answers from the key that became ready first; from 7.2 the command is
-  re-executed, as before. A key refilled with another type before it is served
-  leaves the client blocked instead of answering WRONGTYPE.
-- A blocking timeout whose end time is past the int64 range blocks forever on
-  6.2 and 7.0 instead of answering nil at once ([#708]), for the list and sorted
-  set commands and for XREAD and XREADGROUP. From 7.2 it is still `timeout is
-  out of range`.
-- An EXEC refused on a subscribed RESP2 connection, or sent with an argument
-  outside MULTI, answers `EXECABORT Transaction discarded because of: ...` and
-  drops the watched keys ([#708]). SSUBSCRIBE run by EXEC answers `SSUBSCRIBE
-  isn't allowed for a DENY BLOCKING client` instead of subscribing.
-- A client blocked in BLPOP and the like no longer makes every write to its keys
-  copy the whole value ([#691]).
-- GEO commands read a sorted set with any scores ([#687]). A fractional,
-  infinite or huge score, such as the distances `STOREDIST` writes, answered
-  `internal server error` and closed the connection, and a negative one gave a
-  position off the map. Every score now decodes to the position real servers
-  give.
-- GEO searches scan the same geohash cells as real Redis ([#707]). A center at
-  longitude 180 no longer finds members across the antimeridian, a negative
-  score is never found, and unsorted replies (and `COUNT n ANY`) come in the
-  order of the cells. Positions are clamped to the coordinate limits, so
-  `GEOADD k 180 0 a` reads back as `180`, and members at the same distance keep
-  their order under `DESC`.
-- `STOREDIST` scores are computed with the C library's rounding of sin, cos and
-  asin rather than V8's ([#707]): about 0.3% of them still differ from a real
-  server in the last digit, down from about 6%.
-- ZINTER, ZINTERSTORE, ZUNION and ZUNIONSTORE combine their sources from the
-  smallest to the largest, and an intersection ignores a NaN (`inf` with weight
-  0) from any source but the first of them ([#707]).
-- The ZUNION family and ZINTERCARD answer `WRONGTYPE` before any error in the
-  options after the keys ([#707]). `WEIGHTS` with fewer arguments after it than
-  there are keys is a `syntax error`, whatever those arguments are.
-- ZRANGE, ZREVRANGE and ZRANGESTORE by rank accept, and ignore, a `LIMIT` whose
-  count is -1 ([#707]).
-- ZSCAN on Redis 7.0 spells a large integral score of a small sorted set as an
-  integer, `100000000000000000` rather than `1e+17` ([#707]).
-- Glob patterns take a real server's time whatever their number of `*`
-  ([#692]): `KEYS a*a*a*…*b` blocked the event loop for seconds and thousands
-  of `*` ended in `ERR internal server error`. The empty string matches only the
-  empty pattern: `KEYS **`, `SCAN 0 MATCH **`, HSCAN, SSCAN and ZSCAN no longer
-  return an empty key, field or member (a lone `*` still does), and no
-  `PSUBSCRIBE *` or `PUBSUB CHANNELS *` sees the empty channel. More than 1000
-  runs of `*` match nothing from Redis 6.2.16 / 7.2.6 / 7.4.1 and Valkey
-  7.2.7 / 8.0.1. New `FeatureId` member `glob.nesting-limit`.
-- WATCH follows key expiry as real servers do ([#699]). A watched key that
-  expires before EXEC aborts it even when nothing has removed the key yet; it
-  used to depend on the 100 ms expiry sweep. From Redis 7.0 and on every Valkey,
-  a key that had already expired when WATCH ran no longer aborts EXEC when it is
-  removed; 6.2 still aborts. New `FeatureId` member `watch.ignores-expired-key`.
-- FLUSHDB and FLUSHALL abort an EXEC only when a watched key existed ([#699]).
-  A `RedisDatabase.subscribeKey()` listener likewise hears a `flush` only when
-  it removed the key.
-- A single-key PFCOUNT that computes the cardinality anew stores it, so it dirties
-  a WATCH and invalidates tracking clients; the next PFCOUNT reads the stored
-  count and does neither ([#699]).
-- An unexpected exception inside the mock (a bug, not a Redis error) has one
-  reply everywhere, `-ERR internal server error: <message>`, and is always
-  reported: to the `logger` option, or to `console.error` without one ([#717]).
-  Standalone, it used to close the connection and lose the rest of the pipeline;
-  in EXEC and in a script the bare message looked like a Redis error; and none
-  of them logged it by default. A Lua engine failure, such as a script too large
-  for its heap, is reported the same way.
-- A script's `{ok=...}` / `redis.status_reply()`, `{big_number=...}` and
-  `{verbatim_string=...}` replies keep the script's bytes ([#717]). Bytes that
-  are not UTF-8 became U+FFFD, or closed a RESP3 connection when they were in a
-  verbatim format; a `big_number` that is not a number was an error, and `''` and
-  `'007'` were rewritten to `0` and `7`.
-- `NOGROUP` errors name the key and the group with the bytes the client sent, up
-  to the first NUL ([#717]).
-- A failed `listen()` only rejects; the `logger` no longer gets the same error as
-  well ([#717]).
-- In a cluster, PUBLISH from any node, master or replica, reaches the channel
-  and pattern subscribers of every node, also from MULTI and from a script
-  ([#695]); it reached the publishing node only. The reply still counts the
-  receivers of that node, and keyspace notifications and the PUBSUB counters
-  stay on their node, as on every supported Redis and Valkey version.
-- `subscribe` and `psubscribe` work on `createIoredisMock({ cluster })` and on its
-  duplicates, with ioredis 5 and 6 ([#697]). ioredis' cluster subscriber
-  connection opened a real TCP socket to the node's address, so the call failed or
-  reached whatever listened there.
-- `FUNCTION LOAD` runs the library in the Lua engine and takes the functions it
-  registers, instead of searching its text ([#693]). Local callbacks, the table
-  form with `callback=name`, `if` / `elseif` bodies, an aliased
-  `redis.register_function` and computed names all load now. A library sees only
-  `redis` (on Valkey also `server`) while it loads, and an error it raises is
-  answered as real servers do (`Error registering functions: ERR ...`), with the
-  wording of Valkey 8.0 and 8.1+ on their profiles.
-- `FCALL` and `FUNCTION` match real servers more closely ([#694]): function names
-  are found in any case and refused when another library has them (`Function f
-  already exists`, on `FUNCTION RESTORE` too), errors name the function and its
-  line (`script: f, on @user_function:2.`), `FUNCTION LIST` reports the
-  `description`, and functions have no `KEYS` / `ARGV` globals. A library's local
-  state still starts over on each call.
-- `FUNCTION RESTORE` of an existing library answers `Library x already exists`,
-  without quotes, as real servers do ([#694]).
-- A cluster replica refuses writes without a key (`FLUSHALL`, `FLUSHDB`,
-  `FUNCTION LOAD` / `DELETE` / `RESTORE` / `FLUSH`), the writes of a script, and a
-  script or function that does not declare `no-writes`, with `-READONLY You can't
-  write against a read only replica.` ([#696]). It ran them, and lost the data its
-  master still had.
-- A cluster replica serves what real ones do instead of answering `MOVED`
-  ([#696]): `EVAL`, `EVALSHA`, `FCALL` and `WATCH` for a client that sent
-  `READONLY`, and `SSUBSCRIBE` and `SPUBLISH` for any client. `SPUBLISH` reaches
-  the shard subscribers of the master and of every replica, and function
-  libraries replicate. As on real servers, `EXEC` of a queued `SPUBLISH` is still
-  `MOVED` on Redis 7.0 / 7.2, and `SUNSUBSCRIBE` is routed like a keyed command on
-  Redis 7.4+.
-- `createInMemoryClient()`, `createInMemoryRedis()` and `createNodeRedisMock()`
-  no longer share memory with the keyspace ([#709]). Reusing a `Buffer` after
-  passing it to RPUSH, SADD, ZADD, HSET, XADD, LSET and others used to change the
-  stored value, and could leave a hash whose HGETALL listed a field HEXISTS
-  denied; with `returnBuffers: true`, so did writing to a `Buffer` read by HGET,
-  HGETALL and the other hash reads. Arguments and replies are now copies, as they
-  are over a socket.
-- `createInMemoryClient()` and `createInMemoryRedis()` connections close as real
-  ones do ([#710]). After `close()`, `QUIT` or `CLIENT KILL` every command rejects
-  with `InMemoryRedisClient is closed`, where a killed connection threw a raw
-  `AbortError` and one that had sent `QUIT` went on answering. A command still
-  waiting for its turn is rejected without being run. `pushes(signal)` no longer
-  leaves a listener behind per call.
-- Errors from those clients are instances of the exported class for the reply
-  (`WrongTypeRedisError`, `UnknownRedisCommandError`, ...), where all were the
-  base `RedisCommandError` ([#710]).
-- The package root and `js-redis-server/core`, each in its ESM and its CJS build,
-  recognise each other's errors ([#711]). A `core` executor or `Resp2Server` on
-  the `state` of a `createRedisMock()` answers `WRONGTYPE` as real servers do, also
-  in `EXEC` and from a script, where it answered `ERR internal server error`. A
-  command defined with one build of `core` reports its argument errors on an
-  executor of the other, and `instanceof` with an exported error class holds for
-  an error any of the builds threw.
-- `createNodeRedisMock()` clients: `select()` rejects with the server's error
-  (`ERR DB index is out of range`) and keeps the selected database ([#712]). It
-  used to resolve and remember the refused database, so the next `connect()`
-  failed and left a client that looked open. A `connect()` whose handshake the
-  server refuses (after a refused `multi().select()`) now rejects with that error,
-  emits `'error'` and leaves the client closed.
-- `createNodeRedisMock()` clients honour the `bufferMode` argument of `subscribe`,
-  `pSubscribe`, `unsubscribe` and `pUnsubscribe` ([#712]): `subscribe(channel,
-  listener, true)` delivers `Buffer`s, where binary payloads used to arrive as
-  damaged strings.
-- `createIoredisMock()`: closing one client no longer closes its `duplicate()`s,
-  standalone or cluster ([#712]). The in-memory server closes with the last open
-  client, so close duplicates too.
-- CLUSTER INFO and CLUSTER NODES are verbatim strings at RESP3, and the metadata
-  of a CLUSTER SLOTS node is an empty map there, as on real servers ([#712]). The
-  `redis-6.2` profile has no such metadata: its node entries are the address, the
-  port and the id.
-- `CLIENT LIST` takes `TYPE` and `ID` ([#714]), with the errors of each version;
-  they were a wrong number of arguments. The Valkey 9.0 profile combines the
-  `CLIENT KILL` filters there, as Valkey does from 8.1.
-- INFO prints the sections of the profile's version in the real order ([#714]):
-  `everything` is no longer empty, `all` adds `commandstats` and `latencystats`,
-  the default selection has `Modules` and `Errorstats` (and `Threads` and
-  `Keysizes` on Redis 8.0), several sections come once each, and `INFO sentinel`
-  is empty. `tcp_port`, `process_id`, `connected_clients` and
-  `rejected_connections` are the server's own, and `maxclients`, `maxmemory`,
-  `maxmemory_human` and `maxmemory_policy` are new.
-- `CONFIG SET maxclients` is enforced ([#714]): a TCP connection past the limit
-  gets `-ERR max number of clients reached` and is closed.
-- `CONFIG GET` and `CONFIG SET` know `port`, `bind`, `appendfsync` and
-  `cluster-enabled` ([#714]). The listener cannot be moved: another `port` or
-  `bind` fails as on a real server that cannot listen there.
-- `PUBSUB NUMPAT` counts a pattern several clients subscribe to once ([#714]).
-- `COMMAND LIST FILTERBY ACLCAT` filters by ACL category on Redis 7.0+ and
-  Valkey, where it was a syntax error ([#714]).
-- `createNodeRedisMock()` clients: `multi().execAsPipeline()` works, standalone and
-  cluster, and so do `exec(true)`, `EXEC`, `execTyped` and `execAsPipelineTyped`
-  ([#640]). The commands are sent without MULTI/EXEC, and the first error rejects
-  with that `SimpleError`. One `multi()` can run any number of times, as in
-  node-redis; the second `exec()` used to throw `this multi has already been
-  executed or discarded`. Only a discarded one still refuses.
-- `createNodeRedisMock()` clients read a RESP3 double digit by digit, as
-  node-redis 5 and 6 do ([#636]): a score of `0.30000000000000004` comes back as
-  `0.3000000000000001`, and `geoPos` / `geoSearchWith` coordinates have the last
-  digits the real client gives. RESP2 replies and `createInMemoryRedis()` are
-  unchanged.
-- `MONITOR` shows a blocking command (`BLPOP`, `BLMOVE`, `BZPOPMIN`, `XREAD
-  BLOCK`, ...) when it blocks, before the command that wakes it, as real servers
-  do ([#713]). It used to show it when it finished: after the `RPUSH` that served
-  it, after its timeout, or never if the client disconnected.
-- `MONITOR` shows the `AUTH` and `AUTH2` credentials of `MIGRATE` as `(redacted)`
-  ([#713]).
-- `MONITOR` shows an `EXEC` refused before it runs (`EXEC x`, or `EXEC` on a
-  subscribed RESP2 connection), as real servers do ([#713]).
-- A client that sends `POST` or `Host:` as a command (an HTTP request sent to
-  the server's port) is dropped without a reply, along with the unsent replies
-  of the same batch, as every Redis and Valkey version does ([#718]). It used to
-  get an unknown-command error and stay connected. On Redis 6.2 the two names
-  are commands, as there: `MULTI` queues them, `COMMAND INFO` lists them, a
-  script calling them gets nil, and an unauthenticated client gets `NOAUTH`.
-- A `port` that is not an integer from 0 to 65535 is refused with `Invalid port
-  ...` by `createRedisServer()`, `createRedisMock()` and `Resp2Server.listen()`
-  ([#718]). A string such as `'abc'` used to open a unix socket of that name and
-  leave it listening. Numeric strings (`'7777'`) are refused too, as `basePort`
-  already did: convert them with `Number()`.
-- `listen()` after `close()` starts the server again on the same state
-  ([#718]): active expiry runs again, and a cluster's replicas resync and follow
-  their masters. It also waits for a `close()` in progress.
-- The CLI takes plain decimal numbers only (`--port 1e3` used to listen on 1000,
-  and `0x1F90` was accepted), says `Missing value for --mode`, and prints an
-  error's message without its stack trace, which `--debug` brings back ([#718]).
-- On Valkey 9.0 a client that has not authenticated gets `NOAUTH` for an unknown
-  command or subcommand and a wrong number of arguments too, as the real server
-  checks `AUTH` before the command lookup ([#649]). Other versions still answer
-  the lookup error.
-- An `EXEC` sent before `AUTH` is refused with `EXECABORT Transaction discarded
-  because of: NOAUTH Authentication required.` on every version ([#649]). It used
-  to get a plain `NOAUTH`.
-- `HELLO` on Redis 7.2+ and Valkey reads all its options before it authenticates
-  ([#668]): an invalid `SETNAME` or a bad option is answered instead of `NOAUTH`
-  or `WRONGPASS`, and leaves the client unauthenticated.
-- `seed()` checks the whole batch before it writes any of it ([#716]), on a
-  cluster across every node: an invalid entry used to leave the entries before it
-  in place, and a bad `ttlMs` its own key without a TTL. It now also refuses what
-  it stored or skipped silently: an unknown `type`, a `NaN` or non-number zset
-  score, a fractional `ttlMs`, and a key or value that does not fit the
-  `SeedEntry` type.
-- Seeding a key again replaces its value and TTL for every type, whatever the key
-  held ([#716]). A list used to append, a hash, set or zset to merge, and a key of
-  another type to fail with `WRONGTYPE`. The last entry for a key in one batch
-  wins, and an empty collection leaves no key.
-- `mock.reset()` also puts the `CONFIG SET` parameters back to their defaults and
-  empties the script cache, on every cluster node ([#716]); `mock.flush()` still
-  clears the data only, as `FLUSHALL` does. Both now wait for the running command
-  to finish, like `seed()`.
-- Keyspace notifications carry real Redis' event names on every profile
-  ([#705]): `BITOP` publishes `set`, `BITFIELD` `setbit`, `PFMERGE` `pfadd` and
-  `ZADD ... INCR` `zincr`. They were named after the command (`bitop`,
-  `bitfield`, `pfmerge`, `zadd`).
-- A multi-key command that fails on one of its keys publishes `keymiss` only for
-  the missing keys before it, as real Redis stops there ([#705]): `SINTER hash
-  missing` publishes none. This covers the set and sorted set aggregates and
-  their `STORE` forms, `BITOP`, `PFCOUNT`, `PFMERGE`, `XREAD`, and `XREADGROUP`,
-  also when it answers `NOGROUP`. Every missing key used to be announced, and
-  twice by `XREAD`.
-- Valkey 9.0 takes any int64 of milliseconds as a hash field's expire time
-  ([#665]): `HEXPIRE` and its family, `HGETEX` and `HSETEX` used to refuse
-  anything past Redis' cap of 2^46 - 1 ms. Times past 2^53 are kept and read back
-  exactly, in `DUMP` too. A negative time is `invalid expire time in '...'
-  command` there. Redis 7.4 and 8.0 keep the cap and their wording.
-- `HSETEX` on Valkey 9.0 answers `syntax error` to `NX`, `XX` and any other
-  unknown or conflicting option, takes a repeated one, and has Valkey's
-  `numfields should be greater than 0 ...` error ([#651]). Redis 8.0 keeps
-  `unknown argument: NX`.
-- `HTTL` on Valkey 9.0 rounds to the nearest second instead of up, and `HTTL` /
-  `HPTTL` give Valkey's argument errors there: `syntax error` for a wrong
-  `numfields`, and no check of the `FIELDS` keyword ([#651]). On Redis they check
-  the key's type before their other arguments.
-- HyperLogLogs are stored as real Redis stores them ([#664]): the `HYLL` header
-  with its cached count, `MurmurHash64A`, and the sparse encoding up to
-  `hll-sparse-max-bytes`, then the dense one. `GET`, `STRLEN` and `DUMP` of a
-  key built by `PFADD` / `PFMERGE` answer the real bytes on every profile,
-  `PFCOUNT` gives the real estimate, and values from a real server work after
-  `SET` or `RESTORE`, both ways. A corrupted sparse value is `INVALIDOBJ
-  Corrupted HLL object detected`. The mock used to keep 16384 bytes of its own.
-- `CONFIG GET` / `CONFIG SET` know `hll-sparse-max-bytes` ([#664]).
-- `HRANDFIELD` and `ZRANDMEMBER` with a count that covers the collection reply it
-  in the server's order instead of shuffled ([#706]): a hash in insertion order, a
-  sorted set from the highest rank down. A smaller count replies its sample in
-  storage order (a sorted set from the lowest rank up), as Redis 7.2+ and Valkey
-  do for a small collection.
-- A huge negative count of `SRANDMEMBER`, `HRANDFIELD` or `ZRANDMEMBER` no longer
-  exhausts memory ([#706]): the picks are drawn while the reply is written.
-  `SRANDMEMBER s -60000000` used to kill the process. Counts below -(2^32 - 1)
-  answer picks instead of `value is out of range`, an error Redis never sends for
-  them.
-- Read-only commands, `SCAN` / `KEYS` / `RANDOMKEY` / `DBSIZE` and the expiry
-  sweep no longer copy the values they look at ([#690]). `HGET`, `HLEN`,
-  `SISMEMBER`, `SCARD`, `ZSCORE`, `ZCARD`, `LLEN` and `LINDEX` cost the same
-  whatever the size of the collection, and a full `SCAN` of 20,000 keys takes
-  about 4 seconds instead of nearly 40. `/core`: `RedisDatabase` has `read*()`
-  methods that return the stored value behind a read-only type, next to the
-  copying `get*()`; a `Buffer` in a command's `RedisResult` may be the stored
-  one, so do not write to it.
-- A closed connection no longer stays in memory through the keys it read with
-  `CLIENT TRACKING` on ([#715]): the tracking table kept the session until each
-  key was written or the data flushed. `CLIENT TRACKING OFF` and `RESET` still
-  leave the keys, as real Redis does.
-- Ordered reads no longer sort or walk the whole value on every call ([#690]).
-  `ZRANK`, `ZRANGE`, `ZPOPMIN` and the other rank, range and pop commands sort a
-  sorted set once and then keep the order up to date, `XRANGE`, `XREAD`,
-  `XREADGROUP`, `XCLAIM` and `XDEL` find an entry by its id with a binary search,
-  and `SINTERCARD ... LIMIT` stops at its limit. On a sorted set of 100,000
-  members `ZRANGE z 0 9` takes about 0.1 ms instead of 22. A single
-  `SRANDMEMBER`, `HRANDFIELD` or `ZRANDMEMBER` no longer copies the collection.
-- Docs: `docs/API.md` states what the Valkey presets target (Valkey 8.0.0 and
-  9.0.0, not a release line) and that `HGETDEL` is modeled from Valkey 9.1.0
-  ([#656]).
-- Docs: stale statements corrected (Node.js 22.6+, what `createIoredisMock`
-  returns on `ioredis@6`, the one runtime dependency, the mock test backend in
-  `AGENTS.md`), `docs/ARCHITECTURE.md` links name symbols instead of line
-  numbers, and `docs/TESTING.md` shows expiry under `node:test` fake timers
-  ([#720]).
+**In short:** new tools for testing failures, timeouts and reconnects; vector
+sets, ACL users and most of the administration commands that were missing; and
+many replies corrected to match the real servers.
+
+### Before you upgrade
+
+These changes can break code that worked with 0.5.0.
+
+- **Servers listen on `127.0.0.1` only** ([#689]). They used to accept
+  connections on every network interface. If clients connect from another machine
+  or container, pass `host: '0.0.0.0'` (CLI: `--host 0.0.0.0`). The `host` of
+  `createRedisCluster` is now the address the nodes bind too, so it must be local
+  to the machine.
+- **BREAKING: cluster nodes have real node ids** ([#858]). They are 40 random hex
+  characters instead of `master-0` or `replica-0-master-0`. Read `nodes[i].id`
+  where you used such a name. The order of `nodes` is unchanged: masters first,
+  then the replicas of each master in turn.
+- **BREAKING: `multi().addCommand(args)` on a `createNodeRedisMock()` cluster
+  throws a `TypeError`** ([#896]). Use node-redis' own form,
+  `addCommand(firstKey, isReadonly, args)`. `cluster.multi()` now has the type
+  `NodeRedisMockClusterMulti`.
+- **`seed()` replaces a key that already exists** ([#716]). It used to append to a
+  list and to merge a hash, set or sorted set. It also checks the whole batch
+  before it writes anything, and refuses invalid entries it used to skip.
+- **Errors inside a reply are returned, not thrown,** by
+  `createInMemoryClient()` and `createInMemoryRedis()` ([#710]). `EXEC` with a
+  failing command resolves to `['OK', WrongTypeRedisError, 2]`.
+- **`SCAN` no longer returns elements in insertion order** when it pages
+  ([#685]). See "Scanning" below.
+- **Ports must be integers** ([#718]). `port: '7777'` is refused: convert it with
+  `Number()`. The CLI takes plain decimal numbers only.
+- **Lua `print` writes to stderr** instead of stdout, on `redis-6.2` ([#784]).
+
+For code that uses `js-redis-server/core`:
+
+- **BREAKING (`/core`)** Expiry times and stream delivery counters are typed
+  `number | bigint`; a `bigint` appears only past the safe integer range
+  ([#704], [#665]). `t.bigInteger()` without bounds refuses values outside int64.
+- **BREAKING (`/core`)** A custom `RedisClientSession` needs
+  `logInternalError(err)` ([#717]), `clientId` and `attributes` ([#767]).
+- **BREAKING (`/core`)** `defineCommand` takes only an object literal ([#390]).
+  Use `defineCommand({ ...definition })` for a definition held in a variable, and
+  `CommandRegistry.register(instance)` for a class instance.
+- **BREAKING (`/core`)** `CommandRegistry.register` refuses a name that is not
+  lowercase, and its `override` option is gone ([#365]).
+- **BREAKING (`/core`)** `RedisFunctionRegistry` changed ([#694]): `restore()`
+  takes the libraries to restore instead of a payload, `findFunction()` returns
+  `{ fn, source }`, and `source` replaces the functions' `script`.
+- **BREAKING (`/core`)** `RedisServerStateOptions` no longer has `monitorFeed`,
+  `pubsubBroker`, `scriptCache` and `functionRegistry` ([#372]). The state always
+  creates them; its properties of those names stay.
+- **BREAKING (`/core`)** Wiring a cluster by hand is simpler ([#367]):
+
+  | In 0.5.0                                             | Now                                                       |
+  | ---------------------------------------------------- | --------------------------------------------------------- |
+  | `new RedisServerState({ clusterTopology })`          | Also needs `clusterNodeId`                                |
+  | `createClusterCommands(id)`                          | Removed: every executor has the cluster commands          |
+  | `createClusterPolicy({ localNodeId, topology })`     | `createClusterPolicy()`, already part of every executor   |
+  | `nodeRole` option of servers, sessions, connections  | Removed: read from the server state                       |
+  | `ctx.nodeRole` in a custom command                   | `ctx.server.nodeRole`                                     |
+  | `extraCommands` that replace `cluster` or `readonly` | Refused, as for any other built-in name                   |
+
+- **BREAKING (`/core`, types only)** `FeatureId` has `docs.argument-display-text`
+  in place of `docs.summary-7.2-wording` ([#520]).
 
 ### Added
 
-- `host` option on `createRedisServer`, `createRedisMock` (standalone and
-  cluster) and `Resp2Server`, and `--host` on the CLI ([#689]).
-- `compatibility` option on `createIoredisMock()` and `createNodeRedisMock()`,
-  standalone and cluster ([#712]). It used to be ignored without a word.
-- `HEXPIRETIME` and `HPEXPIRETIME`, on Redis 7.4+ and Valkey 9.0 ([#651]). They
-  were unknown commands. Redis rounds the seconds up, Valkey to the nearest.
+#### Testing tools
 
-### Changed
+- **Move time instead of sleeping**: `mock.advanceTime(ms)` and
+  `mock.setTime(time)` drive expiry, blocking timeouts, `CLIENT PAUSE` and idle
+  times ([#722]). The socketless mocks take a `clock: new MockClock()` for the same
+  purpose ([#877]).
+- **Test failures**: `mock.failNext(command, error)` makes the next matching
+  command fail, and `mock.delay(command, ms)` makes it answer late ([#723]).
+- **Test reconnects**: `mock.disconnectClients()` drops every connection, and
+  `mock.restart()` restarts the server on the same port with its data ([#723]).
+- **See what your application sends**: `mock.commands()` with the
+  `recordCommands` option, `mock.on('command', listener)`, `mock.blockedClients()`,
+  `mock.watchedKeys()`, and `mock.waitForBlocked(key)` ([#723]).
+- **Repeatable random answers**: the `randomSeed` option fixes the results of
+  `SPOP`, `SRANDMEMBER`, `RANDOMKEY`, Lua's `math.random` and other random
+  commands ([#724]).
 
-- **BREAKING (`/core`)** A key's `expiresAt` (`RedisDatabase.set()`,
-  `expire()`, `getExpiration()`, `entriesSnapshot()` and the `write`,
-  `expire` and `propagate` mutation events) and a pending stream entry's
-  `deliveryCount` are typed `number | bigint`: a `bigint` only past
-  ±(2^53 - 1), a `number` as before otherwise ([#704]). `t.bigInteger()`
-  without bounds now refuses values outside int64. New `t.clampedInteger()`
-  reads any int64 clamped to the safe integer range.
-- **BREAKING (`/core`)** A hash field's `expiresAt` (`RedisHashField`, and
-  `setFieldExpiration()` on the handle of `RedisDatabase.updateHash()`) is typed
-  `number | bigint` too: a `bigint` only past 2^53 - 1 ([#665]).
-- **Servers listen on `127.0.0.1` only by default** ([#689]). They used to
-  accept connections on every network interface while reporting `127.0.0.1`.
-  If clients connect from another machine or container, pass
-  `host: '0.0.0.0'` (CLI: `--host 0.0.0.0`). With a wildcard host, `mock.host`,
-  `mock.url` and the addresses cluster nodes announce stay on loopback, as
-  before.
-- `createRedisCluster`'s `host` is now also the address the nodes bind, as
-  documented ([#689]). It used to change only the announced address, so a host
-  that is not local to the machine now fails in `listen()`.
-- **BREAKING (`/core`)** A custom `RedisClientSession` needs a
-  `logInternalError(err)` method, and `CommandExecutor` answers an unexpected
-  exception instead of rethrowing it ([#717]). `ClientSession` takes a `logger`.
-  A `RedisValue` status, big number or verbatim format may carry its raw bytes
-  in `valueBytes` / `formatBytes`.
-- **BREAKING (`/core`)** `RedisFunctionRegistry.restore()` takes the libraries to
-  restore instead of a `FUNCTION DUMP` payload, `findFunction()` returns
-  `{ fn, source }`, and a library has a `source` where each of its functions had
-  a `script`. `load()` refuses a function name another library has ([#694]).
-- `createInMemoryClient()` / `createInMemoryRedis()`: an error inside a reply is
-  returned in its place instead of rejecting the call ([#710]), so `EXEC` with a
-  failing command resolves to every reply, `['OK', WrongTypeRedisError, 2]`, and a
-  script's nested error does too. A command the server does not answer (`CLIENT
-  REPLY OFF` / `SKIP`) resolves to `undefined`. The type `RedisNativeReply` now
-  includes `Error`, and `command()` / `send()` may resolve to `undefined`.
-- Types: `createIoredisMock()` and `createNodeRedisMock()` return the client their
-  options ask for (`Redis` or `Cluster`, `NodeRedisMockClient` or
-  `NodeRedisMockCluster`) instead of a union, so no cast is needed ([#712]).
+#### Server and mock options
+
+- `host`, and `--host` on the CLI ([#689]).
+- `requirepass`, and `--requirepass` on the CLI ([#725]).
+- `luaInstructionLimit`, and `--lua-instruction-limit` on the CLI: how long a
+  script may run ([#719]).
+- `enableDebugCommand`, and `--enable-debug-command` on the CLI ([#119]).
+- `availabilityZone`, and `--availability-zone` on the CLI ([#653]).
+- `compatibility` on `createIoredisMock()` and `createNodeRedisMock()` ([#712]).
+- `replicas` on `createIoredisMock({ cluster })`, and `databasesPerNode` on
+  `createRedisMock({ cluster })` ([#368]).
+
+#### Commands
+
+- **ACL users** ([#342], [#343], [#344]): `ACL SETUSER`, `GETUSER`, `LIST`, `USERS`,
+  `DELUSER`, `CAT`, `LOG`, `GENPASS`, `SAVE` and `LOAD`. Rules are enforced for
+  commands, keys and channels, in transactions and scripts too. Scripts have
+  `redis.acl_check_cmd()` from Redis 7.0 ([#866]).
+- **Vector sets**, on `redis-8.0` ([#346]): `VADD`, `VREM`, `VCARD`, `VDIM`,
+  `VEMB`, `VGETATTR`, `VSETATTR`, `VISMEMBER`, `VRANDMEMBER`, `VINFO`, `VLINKS`, and
+  `VSIM` with `FILTER`. `VLINKS` is an approximation.
+- **Replication**: `WAIT`, `WAITAOF`, `ROLE`, `REPLICAOF`, `SLAVEOF` and `FAILOVER`.
+  Cluster replicas report their real role ([#120], [#340], [#616]).
+- **Inspection**: `OBJECT` ([#117]), `MEMORY` ([#336]), `LATENCY` ([#337]) and
+  `LOLWUT` ([#338]).
+- **Saving**: `SAVE`, `BGSAVE` and `BGREWRITEAOF` answer as real servers do;
+  nothing is written to disk ([#216]).
+- **Debugging**: `DEBUG SLEEP`, `RELOAD`, `OBJECT` and `HELP` ([#119], [#832]),
+  `PFDEBUG` and `PFSELFTEST` ([#345]).
+- `SWAPDB` ([#339]), `CLIENT UNBLOCK` ([#725]), and `HEXPIRETIME` / `HPEXPIRETIME`
+  on Redis 7.4+ and Valkey 9.0 ([#651]).
+- **Cluster**: `CLUSTER MYSHARDID` ([#864]), `REPLICAS`, `SLAVES`, `LINKS`,
+  `COUNT-FAILURE-REPORTS` and `HELP` ([#923]).
+- **On both Valkey profiles**: `SCRIPT SHOW` ([#644]), `CLIENT CAPA` ([#842]),
+  `CLUSTER SLOT-STATS` and `CLUSTER SETSLOT ... TIMEOUT` ([#652]).
+- **On `valkey-9.0`**: `SET ... IFEQ` ([#871]), `GEOSEARCH ... BYPOLYGON`
+  ([#646]), more `CLIENT LIST` and `CLIENT KILL` filters ([#647]),
+  `CLIENT IMPORT-SOURCE` ([#923]), `SHUTDOWN SAFE` and `FAILOVER` ([#655], [#829]),
+  `CLUSTER FLUSHSLOT` and `REPLICATE NO ONE` ([#652]), and slot migration with
+  `CLUSTER MIGRATESLOTS`, `GETSLOTMIGRATIONS` and `CANCELSLOTMIGRATIONS` ([#845]).
+
+#### Server information
+
+- `INFO` counts commands, errors, latencies, hits, misses and key sizes, and
+  `CONFIG RESETSTAT` clears them ([#725]). `LATENCY HISTOGRAM` answers from the
+  same data ([#916]).
+- `COMMAND DOCS` answers the real documentation of each version, and
+  `COMMAND INFO` knows every `CLUSTER` and `CLIENT` subcommand ([#520], [#864]).
+- `CONFIG` knows more parameters: `requirepass`, `lua-time-limit`,
+  `protected-mode`, `io-threads`, `acl-pubsub-default`, `latency-tracking`,
+  `latency-monitor-threshold`, `hll-sparse-max-bytes`, `appendfsync`, `bind` and
+  others. `CONFIG SET port` moves the listener, and `CONFIG SET maxclients` is
+  enforced ([#725], [#728], [#648], [#653], [#866], [#861], [#916], [#664],
+  [#714]).
+
+#### node-redis mock
+
+- `createNodeRedisMock()` gained node clients, `useReplicas`, sharded pub/sub, type
+  mappings, `commandOptions` and scan iterators ([#490]).
+- It follows node-redis 6.4: with node-redis 6.2 or later
+  installed, a cluster splits `MGET`,
+  `MSET`, `DEL` and similar commands by slot, and sends `DBSIZE`, `KEYS` or
+  `FLUSHALL` to every master ([#885], [#889]).
+
+#### Types and exports
+
+- `createIoredisMock()` and `createNodeRedisMock()` return the exact client type
+  their options ask for, so no cast is needed ([#712]).
+- The root exports `FEATURE_GATES` and the types its functions use. `/core`
+  exports every command definition by name ([#719]).
+
+### Fixed
+
+#### Servers and connections
+
+- Pipelines, `MULTI` blocks and concurrent commands no longer wait about 40 ms
+  each over TCP ([#686]).
+- `close()` finishes while clients are still connected, can be called more than
+  once, and the CLI exits on the first Ctrl+C ([#688]). `listen()` starts a closed
+  server again ([#718]).
+- An internal error of the mock no longer closes the connection. The client gets
+  `ERR internal server error: ...`, and the error is always logged ([#717]).
+- Each server counts its own client ids from 1 ([#767]).
+- Killed, closing and muted clients (`CLIENT KILL`, `QUIT`, `CLIENT REPLY OFF`) get
+  exactly what a real server still sends them ([#731], [#744], [#760], [#802],
+  [#806]).
+- `mock.reset()` also restores `CONFIG SET` values and clears cached scripts
+  ([#716]).
+- A server from the package root and one from `/core` can share a state: they
+  recognise each other's errors and use one configuration ([#711], [#811], [#902]).
+
+#### Speed
+
+- Reads no longer copy or sort the whole value ([#690]). `HGET` and `ZSCORE` cost
+  the same whatever the size of the key, `ZRANGE z 0 9` on 100,000 members takes
+  about 0.1 ms instead of 22, and a full `SCAN` of 20,000 keys about 4 seconds
+  instead of 40.
+- Patterns with many `*` no longer block the server ([#692]), and a huge negative
+  count of `SRANDMEMBER` no longer exhausts memory ([#706]).
+- Clients blocked in `BLPOP` no longer slow down writes to their keys ([#691]),
+  and closed connections that used `CLIENT TRACKING` are released ([#715]).
+
+#### Scanning
+
+- `SCAN`, `HSCAN`, `SSCAN` and `ZSCAN` return every element that stays for the
+  whole scan. Deleting each batch while scanning used to skip about half of them
+  ([#685]).
+- Small collections come back whole with cursor `0`, as on a real server
+  ([#657]). Cursors are read as each version reads them ([#869], [#883]).
+
+#### Numbers and arguments
+
+- Integer arguments take the whole 64-bit range, and expiry times and delivery
+  counters stay exact ([#704]).
+- When several arguments are wrong, the error is the one the real server picks
+  ([#868], [#707], [#780]). Repeated options, such as `EX 10 EX 20`, are read as
+  real servers read them ([#702]).
+- `LSET`, `LREM`, `DECRBY`, `ZRANK ... WITHSCORE` and the commands that take a
+  random count follow each version at the edges ([#704], [#870], [#872]).
+
+#### Strings, bitmaps and HyperLogLogs
+
+- `BITCOUNT`, `BITPOS`, `SETBIT` and `BITFIELD` were corrected for ranges, empty
+  strings, saturation and writes that change nothing ([#658], [#703]).
+- HyperLogLogs are stored in the real format, so `PFCOUNT` gives the real estimate
+  and values can be exchanged with a real server ([#664]).
+
+#### Hashes, sets and sorted sets
+
+- `DUMP` writes the encoding a real server would hold, including hashes with field
+  TTLs ([#732], [#734]).
+- The hash field TTL commands follow Valkey 9.0's own rules, limits and wording on
+  that profile ([#651], [#665], [#780], [#808]).
+- Lexicographic ranges over members with different scores, and the order of tied
+  elements in `GEOSEARCH ... COUNT` and `SORT ... LIMIT`, match real servers
+  ([#790], [#745]).
+- `HRANDFIELD` and `ZRANDMEMBER` keep the server's order when the count covers the
+  whole collection ([#706]).
+
+#### Geo
+
+- Geo commands work on sorted sets with any score ([#687]), and searches near the
+  antimeridian match real servers ([#707]). About 0.3% of `STOREDIST` scores still
+  differ in the last digit ([#746]).
+
+#### Streams
+
+- `XADD` and `XTRIM` trim as real servers do, with `~`, `=` and `LIMIT`
+  ([#700]).
+- Stream ids, ranges, `XSETID` and `XPENDING` are checked as in each version
+  ([#701], [#735], [#741], [#782]).
+- Blocked `XREAD` and `XREADGROUP` clients get each version's answer when the
+  stream or group disappears ([#701], [#737]).
+
+#### Transactions and blocking commands
+
+- `WATCH` follows key expiry as real servers do, and `FLUSHALL` aborts `EXEC`
+  only when a watched key existed ([#699]).
+- Clients blocked on several keys are served in the order the keys became ready
+  ([#708]).
+- A refused `DISCARD`, `WATCH`, `MULTI` or `RESET` aborts the transaction
+  ([#938]), and `CLIENT PAUSE WRITE` holds back only the transactions a real
+  server holds back ([#821], [#823]).
+
+#### Scripts and functions
+
+- `FUNCTION LOAD` runs the library, so local callbacks, computed names and the
+  table form work ([#693]). Function errors, names and `FUNCTION LIST` match real
+  servers ([#694]), and a library that never finishes loading times out ([#754]).
+- Script replies keep the script's exact bytes ([#717]). Lua errors, number
+  arguments, `redis.set_repl` and `redis.replicate_commands` match each version
+  ([#838], [#894]).
+
+#### Cluster
+
+- `PUBLISH` reaches the subscribers of every node ([#695]).
+- Replicas refuse every write and serve the reads and scripts real replicas serve
+  ([#696]). They publish the right keyspace events ([#752]) and encode values by
+  their own limits ([#930]). `XINFO GROUPS` on a replica reports what real Redis 7.0
+  and 7.2 replicas do ([#814]).
+- Moving a slot behaves as on a real cluster: subscribers and blocked clients are
+  redirected, open slots answer `ASK` or `TRYAGAIN`, and the old owner deletes its
+  keys ([#850], [#807], [#846], [#884], [#890], [#900]).
+- Routing errors come in the real order inside `MULTI`, in subscribed mode and
+  with `WATCH` ([#762], [#765], [#766]).
+
+#### Authentication
+
+- `NOAUTH`, `HELLO` and `AUTH` errors match each version, also inside `MULTI`
+  ([#649], [#668], [#778]).
+- `CLIENT SETINFO` and `CLIENT SETNAME` check their values as real servers do, and
+  `RESET` keeps the library name ([#843], [#810], [#879]).
+
+#### Monitoring and notifications
+
+- `MONITOR` shows blocking commands when they block, hides `MIGRATE` credentials,
+  and leaves out commands postponed by `CLIENT PAUSE` where the real version does
+  ([#713], [#776]).
+- Keyspace events have the real names and come in the real order, `keymiss`
+  included ([#705], [#813], [#860]). `CLIENT TRACKING` invalidations come in the
+  right place among them ([#927]).
+- `DBSIZE` and `INFO` count expired keys that are still stored, as Redis does
+  ([#887]).
+- `CLIENT LIST` takes `TYPE` and `ID`, `INFO` has the sections of each version, and
+  `COMMAND LIST FILTERBY` takes ACL categories and full patterns ([#714], [#749]).
+
+#### Socketless client mocks
+
+- Arguments and replies are copies, so reusing a `Buffer` no longer changes stored
+  data ([#709]).
+- Closing one ioredis mock client no longer closes its duplicates ([#712]), and
+  keys expire again after it reconnects ([#936]). `subscribe` works on an ioredis
+  cluster mock ([#697]), and ioredis 5.0 to 5.2.4 are supported ([#757]).
+- The node-redis mock follows a connection the server closes, as the real client
+  does ([#774]). `multi().execAsPipeline()`, `select()` errors and `Buffer`
+  subscriptions work ([#640], [#712]), and RESP3 numbers have the real client's
+  digits ([#636]).
+- The errors of `createInMemoryClient()` are instances of the exported error
+  classes ([#710]).
+
+### Documentation
+
+- Every page was reviewed and rewritten to be easier to read. The
+  [socketless mocks](https://github.com/fatal10110/js-redis-server/blob/main/docs/SOCKETLESS-MOCKS.md)
+  and the
+  [differences between profiles](https://github.com/fatal10110/js-redis-server/blob/main/docs/PROFILE-DIFFERENCES.md)
+  have pages of their own.
 
 ## [0.5.0] - 2026-11-01
+
+**In short:** client-side caching (`CLIENT TRACKING`), `DUMP`, `RESTORE` and
+`MIGRATE` with real payloads, slot migration in clusters, `LCS`, and node-redis'
+own command methods on `createNodeRedisMock()`. The breaking changes are under
+"Changed".
 
 ### Fixed
 
@@ -879,6 +733,10 @@ so the PR body is not a durable home for a breaking-change note.
   suites run once per profile in `profile-suites-mock`.
 
 ## [0.4.0] - 2026-10-30
+
+**In short:** `CLIENT PAUSE` and `CLIENT REPLY`, RESP3 replies in the socketless
+clients, scripts on lua-redis-wasm 2.1, and a smaller `/core` API. The breaking
+changes are under "Removed" and "Changed".
 
 ### Removed
 
@@ -3048,9 +2906,111 @@ requests they contain.
 [#665]: https://github.com/fatal10110/js-redis-server/issues/665
 [#651]: https://github.com/fatal10110/js-redis-server/issues/651
 [#715]: https://github.com/fatal10110/js-redis-server/issues/715
-[unreleased]: https://github.com/fatal10110/js-redis-server/compare/v0.5.0...HEAD
+[unreleased]: https://github.com/fatal10110/js-redis-server/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/fatal10110/js-redis-server/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/fatal10110/js-redis-server/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/fatal10110/js-redis-server/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/fatal10110/js-redis-server/releases/tag/v0.3.0
-[#656]: https://github.com/fatal10110/js-redis-server/issues/656
-[#720]: https://github.com/fatal10110/js-redis-server/issues/720
+[#117]: https://github.com/fatal10110/js-redis-server/issues/117
+[#119]: https://github.com/fatal10110/js-redis-server/issues/119
+[#120]: https://github.com/fatal10110/js-redis-server/issues/120
+[#216]: https://github.com/fatal10110/js-redis-server/issues/216
+[#336]: https://github.com/fatal10110/js-redis-server/issues/336
+[#337]: https://github.com/fatal10110/js-redis-server/issues/337
+[#338]: https://github.com/fatal10110/js-redis-server/issues/338
+[#339]: https://github.com/fatal10110/js-redis-server/issues/339
+[#340]: https://github.com/fatal10110/js-redis-server/issues/340
+[#342]: https://github.com/fatal10110/js-redis-server/issues/342
+[#343]: https://github.com/fatal10110/js-redis-server/issues/343
+[#344]: https://github.com/fatal10110/js-redis-server/issues/344
+[#345]: https://github.com/fatal10110/js-redis-server/issues/345
+[#346]: https://github.com/fatal10110/js-redis-server/issues/346
+[#367]: https://github.com/fatal10110/js-redis-server/issues/367
+[#368]: https://github.com/fatal10110/js-redis-server/issues/368
+[#372]: https://github.com/fatal10110/js-redis-server/issues/372
+[#390]: https://github.com/fatal10110/js-redis-server/issues/390
+[#520]: https://github.com/fatal10110/js-redis-server/issues/520
+[#644]: https://github.com/fatal10110/js-redis-server/issues/644
+[#646]: https://github.com/fatal10110/js-redis-server/issues/646
+[#647]: https://github.com/fatal10110/js-redis-server/issues/647
+[#648]: https://github.com/fatal10110/js-redis-server/issues/648
+[#652]: https://github.com/fatal10110/js-redis-server/issues/652
+[#653]: https://github.com/fatal10110/js-redis-server/issues/653
+[#655]: https://github.com/fatal10110/js-redis-server/issues/655
+[#719]: https://github.com/fatal10110/js-redis-server/issues/719
+[#722]: https://github.com/fatal10110/js-redis-server/issues/722
+[#723]: https://github.com/fatal10110/js-redis-server/issues/723
+[#724]: https://github.com/fatal10110/js-redis-server/issues/724
+[#725]: https://github.com/fatal10110/js-redis-server/issues/725
+[#728]: https://github.com/fatal10110/js-redis-server/issues/728
+[#731]: https://github.com/fatal10110/js-redis-server/issues/731
+[#732]: https://github.com/fatal10110/js-redis-server/issues/732
+[#734]: https://github.com/fatal10110/js-redis-server/issues/734
+[#735]: https://github.com/fatal10110/js-redis-server/issues/735
+[#737]: https://github.com/fatal10110/js-redis-server/issues/737
+[#741]: https://github.com/fatal10110/js-redis-server/issues/741
+[#744]: https://github.com/fatal10110/js-redis-server/issues/744
+[#745]: https://github.com/fatal10110/js-redis-server/issues/745
+[#746]: https://github.com/fatal10110/js-redis-server/issues/746
+[#749]: https://github.com/fatal10110/js-redis-server/issues/749
+[#752]: https://github.com/fatal10110/js-redis-server/issues/752
+[#754]: https://github.com/fatal10110/js-redis-server/issues/754
+[#757]: https://github.com/fatal10110/js-redis-server/issues/757
+[#760]: https://github.com/fatal10110/js-redis-server/issues/760
+[#762]: https://github.com/fatal10110/js-redis-server/issues/762
+[#765]: https://github.com/fatal10110/js-redis-server/issues/765
+[#766]: https://github.com/fatal10110/js-redis-server/issues/766
+[#767]: https://github.com/fatal10110/js-redis-server/issues/767
+[#774]: https://github.com/fatal10110/js-redis-server/issues/774
+[#776]: https://github.com/fatal10110/js-redis-server/issues/776
+[#778]: https://github.com/fatal10110/js-redis-server/issues/778
+[#780]: https://github.com/fatal10110/js-redis-server/issues/780
+[#782]: https://github.com/fatal10110/js-redis-server/issues/782
+[#784]: https://github.com/fatal10110/js-redis-server/issues/784
+[#790]: https://github.com/fatal10110/js-redis-server/issues/790
+[#802]: https://github.com/fatal10110/js-redis-server/issues/802
+[#806]: https://github.com/fatal10110/js-redis-server/issues/806
+[#807]: https://github.com/fatal10110/js-redis-server/issues/807
+[#808]: https://github.com/fatal10110/js-redis-server/issues/808
+[#810]: https://github.com/fatal10110/js-redis-server/issues/810
+[#811]: https://github.com/fatal10110/js-redis-server/issues/811
+[#813]: https://github.com/fatal10110/js-redis-server/issues/813
+[#814]: https://github.com/fatal10110/js-redis-server/issues/814
+[#821]: https://github.com/fatal10110/js-redis-server/issues/821
+[#823]: https://github.com/fatal10110/js-redis-server/issues/823
+[#829]: https://github.com/fatal10110/js-redis-server/issues/829
+[#832]: https://github.com/fatal10110/js-redis-server/issues/832
+[#838]: https://github.com/fatal10110/js-redis-server/issues/838
+[#842]: https://github.com/fatal10110/js-redis-server/issues/842
+[#843]: https://github.com/fatal10110/js-redis-server/issues/843
+[#845]: https://github.com/fatal10110/js-redis-server/issues/845
+[#846]: https://github.com/fatal10110/js-redis-server/issues/846
+[#850]: https://github.com/fatal10110/js-redis-server/issues/850
+[#858]: https://github.com/fatal10110/js-redis-server/issues/858
+[#860]: https://github.com/fatal10110/js-redis-server/issues/860
+[#861]: https://github.com/fatal10110/js-redis-server/issues/861
+[#864]: https://github.com/fatal10110/js-redis-server/issues/864
+[#866]: https://github.com/fatal10110/js-redis-server/issues/866
+[#868]: https://github.com/fatal10110/js-redis-server/issues/868
+[#869]: https://github.com/fatal10110/js-redis-server/issues/869
+[#870]: https://github.com/fatal10110/js-redis-server/issues/870
+[#871]: https://github.com/fatal10110/js-redis-server/issues/871
+[#872]: https://github.com/fatal10110/js-redis-server/issues/872
+[#877]: https://github.com/fatal10110/js-redis-server/issues/877
+[#879]: https://github.com/fatal10110/js-redis-server/issues/879
+[#883]: https://github.com/fatal10110/js-redis-server/issues/883
+[#884]: https://github.com/fatal10110/js-redis-server/issues/884
+[#885]: https://github.com/fatal10110/js-redis-server/issues/885
+[#887]: https://github.com/fatal10110/js-redis-server/issues/887
+[#889]: https://github.com/fatal10110/js-redis-server/issues/889
+[#890]: https://github.com/fatal10110/js-redis-server/issues/890
+[#894]: https://github.com/fatal10110/js-redis-server/issues/894
+[#896]: https://github.com/fatal10110/js-redis-server/issues/896
+[#900]: https://github.com/fatal10110/js-redis-server/issues/900
+[#902]: https://github.com/fatal10110/js-redis-server/issues/902
+[#916]: https://github.com/fatal10110/js-redis-server/issues/916
+[#923]: https://github.com/fatal10110/js-redis-server/issues/923
+[#927]: https://github.com/fatal10110/js-redis-server/issues/927
+[#930]: https://github.com/fatal10110/js-redis-server/issues/930
+[#936]: https://github.com/fatal10110/js-redis-server/issues/936
+[#938]: https://github.com/fatal10110/js-redis-server/issues/938

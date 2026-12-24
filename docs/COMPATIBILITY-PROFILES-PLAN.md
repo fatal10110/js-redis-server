@@ -1,13 +1,26 @@
 # Compatibility Profiles: emulate Redis 6.2 / 7.0 / 7.2 / 7.4 / 8.0 / Valkey
 
+> **Status in December 2026: shipped.** Compatibility profiles are part of the
+> package. This page is the original design plan, kept for its reasoning. It is
+> not maintained: where it differs from the code, the code is right. The lists of
+> gates and commands on this page are only the first ones that were planned.
+>
+> For how profiles work today, read:
+>
+> - [Compatibility profiles](API.md#compatibility-profiles): how to choose a
+>   profile and what it covers.
+> - [Compatibility matrix](COMPATIBILITY-MATRIX.md): which profile has which
+>   command, subcommand and behavior.
+> - [Architecture](ARCHITECTURE.md): how the server is built.
+
 ## Context
 
-The mock currently hardcodes one behavior set = newest implemented Redis.
-Package users who depend on this mock in their own test suites can get false greens when
-their production target is older Redis (6.2, 7.0) or Valkey: commands, subcommands, and
-options that did not exist yet (e.g. `EXPIRETIME`, `COMMAND DOCS`, `CLIENT SETINFO`,
-`EXPIRE … NX`, `SET … GET`) are accepted by the mock but rejected by the real server
-they ship against.
+Before this work, the mock had one hardcoded behavior set: the newest implemented
+Redis. Package users who depend on the mock in their own test suites could get
+false greens when their production target was older Redis (6.2, 7.0) or Valkey:
+commands, subcommands, and options that did not exist yet (e.g. `EXPIRETIME`,
+`COMMAND DOCS`, `CLIENT SETINFO`, `EXPIRE … NX`, `SET … GET`) were accepted by the
+mock but rejected by the real server they ship against.
 
 Goal: give package users one public option that makes a mock server emulate a chosen
 **flavor + version** so the same application test suite can be pointed at "redis 6.2",

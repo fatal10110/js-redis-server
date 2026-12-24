@@ -711,7 +711,7 @@ export class TestRunner {
     // socketless: the ioredis roots own their in-memory cluster (quit() tears
     // it down); the node-redis facades own theirs too. A facade a test already
     // closed throws ClientClosedError on a second close — that is its contract
-    // (see docs/TESTING.md), not a cleanup failure.
+    // (see docs/SOCKETLESS-MOCKS.md), not a cleanup failure.
     await Promise.all(
       Array.from(this.socketlessIoredisRoots.values()).map(root =>
         root.quit().catch(() => undefined),

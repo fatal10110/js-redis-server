@@ -1,24 +1,28 @@
 # Compatibility matrix
 
-What each [compatibility profile](API.md#compatibility-profiles) has, and the
-issue that implemented it. `yes` means the profile has the command, subcommand
-or behavior gate; `-` means it does not. The reply bytes and wording behind a
-behavior gate are described next to it in
-`src/core/compatibility/feature-gates.ts`.
+A lookup table: which [compatibility profile](API.md#compatibility-profiles) has
+which command, subcommand and behavior.
 
-The tables are checked against the code by
-`tests/compatibility/matrix.test.ts`.
-`tests-integration/compatibility/command-availability.test.ts` asks real
-servers about the root command rows and about every container subcommand,
-ungated ones included.
-After a change to a gate, a gated command or the preset list, rewrite them and
-fill in the Issue cell of each new row:
+- **Choosing a profile, or wondering why a reply differs?** Read
+  [what changes between profiles](PROFILE-DIFFERENCES.md) first. It explains the
+  differences in words, by command family.
+- **Need a yes or no for one command or feature id?** Search this page.
+- **Want to know what a command supports?** See
+  [command coverage](COMMANDS.md).
 
-```sh
-UPDATE_MATRIX=1 node --import tsx --test tests/compatibility/matrix.test.ts
-```
+`yes` means that the profile has it, `-` that it does not. The last column links
+the issue in which it was added.
+
+- [Profiles](#profiles)
+- [Root commands](#root-commands)
+- [Container subcommands](#container-subcommands)
+- [Behavior gates](#behavior-gates)
+- [Not modelled](#not-modelled)
+- [For maintainers: updating the tables](#for-maintainers-updating-the-tables)
 
 ## Profiles
+
+Each preset stands for one release:
 
 | Profile | Server version |
 | --- | --- |
@@ -32,8 +36,13 @@ UPDATE_MATRIX=1 node --import tsx --test tests/compatibility/matrix.test.ts
 
 ## Root commands
 
-Commands that are gated by version. A command not listed is on every profile
-that implements it at all (see [command coverage](COMMANDS.md)).
+Commands that depend on the version. On a profile with `-`, the command answers
+`unknown command`, as on the real server.
+
+A command that is not listed does not depend on the profile. It either works on
+all of them or [is not implemented](COMMANDS.md). A listed command with `yes`
+everywhere is there from Redis 6.2 on, so only a [custom
+version](API.md#other-versions) before that lacks it.
 
 | Command | redis-6.2 | redis-7.0 | redis-7.2 | redis-7.4 | redis-8.0 | valkey-8.0 | valkey-9.0 | Issue |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -100,9 +109,12 @@ that implements it at all (see [command coverage](COMMANDS.md)).
 
 ## Container subcommands
 
-The `container|subcommand` table entries that not every Redis 7.0+ and Valkey
-profile has. Redis 6.2 has no subcommand entries. An entry says the server
-knows the name, not that this package implements the subcommand.
+Subcommands, such as `CLIENT NO-EVICT`, that not every profile has.
+
+`yes` means that the profile knows the name. It does not always mean that this
+package implements the subcommand: see [command coverage](COMMANDS.md). The column
+of `redis-6.2` is `-` everywhere, because that version has no list of
+subcommands.
 
 | Subcommand | redis-6.2 | redis-7.0 | redis-7.2 | redis-7.4 | redis-8.0 | valkey-8.0 | valkey-9.0 | Issue |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -124,8 +136,16 @@ knows the name, not that this package implements the subcommand.
 
 ## Behavior gates
 
-One row per `FeatureId`. A gate that is `-` everywhere is met only by a custom
-`{ flavor, version }` profile (a later release or patch).
+Differences inside a command: options, reply shapes and error texts. Each row is a
+feature id, which you can also ask for in code:
+[`profile.has('hscan.novalues')`](API.md#resolvecompatibilityprofile-and-version-gates).
+
+- [What changes between profiles](PROFILE-DIFFERENCES.md) describes the ones that
+  a test is likely to notice. The comments in
+  [`feature-gates.ts`](../src/core/compatibility/feature-gates.ts) describe each
+  one, with the exact versions.
+- A row with `-` everywhere came in a later release or patch than any preset. Only
+  a [custom version](API.md#other-versions) has it.
 
 | Feature id | redis-6.2 | redis-7.0 | redis-7.2 | redis-7.4 | redis-8.0 | valkey-8.0 | valkey-9.0 | Issue |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -439,10 +459,30 @@ One row per `FeatureId`. A gate that is `-` everywhere is met only by a custom
 
 ## Not modelled
 
-Known version differences of the real servers that no profile reproduces.
+Differences between real versions that no profile reproduces.
 
 | Item | Real servers that have it | Issue |
 | --- | --- | --- |
 | Redis Stack module commands bundled with Redis 8.0 (`FT.*`, `JSON.*`, `bf.*`, `cf.*`, `cms.*`, `topk.*`, `tdigest.*`, `TS.*`), and their `HELLO` `modules` entries | redis 8.0.0 | out of scope |
 | `COMMANDLOG` | valkey 9.0.0 (new in 8.1) | [#300](https://github.com/fatal10110/js-redis-server/issues/300) |
 | The takeover by a replica after `SHUTDOWN FAILOVER` on a cluster master (the option itself is accepted) | valkey 9.0.0 | [#829](https://github.com/fatal10110/js-redis-server/issues/829) |
+
+## For maintainers: updating the tables
+
+The tables are generated from the code, so do not edit them by hand. After you
+change a gate, a gated command or the list of presets:
+
+1. Rewrite the tables:
+
+   ```sh
+   UPDATE_MATRIX=1 node --import tsx --test tests/compatibility/matrix.test.ts
+   ```
+
+2. Fill in the Issue cell of each new row, which says `TODO`.
+
+The tables of [Profiles](#profiles) and [Not modelled](#not-modelled) are the
+exception: they are written by hand.
+
+Two tests check this page. `tests/compatibility/matrix.test.ts` compares it with
+the code. `tests-integration/compatibility/command-availability.test.ts` asks real
+servers about the root commands and about every subcommand.
