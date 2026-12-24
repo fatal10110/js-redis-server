@@ -67,6 +67,12 @@ export interface ExecutionPolicy {
     ctx: RedisExecutionContext,
     peek?: boolean,
   ): RedisCommandError | undefined
+
+  /**
+   * Runs when {@link refuseRerun} of any policy refused the command, except on
+   * a `peek`: a policy that noted the command in `beforeExecute` forgets it.
+   */
+  onRerunRefused?(plan: CommandPlan, ctx: RedisExecutionContext): void
 }
 
 export { createTransactionPolicy } from './transaction-policy'

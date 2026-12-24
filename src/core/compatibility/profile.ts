@@ -295,6 +295,7 @@ export type FeatureId =
   | 'client.name-c-string'
   | 'scan.cursor-int64-whole'
   | 'cluster.ignores-databases'
+  | 'cluster.replica-open-slots'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

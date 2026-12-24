@@ -15,7 +15,7 @@ import { firstEntryAfter } from './groups'
 import { compareStreamId, MIN_ID, parseExactId } from './ids'
 import { entryToReply } from './replies'
 import { blockOrTimeOut } from '../blocking'
-import { blockOnReadyStreams } from './ready-streams'
+import { blockOnReadyStreams, signalsReadyStream } from './ready-streams'
 import { idOrRefusal, parseXreadOptions } from './xread-options'
 
 // XREAD [COUNT count] STREAMS key [key ...] id [id ...]
@@ -189,6 +189,7 @@ export const xreadCommand = defineCommand({
       {
         keys,
         type: 'stream',
+        wakesOn: signalsReadyStream,
         timeoutMs,
         attempt: () => readStreamEntries(resolved, count, ctx),
       },

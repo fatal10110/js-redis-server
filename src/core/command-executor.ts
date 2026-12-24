@@ -494,7 +494,10 @@ export class CommandExecutor {
           return applyPolicyShortCircuit(
             plan,
             ctx,
-            refuseCommand(plan.definition, refusal, ctx),
+            // A redirection answers EXEC as it is, without EXECABORT.
+            CLUSTER_PRE_EXECUTION_ERROR_CODES.has(refusal.code)
+              ? RedisResult.fromError(refusal)
+              : refuseCommand(plan.definition, refusal, ctx),
           )
         }
       }
@@ -534,7 +537,13 @@ export class CommandExecutor {
   ): RedisCommandError | undefined {
     for (const policy of this.policies) {
       const refusal = policy.refuseRerun?.(plan, ctx, peek)
-      if (refusal) return refusal
+      if (!refusal) continue
+      if (!peek) {
+        for (const { onRerunRefused } of this.policies) {
+          onRerunRefused?.(plan, ctx)
+        }
+      }
+      return refusal
     }
     return undefined
   }

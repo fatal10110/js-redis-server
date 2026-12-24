@@ -22,7 +22,8 @@ import {
  *
  * From 7.0 a touched WATCH stops queueing as well (CLIENT_DIRTY_CAS), so
  * EXEC answers nil for later commands that span slots; 6.2 keeps queueing and
- * answers CROSSSLOT.
+ * answers CROSSSLOT. A touch after they are queued empties the queue on Valkey
+ * 8.0 only (cluster-open-slot.test.ts).
  *
  * Checked against single-node clusters of redis-server 7.0.15, 7.2.4, 7.4.4,
  * 8.0.0 and valkey-server 8.0.0, 9.0.0.

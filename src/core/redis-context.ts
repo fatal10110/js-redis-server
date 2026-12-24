@@ -279,7 +279,8 @@ export interface RedisExecutionContext {
   /**
    * For a blocked command that a ready key makes the server process again
    * (`blocking.reexecute-on-wake`): the error of a policy that refuses it now
-   * (`ACL SETUSER` took the key away). The command must end with it.
+   * (`ACL SETUSER` took the key away, its slot is being resharded). The command
+   * must end with it.
    */
   readonly refuseRerun?: () => RedisCommandError | undefined
 }
