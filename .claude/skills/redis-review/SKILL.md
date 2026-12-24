@@ -16,7 +16,8 @@ everything the issues ask, without breaking anything else". Every finding carrie
 
 Tools (`scripts/agent-tools/`; a lanewright lane calls them by the absolute path its prompt gives):
 `probe.py` (exact replies of real servers), `look.py` (batched code and server-source lookups),
-`heavy.sh` (one heavy local command at a time).
+`heavy.sh` (at most two heavy local commands at a time), `profile_tests.py` (test files once per
+profile, on the mock or, with `--real`, on real servers).
 
 ## Round 1 (full review)
 
