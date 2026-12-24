@@ -1078,6 +1078,9 @@ export type NodeRedisCommandMethods<Own extends PropertyKey, R> = {
 /** The curated command methods both facades define themselves. */
 type CuratedCommandName = keyof CommandRunner
 
+/** The curated command methods of both facades' `multi()`. */
+type CuratedMultiCommandName = 'get' | 'set' | 'del' | 'incr' | 'hSet' | 'hGet'
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- node-redis' replies, see NodeRedisCommandMethods
 type NodeRedisReplyPromise = Promise<any>
 
@@ -1093,8 +1096,12 @@ export interface NodeRedisMockCluster extends NodeRedisCommandMethods<
   NodeRedisReplyPromise
 > {}
 export interface NodeRedisMockMulti extends NodeRedisCommandMethods<
-  'get' | 'set' | 'del' | 'incr' | 'hSet' | 'hGet',
+  CuratedMultiCommandName,
   NodeRedisMockMulti
+> {}
+export interface NodeRedisMockClusterMulti extends NodeRedisCommandMethods<
+  CuratedMultiCommandName,
+  NodeRedisMockClusterMulti
 > {}
 /* eslint-enable @typescript-eslint/no-unsafe-declaration-merging, @typescript-eslint/no-empty-object-type */
 
@@ -2428,18 +2435,26 @@ export class NodeRedisMockClient extends CommandRunner {
   }
 }
 
-/** How a {@link NodeRedisMockMulti} runs its queue on the client it came from. */
+/** How a {@link MultiCommands} runs its queue on the client it came from. */
 type MultiRunner = {
   /** Replay the queue as MULTI … EXEC. */
   transaction: (
     queued: readonly NodeRedisCommandArgument[][],
-    firstKeys: readonly (NodeRedisCommandArgument | undefined)[],
+    route: MultiRoute,
   ) => Promise<TransactionSpan>
   /** Run the queue without MULTI; rejects with the first command's error. */
   pipeline: (
     queued: readonly NodeRedisCommandArgument[][],
-    firstKeys: readonly (NodeRedisCommandArgument | undefined)[],
+    route: MultiRoute,
   ) => Promise<NodeRedisReply[]>
+}
+
+/** Which node of a cluster a `multi()` runs on: `RedisClusterMultiCommand`'s state. */
+type MultiRoute = {
+  /** `multi(routing)`, else the first key a queued command came with. */
+  firstKey?: NodeRedisCommandArgument
+  /** Whether every queued command is read-only, so a replica may serve them. */
+  isReadonly: boolean
 }
 
 /** A queued command's `transformReply` and the parser's `preserve`. */
@@ -2582,15 +2597,16 @@ function doubleArgument(
  * MULTI builder mirroring node-redis' chainable transaction API. Queues curated
  * commands and replays them with a real MULTI/EXEC on the owning session, so the
  * server's transaction + WATCH semantics drive the result (EXEC returns an array
- * of replies, or `null` when a watched key changed).
+ * of replies, or `null` when a watched key changed). The two clients' own only
+ * differ in `addCommand()`: {@link NodeRedisMockMulti} and
+ * {@link NodeRedisMockClusterMulti}.
  */
-// eslint-disable-next-line @typescript-eslint/no-unsafe-declaration-merging -- see NodeRedisCommandMethods
-export class NodeRedisMockMulti {
+abstract class MultiCommands {
   private readonly queued: NodeRedisCommandArgument[][] = []
   /** Per queued command: its `transformReply` and the parser's `preserve`. */
   private readonly transforms: (QueuedTransform | undefined)[] = []
-  /** Per queued command: node-redis' `parser.firstKey`, for cluster routing. */
-  private readonly firstKeys: (NodeRedisCommandArgument | undefined)[] = []
+  /** Only a cluster looks at it. */
+  protected readonly route: MultiRoute = { isReadonly: true }
   private discarded = false
 
   /**
@@ -2604,7 +2620,7 @@ export class NodeRedisMockMulti {
     private readonly resp: NodeRedisRespVersion = nodeRedisDefaultResp(),
     private readonly typeMapping?: NodeRedisTypeMapping,
   ) {
-    NodeRedisMockMulti.installNodeRedisCommands()
+    MultiCommands.installNodeRedisCommands()
   }
 
   private static nodeRedisCommandsInstalled = false
@@ -2616,30 +2632,37 @@ export class NodeRedisMockMulti {
    * `CommandRunner.installNodeRedisCommands`.
    */
   private static installNodeRedisCommands(): void {
-    if (NodeRedisMockMulti.nodeRedisCommandsInstalled) {
+    if (MultiCommands.nodeRedisCommandsInstalled) {
       return
     }
-    NodeRedisMockMulti.nodeRedisCommandsInstalled = true
+    MultiCommands.nodeRedisCommandsInstalled = true
     const set = nodeRedisCommandSet(requireRedis())
     if (!set) {
       return
     }
     for (const [name, command] of Object.entries(set.commands)) {
-      const curated = curatedMethod(NodeRedisMockMulti.prototype, name)
-      Object.defineProperty(NodeRedisMockMulti.prototype, name, {
+      const curated = curatedMethod(MultiCommands.prototype, name)
+      Object.defineProperty(MultiCommands.prototype, name, {
         configurable: true,
         writable: true,
-        value: function (this: NodeRedisMockMulti, ...args: unknown[]) {
+        value: function (this: MultiCommands, ...args: unknown[]) {
           const form = curated ? nodeRedisForm(name, args) : args
           if (!form) {
             return curated?.apply(this, args)
           }
           const parser = parseNodeRedisCommand(set, command, form)
           const transform = transformReplyFor(command, this.resp)
+          const policies = set.clusterPolicies
           return this.queue(
             parser.redisArgs,
-            transform && { transform, preserve: parser.preserve },
             parser.firstKey,
+            policies
+              ? policies.isReplicaSafe(
+                  policies.resolve(parser),
+                  command.IS_READ_ONLY,
+                )
+              : command.IS_READ_ONLY,
+            transform && { transform, preserve: parser.preserve },
           )
         },
       })
@@ -2651,7 +2674,7 @@ export class NodeRedisMockMulti {
    * `db` as its selected database once that succeeded.
    */
   select(db: number): this {
-    return this.queue(['SELECT', String(db)])
+    return this.queue(['SELECT', String(db)], undefined, false)
   }
 
   set(
@@ -2659,19 +2682,20 @@ export class NodeRedisMockMulti {
     value: NodeRedisCommandArgument | number,
     options?: NodeRedisSetOptions,
   ): this {
-    return this.queue(setArguments(key, value, [options]))
+    return this.queue(setArguments(key, value, [options]), key, false)
   }
 
   get(key: string): this {
-    return this.queue(['GET', key])
+    return this.queue(['GET', key], key, true)
   }
 
   del(...keys: NodeRedisVariadicArgument[]): this {
-    return this.queue(['DEL', ...variadicArguments(keys)])
+    const names = variadicArguments(keys)
+    return this.queue(['DEL', ...names], names[0], false)
   }
 
   incr(key: string): this {
-    return this.queue(['INCR', key])
+    return this.queue(['INCR', key], key, false)
   }
 
   hSet(
@@ -2685,26 +2709,27 @@ export class NodeRedisMockMulti {
     fields: NodeRedisHashValue | NodeRedisHashFields,
     value?: NodeRedisHashValue,
   ): this {
-    return this.queue(['HSET', key, ...hashFieldArguments(fields, value)])
+    return this.queue(
+      ['HSET', key, ...hashFieldArguments(fields, value)],
+      key,
+      false,
+    )
   }
 
   hGet(key: string, field: string): this {
-    return this.queue(['HGET', key, field])
+    return this.queue(['HGET', key, field], key, true)
   }
 
-  /** Generic escape hatch: queue any raw command. */
-  addCommand(args: NodeRedisCommandArgument[]): this {
-    return this.queue(args)
-  }
-
-  private queue(
+  protected queue(
     args: NodeRedisCommandArgument[],
+    firstKey: NodeRedisCommandArgument | undefined,
+    isReadonly: boolean | undefined,
     transform?: QueuedTransform,
-    firstKey?: NodeRedisCommandArgument,
   ): this {
     this.queued.push(args)
     this.transforms.push(transform)
-    this.firstKeys.push(firstKey)
+    this.route.firstKey ??= firstKey
+    this.route.isReadonly &&= isReadonly === true
     return this
   }
 
@@ -2734,7 +2759,7 @@ export class NodeRedisMockMulti {
       respVersion,
       profile,
       replyVersions,
-    } = await this.runner.transaction([...this.queued], [...this.firstKeys])
+    } = await this.runner.transaction([...this.queued], { ...this.route })
     const errors = redisErrors()
 
     if (encodeError !== undefined) {
@@ -2810,10 +2835,9 @@ export class NodeRedisMockMulti {
       return []
     }
     const transforms = [...this.transforms]
-    const replies = await this.runner.pipeline(
-      [...this.queued],
-      [...this.firstKeys],
-    )
+    const replies = await this.runner.pipeline([...this.queued], {
+      ...this.route,
+    })
     return replies.map(
       (reply, index) =>
         transformQueuedReply(
@@ -2840,13 +2864,60 @@ export class NodeRedisMockMulti {
     // discarding is purely client-side: drop the queue.
     this.queued.length = 0
     this.transforms.length = 0
-    this.firstKeys.length = 0
   }
 
   private assertNotDiscarded(): void {
     if (this.discarded) {
       throw new Error('this multi has already been discarded')
     }
+  }
+}
+
+/** The standalone client's `multi()`. */
+// eslint-disable-next-line @typescript-eslint/no-unsafe-declaration-merging -- see NodeRedisCommandMethods
+export class NodeRedisMockMulti extends MultiCommands {
+  /** Generic escape hatch: queue any raw command. */
+  addCommand(args: NodeRedisCommandArgument[]): this {
+    return this.queue(args, undefined, undefined)
+  }
+}
+
+/** The cluster client's `multi(routing?)`, see {@link NodeRedisMockCluster.multi}. */
+// eslint-disable-next-line @typescript-eslint/no-unsafe-declaration-merging -- see NodeRedisCommandMethods
+export class NodeRedisMockClusterMulti extends MultiCommands {
+  constructor(
+    runner: MultiRunner,
+    routing: NodeRedisCommandArgument | undefined,
+    resp?: NodeRedisRespVersion,
+    typeMapping?: NodeRedisTypeMapping,
+  ) {
+    super(runner, resp, typeMapping)
+    this.route.firstKey = routing
+  }
+
+  /**
+   * node-redis' escape hatch on a cluster: queue any raw command. Its keys are
+   * not looked at: `firstKey` picks the node unless `multi(routing)` or an
+   * earlier command did, and without `isReadonly` the whole batch goes to a
+   * master. `transformReply` is applied to the command's reply.
+   */
+  addCommand(
+    firstKey: NodeRedisCommandArgument | undefined,
+    isReadonly: boolean | undefined,
+    args: NodeRedisCommandArgument[],
+    transformReply?: NodeRedisTransformReply,
+  ): this {
+    if (!Array.isArray(args)) {
+      throw new TypeError(
+        'NodeRedisMockClusterMulti.addCommand(firstKey, isReadonly, args): args must be the command array, as in node-redis',
+      )
+    }
+    return this.queue(
+      args,
+      firstKey,
+      isReadonly,
+      transformReply && { transform: transformReply, preserve: undefined },
+    )
   }
 }
 
@@ -3301,28 +3372,32 @@ export class NodeRedisMockCluster extends CommandRunner {
    * node-redis' `cluster.multi(routing?)`: the transaction runs on one node,
    * the slot owner of `routing` or else of the first queued command with a
    * key (`RedisClusterMultiCommand`'s `firstKey`); a keyless one goes to a
-   * node in turn. Keys of other slots answer `CROSSSLOT` (or `MOVED`) there,
-   * as on a real cluster. It runs on that node's {@link nodeClient}, so a
-   * `watch()` made there guards it.
+   * node in turn. With `useReplicas`, one of read-only commands takes the next
+   * node of the shard ({@link getSlotRandomNode}). Keys of other slots answer
+   * `CROSSSLOT` (or `MOVED`) there, as on a real cluster. It runs on that
+   * node's {@link nodeClient}, so a `watch()` made there guards it.
    */
-  multi(routing?: NodeRedisCommandArgument): NodeRedisMockMulti {
+  multi(routing?: NodeRedisCommandArgument): NodeRedisMockClusterMulti {
     // node-redis 6.4's `pickBatchOptions`, as far as the facade knows them.
     const { typeMapping, abortSignal } = this.commandOptions ?? {}
     const batchOptions = { typeMapping, abortSignal }
-    return new NodeRedisMockMulti(
+    const nodeFor = ({ firstKey, isReadonly }: MultiRoute) =>
+      this.nodeClient(this.nodeForCommand([], firstKey, isReadonly))
+    return new NodeRedisMockClusterMulti(
       {
-        transaction: async (queued, firstKeys) => {
-          let client = await this.nodeClient(
-            this.nodeForMulti(queued, firstKeys, routing),
-          )
-          // `-ASK` is followed as in {@link run}: ASKING lasts for the MULTI.
+        transaction: async (queued, route) => {
+          let client = await nodeFor(route)
+          let asking = false
+          // node-redis' `_execute`, as in {@link run}: ASKING lasts for the
+          // MULTI, and after a `-MOVED` the `firstKey` picks a node again,
+          // which with `useReplicas` may be another one of its shard.
           for (let redirections = 0; ; redirections++) {
-            const asking = redirections > 0
+            const ask = asking
             // Issued together, so nothing comes between them.
             const [, span] = await Promise.all([
               client._runOnConnection(async session => {
                 await this.syncProtocol(session)
-                if (asking) {
+                if (ask) {
                   await runOnSession(session, ['ASKING'])
                 }
               }),
@@ -3333,22 +3408,21 @@ export class NodeRedisMockCluster extends CommandRunner {
             if (span.encodeError !== undefined || !isRedirect(redirect)) {
               return span
             }
-            if (
-              redirections >= MAX_COMMAND_REDIRECTIONS ||
-              redirect.code === 'MOVED'
-            ) {
+            if (redirections >= MAX_COMMAND_REDIRECTIONS) {
               throwTooManyRedirections(redirect)
               return span
             }
-            client = await this.redirectTarget(redirect)
+            asking = redirect.code === 'ASK'
+            client =
+              asking || route.firstKey === undefined
+                ? await this.redirectTarget(redirect)
+                : await nodeFor(route)
           }
         },
         // node-redis sends the whole pipeline to that one node and follows no
         // redirect: a key served elsewhere rejects with its `MOVED`.
-        pipeline: async (queued, firstKeys) => {
-          const client = await this.nodeClient(
-            this.nodeForMulti(queued, firstKeys, routing),
-          )
+        pipeline: async (queued, route) => {
+          const client = await nodeFor(route)
           return client
             .withCommandOptions(batchOptions)
             ._executePipeline(queued, (session, run) =>
@@ -3356,28 +3430,10 @@ export class NodeRedisMockCluster extends CommandRunner {
             )
         },
       },
+      routing,
       this.resp,
       this.commandOptions?.typeMapping,
     )
-  }
-
-  /** The node a {@link multi} runs on. */
-  private nodeForMulti(
-    queued: readonly NodeRedisCommandArgument[][],
-    firstKeys: readonly (NodeRedisCommandArgument | undefined)[],
-    routing: NodeRedisCommandArgument | undefined,
-  ): Pick<NodeRedisMockClusterNode, 'id'> {
-    if (routing !== undefined) {
-      return this.nodeForCommand([], routing)
-    }
-    const index = queued.findIndex(
-      (args, i) =>
-        this.routingKeys(args).length > 0 || firstKeys[i] !== undefined,
-    )
-    if (index === -1) {
-      return this.nodeForCommand([])
-    }
-    return this.nodeForCommand(queued[index], firstKeys[index])
   }
 
   protected get profile(): CompatibilityProfile {

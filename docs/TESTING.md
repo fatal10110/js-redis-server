@@ -766,7 +766,8 @@ the command's keys it fails with `MaxCommandRedirectionsError`, as in
 node-redis), the scan iterators, `masters` (`{ id, host, port, address, readonly }`
 nodes, at synthetic ports from 7000 that nothing listens on), `slots` (16384
 `{ master }` shards), `nodeByAddress`, `nodeClient(node)`, `isOpen`, `close()`, `multi(routing?)` (the transaction runs on the owner of
-`routing`, else of the first queued command's key), and a synchronous
+`routing`, else of the first queued command's key; its raw command is
+`addCommand(firstKey, isReadonly, args)`), and a synchronous
 `duplicate()`: a second client on the same nodes
 and keyspace with its own connection per node, whose close leaves the nodes to
 the client that built them:
@@ -794,8 +795,8 @@ await cluster.quit()
 
 `cluster: { masters: 3, replicas: 1, useReplicas: true }` is node-redis'
 `useReplicas`: `replicas`, `nodeByAddress` and the `replicas` of each `slots`
-shard then list the replicas, and read-only commands go to the nodes of a shard
-in turn. As in node-redis they are hidden without it.
+shard then list the replicas, and read-only commands, or a `multi()` of only such
+commands, go to the nodes of a shard in turn. As in node-redis they are hidden without it.
 
 `subscribe()`, `pSubscribe()` and `sSubscribe()` work on the cluster facade too,
 each on connections of their own as in node-redis: one for channels and patterns

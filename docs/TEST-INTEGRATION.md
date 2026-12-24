@@ -217,7 +217,7 @@ The list is strict:
 
 Fixing a divergence in `src/` therefore means deleting its entry. `skip` entries are not checked by a normal run; `SOCKETLESS_AUDIT_SKIPS=1` runs their files anyway and fails a file whose skipped tests now pass.
 
-`tests-integration/node-redis/socketless-parity.test.ts` complements this from the other side. It runs on the TCP backends (`mock`, `real`) and compares the socketless clients' decoded replies with real node-redis's, for `createNodeRedisMock()` (standalone and `NodeRedisMockCluster`) and `createInMemoryRedis()`, at RESP2 and RESP3. On `real`, real Redis plus real node-redis is the oracle. `socketless-parity-multi.test.ts` next to it does the same for the facade's `multi()` pipelines and RESP3 doubles.
+`tests-integration/node-redis/socketless-parity.test.ts` complements this from the other side. It runs on the TCP backends (`mock`, `real`) and compares the socketless clients' decoded replies with real node-redis's, for `createNodeRedisMock()` (standalone and `NodeRedisMockCluster`) and `createInMemoryRedis()`, at RESP2 and RESP3. On `real`, real Redis plus real node-redis is the oracle. `socketless-parity-multi.test.ts` next to it does the same for the facade's `multi()` pipelines and RESP3 doubles. `socketless-parity-cluster-multi.test.ts` does it for the node a cluster's `multi()` runs on.
 
 It also compares the defaults: a `createNodeRedisMock()` with no `RESP` option against a `createClient()` with none, which both negotiate RESP3, and the `resp=` that `CLIENT LIST` reports for each one's subscriber connection. The facade runs pub/sub on a dedicated session that takes the client's protocol. Its `(message, channel)` listener API hides the frame shape, so that `resp=` is how the suite observes it.
 

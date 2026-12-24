@@ -57,7 +57,7 @@ describe('node-redis cluster mock: a node closes the connection', () => {
         }
         assert.strictEqual(await cluster.get('a'), '1')
         await assert.rejects(
-          cluster.multi().set('a', '2').addCommand(command).exec(),
+          cluster.multi().set('a', '2').addCommand('a', false, command).exec(),
           SocketClosedUnexpectedlyError,
         )
         assert.strictEqual(await cluster.get('a'), '1')
