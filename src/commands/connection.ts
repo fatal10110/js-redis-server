@@ -1898,6 +1898,13 @@ export const shutdownCommand = defineCommand({
   keys: () => [],
   execute: (args, ctx) => {
     const options = parseShutdownOptions(args.args, ctx)
+    // On a cluster node FAILOVER never answers an error of its own. The
+    // takeover by a replica is not modelled, as the node stays up.
+    if (options.has('failover') && !ctx.server.clusterEnabled) {
+      throw new RedisCommandError(
+        'SHUTDOWN FAILOVER is only supported in cluster mode.',
+      )
+    }
     if (options.has('abort')) {
       throw new RedisCommandError('No shutdown in progress.')
     }
@@ -1908,7 +1915,8 @@ export const shutdownCommand = defineCommand({
       options.has('safe') &&
       !options.has('force') &&
       ctx.server.clusterEnabled &&
-      ctx.nodeRole !== 'replica'
+      ctx.nodeRole !== 'replica' &&
+      ctx.server.clusterNode?.slots.length !== 0
     ) {
       throw new RedisCommandError('Errors trying to SHUTDOWN. Check logs.')
     }
@@ -1917,7 +1925,8 @@ export const shutdownCommand = defineCommand({
   },
 })
 
-type ShutdownOption = 'nosave' | 'save' | 'now' | 'force' | 'abort' | 'safe'
+type ShutdownOption =
+  'nosave' | 'save' | 'now' | 'force' | 'abort' | 'safe' | 'failover'
 
 /**
  * Redis 6.2 takes a single SAVE or NOSAVE; from 7.0 the options are flags, in
@@ -1949,6 +1958,11 @@ function parseShutdownOptions(
         break
       case 'safe':
         if (!profile.has('shutdown.safe')) {
+          throw errors.syntax()
+        }
+        break
+      case 'failover':
+        if (!profile.has('shutdown.failover')) {
           throw errors.syntax()
         }
         break
