@@ -35,6 +35,7 @@ import {
   convertToIntsetIfPossible,
   type SetEncodingRules,
 } from '../state/set-encoding'
+import { replicaValueOf, type ReplicaContext } from '../state/replica-replay'
 import { configuredEncodingLimits } from './config'
 
 // ---------------------------------------------------------------------------
@@ -52,6 +53,16 @@ export function setEncodingRules(server: RedisServerState): SetEncodingRules {
   }
 }
 
+type SetReader = (key: Buffer) => StoredView<RedisSetData> | null
+
+/** Reads the replica's own sets, for a STORE command it runs again. */
+function replicaSets(replica: ReplicaContext, db: RedisDatabase): SetReader {
+  return key => {
+    const value = replicaValueOf(replica, db.id, key)
+    return value?.type === 'set' ? value : null
+  }
+}
+
 /**
  * `sinterGenericCommand()`'s walk: the sets sorted smallest first (a stable
  * sort, so equal sizes keep argument order), and the members of the smallest
@@ -60,11 +71,11 @@ export function setEncodingRules(server: RedisServerState): SetEncodingRules {
  * every key's type is checked before it.
  */
 function intersectInOrder(
-  db: RedisDatabase,
+  readSet: SetReader,
   keys: Buffer[],
   limit = Infinity,
 ): Buffer[] | null {
-  const sets = keys.map(key => db.readSet(key))
+  const sets = keys.map(readSet)
   const present: StoredView<RedisSetData>[] = []
   for (const set of sets) {
     if (!set) return null
@@ -97,15 +108,22 @@ function unionOrDiff(
   op: 'union' | 'diff',
   store: boolean,
 ): RedisSetData {
-  const { db } = ctx
-  const rules = setEncodingRules(ctx.server)
-  const sets = keys.map(key => db.readSet(key)) // WRONGTYPE for every key first
+  const sets = keys.map(key => ctx.db.readSet(key)) // WRONGTYPE for every key first
   const hashtable =
     !store &&
     ctx.server.profile.has('set.union-diff-hashtable') &&
     sets.some(set => !!set && !set.intset)
   const result = createSetData({ intset: !hashtable })
+  return fillUnionOrDiff(result, sets, keys, op, setEncodingRules(ctx.server))
+}
 
+function fillUnionOrDiff(
+  result: RedisSetData,
+  sets: readonly (StoredView<RedisSetData> | null)[],
+  keys: readonly Buffer[],
+  op: 'union' | 'diff',
+  rules: SetEncodingRules,
+): RedisSetData {
   if (op === 'union') {
     for (const set of sets) {
       if (!set) continue
@@ -155,10 +173,33 @@ function unionOrDiff(
   return result
 }
 
+/** SUNIONSTORE / SDIFFSTORE. A replica runs it on its own sets. */
+function storeUnionOrDiff(
+  ctx: { db: RedisDatabase; server: RedisServerState },
+  destKey: Buffer,
+  keys: Buffer[],
+  op: 'union' | 'diff',
+): number {
+  return storeSetResult(
+    ctx.db,
+    destKey,
+    unionOrDiff(ctx, keys, op, true),
+    replica =>
+      fillUnionOrDiff(
+        createSetData({ intset: true }),
+        keys.map(replicaSets(replica, ctx.db)),
+        keys,
+        op,
+        replica.encodingRules().set,
+      ),
+  )
+}
+
 function storeSetResult(
   db: RedisDatabase,
   destKey: Buffer,
   result: RedisSetData,
+  onReplica: (replica: ReplicaContext) => RedisSetData,
 ): number {
   if (result.members.size === 0) {
     db.delete(destKey)
@@ -166,7 +207,7 @@ function storeSetResult(
   }
   // One write replacing whatever the destination held, like real Redis's
   // setKey(): any type, its TTL cleared, a single `<command>store` event.
-  db.set(destKey, result)
+  db.set(destKey, result, { onReplica })
   return result.members.size
 }
 
@@ -482,7 +523,8 @@ export const sinterCommand = defineCommand({
   schema: t.object({ keys: t.variadic(t.key(), { min: 1 }) }),
   flags: ['readonly'],
   keys: args => args.keys,
-  execute: (args, ctx) => intersection(intersectInOrder(ctx.db, args.keys)),
+  execute: (args, ctx) =>
+    intersection(intersectInOrder(key => ctx.db.readSet(key), args.keys)),
 })
 
 // ---------------------------------------------------------------------------
@@ -499,7 +541,10 @@ export const sintercardCommand = defineCommand({
   execute: (args, ctx) => {
     // LIMIT 0 is no limit.
     const limit = args.limit || undefined
-    return integer(intersectInOrder(ctx.db, args.keys, limit)?.length ?? 0)
+    return integer(
+      intersectInOrder(key => ctx.db.readSet(key), args.keys, limit)?.length ??
+        0,
+    )
   },
 })
 
@@ -575,8 +620,7 @@ export const sdiffstoreCommand = defineCommand({
   flags: ['write', 'denyoom'],
   keys: args => [args.destination, ...args.keys],
   execute: (args, ctx) => {
-    const diff = unionOrDiff(ctx, args.keys, 'diff', true)
-    return integer(storeSetResult(ctx.db, args.destination, diff))
+    return integer(storeUnionOrDiff(ctx, args.destination, args.keys, 'diff'))
   },
 })
 
@@ -595,13 +639,24 @@ export const sinterstoreCommand = defineCommand({
   execute: (args, ctx) => {
     // The members arrive in the smallest set's order. A result made only of
     // integers is then stored as an intset, sorted (`maybeConvertToIntset`).
-    const rules = setEncodingRules(ctx.server)
-    const inter = createSetData()
-    for (const member of intersectInOrder(ctx.db, args.keys) ?? []) {
-      addSetMember(inter, member, rules)
+    const { db } = ctx
+    const intersect = (readSet: SetReader, rules: SetEncodingRules) => {
+      const inter = createSetData()
+      for (const member of intersectInOrder(readSet, args.keys) ?? []) {
+        addSetMember(inter, member, rules)
+      }
+      convertToIntsetIfPossible(inter, rules)
+      return inter
     }
-    convertToIntsetIfPossible(inter, rules)
-    return integer(storeSetResult(ctx.db, args.destination, inter))
+    return integer(
+      storeSetResult(
+        db,
+        args.destination,
+        intersect(key => db.readSet(key), setEncodingRules(ctx.server)),
+        replica =>
+          intersect(replicaSets(replica, db), replica.encodingRules().set),
+      ),
+    )
   },
 })
 
@@ -618,8 +673,7 @@ export const sunionstoreCommand = defineCommand({
   flags: ['write', 'denyoom'],
   keys: args => [args.destination, ...args.keys],
   execute: (args, ctx) => {
-    const union = unionOrDiff(ctx, args.keys, 'union', true)
-    return integer(storeSetResult(ctx.db, args.destination, union))
+    return integer(storeUnionOrDiff(ctx, args.destination, args.keys, 'union'))
   },
 })
 

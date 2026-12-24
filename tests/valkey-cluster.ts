@@ -4,6 +4,7 @@ import {
   type RedisResult,
 } from '../src/internal'
 import { buildClusterNodes } from '../src/cluster'
+import type { ServerClock } from '../src/core/clock'
 import type { CompatibilitySpec } from '../src/core/compatibility/profile'
 
 /** Seeds the node ids, so that {@link masterIds} are known ahead. */
@@ -20,6 +21,9 @@ export function createByteCluster(
     replicasPerMaster?: number
     databasesPerNode?: number
     randomSeed?: number
+    replicaUpdateDelayMs?: number
+    enableDebugCommand?: 'yes'
+    clock?: ServerClock
   } = {},
 ) {
   const { nodes, topology, replicationLinks } = buildClusterNodes({

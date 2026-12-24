@@ -19,7 +19,7 @@ import {
   parseLexBoundArg,
 } from './lex'
 import { storedZsetByInsertion } from '../../state/zset-encoding'
-import { getSortedMembers, zsetEncodingRules } from './helpers'
+import { getSortedMembers, storeZset } from './helpers'
 import { membersInScoreRange, parseScoreBoundArg } from './score'
 
 // Modern ZRANGE (Redis 6.2+):
@@ -286,13 +286,12 @@ export const zrangestoreCommand = defineCommand({
     // a single `zrangestore`, not `del` followed by it. The members go in
     // one by one, as zsetAdd() would (#512). Only the rank form tells
     // zsetTypeCreate() its length.
-    const zset = storedZsetByInsertion(
-      Array.from(buildStoredMembers(entries).values()),
-      zsetEncodingRules(ctx.server),
-      args.by === 'index' ? entries.length : null,
+    const members = Array.from(buildStoredMembers(entries).values())
+    const length = args.by === 'index' ? entries.length : null
+    storeZset(ctx.db, ctx.server, args.destination, rules =>
+      storedZsetByInsertion(members, rules, length),
     )
-    ctx.db.set(args.destination, zset)
-    return integer(zset.members.size)
+    return integer(members.length)
   },
 })
 

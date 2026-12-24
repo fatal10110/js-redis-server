@@ -25,8 +25,7 @@ import {
   parseInt64InRange,
   scorePairs,
 } from '../helpers'
-import { storedZsetConvertedIfFits } from '../../state/zset-encoding'
-import { getSortedMembers, zsetEncodingRules } from './helpers'
+import { getSortedMembers, storeZsetMembers } from './helpers'
 
 // ZUNIONSTORE/ZINTERSTORE/ZUNION/ZINTER/ZDIFF/ZDIFFSTORE/ZINTERCARD.
 // Source keys may be sorted sets OR plain sets (a set is treated as a zset with
@@ -206,13 +205,7 @@ function storeResult(
     ctx.db.delete(destination)
     return 0
   }
-  // One write replacing whatever the destination held, like real Redis's
-  // setKey(): any type, its TTL cleared, a single `<command>store` event.
-  // The result is a listpack again when it fits (#512).
-  ctx.db.set(
-    destination,
-    storedZsetConvertedIfFits(members, zsetEncodingRules(ctx.server)),
-  )
+  storeZsetMembers(ctx.db, ctx.server, destination, members)
   return members.size
 }
 

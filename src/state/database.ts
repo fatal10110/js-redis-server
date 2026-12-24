@@ -32,8 +32,16 @@ import { ServerClock } from '../core/clock'
 import { addInt64, type Int64 } from '../core/int64'
 import { RandomSource } from '../core/random-source'
 import { WrongTypeRedisError } from '../core/redis-error'
+import { deleteHashField } from './hash-encoding'
 import { accessed, newKeyAccess, type KeyAccess } from './key-access'
 import { KeySignals, type KeySwap } from './key-signals'
+import {
+  elementCount,
+  hasLimitedEncoding,
+  type ReplayStep,
+  type ReplicaContext,
+  type ReplicaReplay,
+} from './replica-replay'
 import { embedsWithKey, hasExpireRoom, stringEncoding } from './string-encoding'
 import {
   TrackedHashData,
@@ -318,7 +326,11 @@ export class RedisDatabase {
       this.emitPropagate(entry)
       return
     }
-    this.emitWrite(entry, options?.replicaEvents, isEmptyHash(overwritten))
+    this.emitWrite(entry, {
+      replicaEvents: options?.replicaEvents,
+      wasEmptyHash: isEmptyHash(overwritten),
+      replay: options?.onReplica && { kind: 'store', value: options.onReplica },
+    })
     // No liveness check: a deadline already past is still announced, then
     // the key expires on its next access, exactly as in real Redis.
     if (options?.expireEvent && !options.keepTtl && expiresAt !== undefined) {
@@ -367,8 +379,11 @@ export class RedisDatabase {
    * is published only when its command is propagated, with that command's first
    * event ({@link RedisMutationEvent.missedKeys}). Like the master's link of a
    * real replica, it sees keys past their deadline.
+   *
+   * @param replica the server of this database, whose own limits decide how a
+   *   value is encoded.
    */
-  applyReplicated(event: RedisMutationEvent): void {
+  applyReplicated(event: RedisMutationEvent, replica: ReplicaContext): void {
     if (event.unpropagated) return
     for (const key of event.missedKeys ?? []) {
       this.mutations.emit({ type: 'keymiss', database: this.id, key })
@@ -388,7 +403,11 @@ export class RedisDatabase {
     switch (event.type) {
       case 'write':
       case 'propagate': {
-        const { type, value, valueType, expiresAt } = event
+        const { type, valueType, expiresAt } = event
+        const value =
+          (type === 'write' &&
+            replayedValue(event, existing?.value, replica)) ||
+          event.value
         dropUnpropagated(value)
         this.store({
           key,
@@ -424,6 +443,7 @@ export class RedisDatabase {
         return
       case 'delete':
       case 'evict':
+        replica.lastDeleted = existing?.value
         if (!existing) return
         this.entries.delete(keyId(key))
         this.mutations.emit({
@@ -544,8 +564,9 @@ export class RedisDatabase {
   takeOver(
     { key, value, expiresAt }: KeyspaceEntry,
     [first, ...rest]: readonly string[],
+    options: Pick<SetOptions, 'onReplica'>,
   ): void {
-    this.withOrigin(first).set(key, value)
+    this.withOrigin(first).set(key, value, options)
     for (const event of rest) {
       this.withOrigin(event).emit({
         type: 'notify',
@@ -683,11 +704,13 @@ export class RedisDatabase {
       access: newKeyAccess(this.clock.now()),
     }
     const wasEmptyHash = isEmptyHash(existing)
+    const from = elementCount(entry.value)
 
     let dirty = false
     let committed = false
     let propagated = false
     let replicaEvents: string[] | undefined
+    const steps: ReplayStep[] = []
     const tracker: KeyspaceMutationTracker = {
       markChanged: () => {
         dirty = true
@@ -700,6 +723,9 @@ export class RedisDatabase {
       },
       announceOnReplica: (...events) => {
         replicaEvents = [...(replicaEvents ?? []), ...events]
+      },
+      record: step => {
+        steps.push(step)
       },
     }
 
@@ -742,7 +768,11 @@ export class RedisDatabase {
       this.announceNew(entry.key)
     }
     if (dirty || !existing) {
-      this.emitWrite(entry, replicaEvents, wasEmptyHash)
+      this.emitWrite(entry, {
+        replicaEvents,
+        wasEmptyHash,
+        replay: { kind: 'update', from, steps },
+      })
     } else {
       // Announced in place: the replica still needs the new value.
       this.emitNotify(entry, replicaEvents)
@@ -819,6 +849,7 @@ export class RedisDatabase {
           markCommitted: ignore,
           markPropagated: ignore,
           announceOnReplica: ignore,
+          record: ignore,
         },
         this.clock,
       ),
@@ -962,6 +993,9 @@ export class RedisDatabase {
       (hash, tracker) => {
         for (const fieldId of expired) {
           hash.fields.delete(fieldId)
+          tracker.record(value =>
+            deleteHashField(value as RedisHashData, fieldId),
+          )
         }
         tracker.markChanged()
         const deletions = this.expiresFieldsAtOnce ? 1 : expired.length
@@ -1030,12 +1064,20 @@ export class RedisDatabase {
     this.isReplica = false
   }
 
-  flush(): void {
+  /** `endsFlushall`: see {@link RedisMutationEvent}. */
+  flush(endsFlushall = false): void {
     const flushed = new Set(this.entries.keys())
     this.entries.clear()
     this.hashFieldExpiry.clear()
     delete this.keyExpiry.due
-    this.emit({ type: 'flush', database: this.id }, flushed)
+    this.emit(
+      {
+        type: 'flush',
+        database: this.id,
+        ...(endsFlushall && { endsFlushall }),
+      },
+      flushed,
+    )
   }
 
   /**
@@ -1376,8 +1418,15 @@ export class RedisDatabase {
 
   private emitWrite(
     entry: KeyspaceEntry,
-    replicaEvents?: readonly string[],
-    wasEmptyHash = false,
+    {
+      replicaEvents,
+      wasEmptyHash,
+      replay,
+    }: {
+      replicaEvents?: readonly string[]
+      wasEmptyHash?: boolean
+      replay?: ReplicaReplay
+    } = {},
   ): void {
     this.emit({
       type: 'write',
@@ -1388,6 +1437,7 @@ export class RedisDatabase {
       expiresAt: entry.expiresAt,
       ...(replicaEvents && { replicaEvents }),
       ...(wasEmptyHash && { wasEmptyHash }),
+      ...(replay && { replay }),
     })
   }
 
@@ -1497,6 +1547,49 @@ function isPastDeadline(entry: KeyspaceEntry, now: number): boolean {
 // See `RedisDatabase.addEmptyHash`.
 function isEmptyHash(entry: KeyspaceEntry | null | undefined): boolean {
   return entry?.value.type === 'hash' && isEmptyCollection(entry.value)
+}
+
+/**
+ * The value a replica holding `current` makes of a write itself. Undefined
+ * where no limit decides the encoding, or where the replica does not have what
+ * the write goes by: it then takes the master's value.
+ */
+function replayedValue(
+  { replay, valueType }: Extract<RedisMutationEvent, { type: 'write' }>,
+  current: RedisDataValue | undefined,
+  replica: ReplicaContext,
+): RedisDataValue | undefined {
+  if (!replay || !hasLimitedEncoding(valueType)) return undefined
+  if (replay.kind === 'store') {
+    const value = replay.value(replica)
+    if (value?.type !== valueType || isEmptyCollection(value)) return undefined
+    return cloneRedisDataValue(value)
+  }
+
+  const value = replay.from === 0 ? createCollection(valueType) : current
+  if (value?.type !== valueType || elementCount(value) !== replay.from) {
+    return undefined
+  }
+  const rules = replica.encodingRules()
+  for (const step of replay.steps) step(value, rules)
+  return value
+}
+
+function createCollection(
+  type: RedisDataValue['type'],
+): RedisDataValue | undefined {
+  switch (type) {
+    case 'hash':
+      return createHashData()
+    case 'list':
+      return createListData()
+    case 'set':
+      return createSetData()
+    case 'zset':
+      return createSortedSetData()
+    default:
+      return undefined
+  }
 }
 
 // A collection-typed value is "empty" when it holds no elements; a change that

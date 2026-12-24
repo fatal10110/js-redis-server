@@ -601,7 +601,16 @@ master propagated, so where that is another one (`INCRBYFLOAT` as `SET`, `SPOP`
 as `SREM`s) the event carries `replicaEvents` (`announceOnReplica` in an
 `update*` mutator); an expiry becomes a `del`. The first event of a command
 that is propagated as it is carries `missedKeys`, the read lookups the replica
-misses too (`keymiss`). An `unpropagated` event is not replicated at all. The
+misses too (`keymiss`). An `unpropagated` event is not replicated at all.
+A real replica also encodes a value by its own CONFIG limits and by what the
+value went through there, so a hash, list, set or zset write carries `replay`
+([`src/state/replica-replay.ts`](../src/state/replica-replay.ts)): the steps an
+`update*` mutator recorded, which the replica repeats on its own value, or the
+`onReplica` function of a `set()`, which builds the value under the replica's
+rules (#930). A `Tracked*` method that changes such a value has to record its
+step. A full resync passes the values through the RDB format instead. The last
+`flush` of a `FLUSHALL` is marked `endsFlushall`, on which a replica with save
+points saves (#906). The
 [`KeyspaceNotifier`](../src/state/keyspace-notifier.ts) subscribes to this
 bus and republishes mutations as Redis keyspace/keyevent notifications through
 the `RedisPubSubBroker` when `notify-keyspace-events` is enabled. Lifecycle

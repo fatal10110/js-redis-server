@@ -12,10 +12,8 @@ import { prepareHashForAdd, writeHashField } from '../state/hash-encoding'
 import { prepareListForAdd, recordListPush } from '../state/list-encoding'
 import { addSetMember, prepareSetForAdd } from '../state/set-encoding'
 import { prepareZsetForAdd, writeZsetScore } from '../state/zset-encoding'
-import { hashEncodingRules } from './hashes'
-import { listEncodingRules } from './lists/helpers'
-import { setEncodingRules } from './sets'
-import { zsetEncodingRules } from './zsets/helpers'
+import type { EncodingRules } from '../state/replica-replay'
+import { encodingRules } from './encoding-rules'
 
 // How the target of CLUSTER MIGRATESLOTS gets a key: as the commands an AOF
 // rewrite writes for it (`rewriteObjectRio`, valkey@9.0.0 aof.c:1791-2281).
@@ -34,24 +32,32 @@ export function importKey(
   if (!entry || isEmptyCollection(entry.value)) {
     return
   }
-  const value = rebuild(cloneRedisDataValue(entry.value), target)
+  const source = cloneRedisDataValue(entry.value)
+  const rebuilt = (rules: EncodingRules) =>
+    rebuild(source, rules, target.clock.now())
+  const value = rebuilt(encodingRules(target))
   target.databases[index].takeOver(
     { key, value, expiresAt: entry.expiresAt },
     importEvents(value),
+    { onReplica: replica => rebuilt(replica.encodingRules()) },
   )
 }
 
-/** The value those commands make, encoded under the target's own limits. */
+/**
+ * The value those commands make, encoded under `limits` of the server that
+ * runs them: the target, or a replica of it.
+ */
 function rebuild(
   source: RedisDataValue,
-  target: RedisServerState,
+  limits: EncodingRules,
+  now: number,
 ): RedisDataValue {
   switch (source.type) {
     case 'string':
       return createStringData(source.value)
     case 'list': {
       const list = createListData()
-      const rules = listEncodingRules(target)
+      const rules = limits.list
       for (const values of perCommand(source.values)) {
         prepareListForAdd(list, values, rules)
         for (const value of values) {
@@ -63,7 +69,7 @@ function rebuild(
     }
     case 'set': {
       const set = createSetData()
-      const rules = setEncodingRules(target)
+      const rules = limits.set
       for (const members of perCommand([...source.members.values()])) {
         prepareSetForAdd(set, members[0], members.length, rules)
         for (const member of members) addSetMember(set, member, rules)
@@ -72,7 +78,7 @@ function rebuild(
     }
     case 'zset': {
       const zset = createSortedSetData()
-      const rules = zsetEncodingRules(target)
+      const rules = limits.zset
       for (const pairs of perCommand([...source.members.values()])) {
         prepareZsetForAdd(
           zset,
@@ -87,7 +93,7 @@ function rebuild(
     }
     case 'hash': {
       const hash = createHashData()
-      const rules = hashEncodingRules(target)
+      const rules = limits.hash
       const fields = [...source.fields.values()]
       // One HSETEX per field with a TTL, then the others.
       for (const field of fields) {
@@ -106,7 +112,7 @@ function rebuild(
     case 'stream':
       // XADDs leave no room of deleted entries in the nodes.
       delete source.nodes
-      renewConsumers(source, target.clock.now())
+      renewConsumers(source, now)
       return source
     case 'vectorset':
       // No Valkey has them.

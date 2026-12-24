@@ -137,6 +137,18 @@ export function placeHashField(
   }
 }
 
+/**
+ * HDEL and HGETDEL removing the field `id`: a listpackex is unregistered with
+ * its last field TTL.
+ */
+export function deleteHashField(hash: RedisHashData, id: string): void {
+  const expires = hash.fields.get(id)?.expiresAt !== undefined
+  hash.fields.delete(id)
+  if (expires && firstHashFieldExpiry(hash) === undefined) {
+    delete hash.minExpire
+  }
+}
+
 /** `listpackExGetMinExpire()`: a listpackex starts with its earliest TTL. */
 export function firstHashFieldExpiry(
   hash: StoredView<RedisHashData>,

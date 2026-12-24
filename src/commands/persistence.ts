@@ -5,7 +5,11 @@ import type { RedisExecutionContext } from '../core/redis-context'
 import { RedisCommandError, errors } from '../core/redis-error'
 import type { RedisServerState } from '../state'
 import { saveRdbFile, type RdbFile } from '../state/rdb/file'
-import { configuredEncodingLimits, configuredMaxMemory } from './config'
+import {
+  configuredEncodingLimits,
+  configuredMaxMemory,
+  hasSavePoints,
+} from './config'
 import { ok, simpleString } from './helpers'
 
 const SAVE_IN_PROGRESS = 'Background save already in progress'
@@ -17,6 +21,18 @@ export function currentRdbFile(server: RedisServerState): RdbFile {
     configuredEncodingLimits(server),
     configuredMaxMemory(server).policy,
   )
+}
+
+/**
+ * What FLUSHALL does once the databases are empty: it kills a running
+ * background save and, with `save` points, saves the emptied dataset
+ * (`flushAllDataAndResetRDB()`, redis@7.2.4 db.c:658-666, the same from 6.2 to
+ * Valkey 9.0). A replica does so too when its master replicates one.
+ */
+export function resetRdbFile(server: RedisServerState): void {
+  const { persistence } = server
+  persistence.killSave()
+  if (hasSavePoints(server)) persistence.saved(currentRdbFile(server))
 }
 
 export const saveCommand = defineCommand({
