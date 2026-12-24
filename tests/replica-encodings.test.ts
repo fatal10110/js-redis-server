@@ -369,6 +369,88 @@ describe('the encodings of a replica (#930)', () => {
       }
     })
 
+    test(`a full resync keeps the nodes of a list (${profile})`, async () => {
+      const shard = await openShard(profile, {})
+      try {
+        const long = 'x'.repeat(5000)
+        await shard.run([
+          `RPUSH _l a ${long} ${long} b`,
+          `LREM _l 0 ${long}`,
+          'RPUSH _m a b',
+        ])
+        const small: Expected = ['m', LIST, 'listpack/listpack']
+        // Two nodes of one element each.
+        await assertEncodings(shard, profile, [always('l', LIST), small])
+
+        for (const link of shard.replicationLinks) link.close()
+        for (const link of shard.replicationLinks) link.reopen()
+        await assertEncodings(shard, profile, [always('l', LIST), small])
+        assert.strictEqual(
+          await shard.replica('LRANGE {r}l 0 -1'),
+          '*2\r\n$1\r\na\r\n$1\r\nb\r\n',
+        )
+      } finally {
+        shard.close()
+      }
+    })
+
+    test(`the STORE commands take a score from the replica's sources (${profile})`, async () => {
+      const kept = '$2\r\n-0\r\n'
+      const listpack = profile === 'redis-6.2' ? kept : '$1\r\n0\r\n'
+      const stores = [
+        'ZUNIONSTORE _u 1 _a',
+        'ZINTERSTORE _i 1 _a',
+        'ZDIFFSTORE _d 1 _a',
+        'ZRANGESTORE _r _a 0 -1',
+        'ZRANGESTORE _s _a -inf +inf BYSCORE',
+        'ZRANGESTORE _l _a - + BYLEX',
+      ]
+      const limit =
+        profile === 'redis-6.2'
+          ? 'zset-max-ziplist-entries'
+          : 'zset-max-listpack-entries'
+      // The source is a skiplist on one node only. Every result is a skiplist,
+      // which keeps the score it was given.
+      for (const skiplistOn of ['master', 'replica'] as const) {
+        const shard = await openShard(profile, {})
+        try {
+          await shard[skiplistOn](`CONFIG SET ${limit} 0`)
+          await shard.run(['ZADD _a -0 m 1 n'])
+          await shard.master(`CONFIG SET ${limit} 0`)
+          await shard.replica(`CONFIG SET ${limit} 0`)
+          await shard.run(stores)
+          for (const key of 'auidrsl') {
+            for (const node of ['master', 'replica'] as const) {
+              assert.strictEqual(
+                await shard[node](`ZSCORE {r}${key} m`),
+                node === skiplistOn ? kept : listpack,
+                `${key} on the ${node}, skiplist on the ${skiplistOn}`,
+              )
+            }
+          }
+        } finally {
+          shard.close()
+        }
+      }
+    })
+
+    test(`-0 loaded into a listpack (${profile})`, async () => {
+      const shard = await openShard(profile, { master: true })
+      try {
+        // With a limit of 2, a skiplist on the master, but a listpack on the replica.
+        await shard.run(['ZADD _z 1 b 2 c -0 a'])
+        for (const link of shard.replicationLinks) link.close()
+        for (const link of shard.replicationLinks) link.reopen()
+        assert.strictEqual(await shard.master('ZSCORE {r}z a'), '$2\r\n-0\r\n')
+        assert.strictEqual(
+          await shard.replica('ZSCORE {r}z a'),
+          profile === 'redis-6.2' ? '$2\r\n-0\r\n' : '$1\r\n0\r\n',
+        )
+      } finally {
+        shard.close()
+      }
+    })
+
     test(`-0 is kept as the replica's encoding keeps it (${profile})`, async () => {
       const shard = await openShard(profile, { replica: true })
       try {

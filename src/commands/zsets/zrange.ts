@@ -19,6 +19,7 @@ import {
   parseLexBoundArg,
 } from './lex'
 import { storedZsetByInsertion } from '../../state/zset-encoding'
+import { replicaValueOf } from '../../state/replica-replay'
 import { getSortedMembers, storeZset } from './helpers'
 import { membersInScoreRange, parseScoreBoundArg } from './score'
 
@@ -204,15 +205,6 @@ function parseZrangeSelection(
   return zset => membersInLexRange(zset, min, max, args)
 }
 
-function selectZrangeMembers(
-  args: ZrangeSelectionArgs,
-  ctx: RedisExecutionContext,
-): RedisSortedSetMember[] {
-  const select = parseZrangeSelection(args, ctx)
-  const zset = ctx.db.readSortedSet(args.key)
-  return zset ? select(zset) : []
-}
-
 function buildStoredMembers(
   members: RedisSortedSetMember[],
 ): Map<string, RedisSortedSetMember> {
@@ -276,7 +268,9 @@ export const zrangestoreCommand = defineCommand({
   keys: args => [args.destination, args.key],
   checkBeforeLookup: parseZrangeSelection,
   execute: (args, ctx) => {
-    const entries = selectZrangeMembers(args, ctx)
+    const select = parseZrangeSelection(args, ctx)
+    const source = ctx.db.readSortedSet(args.key)
+    const entries = source ? select(source) : []
     if (entries.length === 0) {
       ctx.db.delete(args.destination)
       return integer(0)
@@ -286,12 +280,16 @@ export const zrangestoreCommand = defineCommand({
     // a single `zrangestore`, not `del` followed by it. The members go in
     // one by one, as zsetAdd() would (#512). Only the rank form tells
     // zsetTypeCreate() its length.
-    const members = Array.from(buildStoredMembers(entries).values())
-    const length = args.by === 'index' ? entries.length : null
-    storeZset(ctx.db, ctx.server, args.destination, rules =>
-      storedZsetByInsertion(members, rules, length),
-    )
-    return integer(members.length)
+    storeZset(ctx.db, ctx.server, args.destination, (rules, replica) => {
+      const own = replica && replicaValueOf(replica, ctx.db.id, args.key)
+      const range = own?.type === 'zset' ? select(own) : entries
+      return storedZsetByInsertion(
+        Array.from(buildStoredMembers(range).values()),
+        rules,
+        args.by === 'index' ? range.length : null,
+      )
+    })
+    return integer(entries.length)
   },
 })
 
