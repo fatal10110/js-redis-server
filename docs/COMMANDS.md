@@ -49,6 +49,7 @@ shapes; see the gate matrix in [Compatibility Profiles](API.md#compatibility-pro
 - [x] `CLIENT SETNAME connection-name` - Set the connection name; empty clears it, and non-empty names must contain only printable non-space ASCII bytes
 - [x] `CLIENT SETINFO LIB-NAME|LIB-VER value` - Record client library metadata; empty clears it, and a value must contain only printable non-space ASCII bytes. Redis 7.2+ / Valkey 7.2+
 - [x] `CLIENT CAPA capability [capability ...]` - Valkey 8.0+: declare what the client supports. `redirect` shows as `capa=r` from Valkey 8.1; any other name is ignored. Divergence: a real standalone replica answers such a client's reads (without `READONLY`) and writes with `-REDIRECT host:port`; this server never becomes a replica (see `REPLICAOF`), so nothing is redirected
+- [x] `CLIENT IMPORT-SOURCE ON|OFF` - Valkey 8.1+. There is no `import-mode` config, so the server is never in import mode: `OFF` answers `OK`, anything else `ERR Server is not in import mode`
 - [x] `CLIENT ID` - Return the connection's ID
 - [x] `CLIENT INFO` - Return a single `key=value` line for the current connection
 - [x] `CLIENT LIST [TYPE type | ID client-id [client-id ...]]` - Return one `key=value` line per active client connected to the current server node, or per client of that type or with those ids. From Valkey 8.1 (`valkey-9.0` profile) it takes the `CLIENT KILL` filters below instead, combined, with `SKIPME` off by default
@@ -820,6 +821,10 @@ Known differences from Redis:
 - [x] `CLUSTER MYSHARDID` - Redis 7.2+, Valkey. The ID of the node's shard, the same on a master and its replicas; `REPLICATE NO ONE` gives the replica a new one
 - [x] `READONLY` - Allow read-only commands against a direct replica connection for slots served by its master
 - [x] `READWRITE` - Disable replica read mode on the current connection
+- [x] `CLUSTER REPLICAS node-id` / `SLAVES node-id` - The `CLUSTER NODES` lines of a master's replicas
+- [x] `CLUSTER COUNT-FAILURE-REPORTS node-id` - Always 0: no node of the mock is reported as failing
+- [x] `CLUSTER LINKS` - Redis 7.0+, Valkey. A `to` and a `from` link per other node. The mock has no cluster bus, so they never change: created when the node started, idle, with empty buffers
+- [x] `CLUSTER HELP` - The real text of the version, subcommands that are not implemented here included
 - [x] `CLUSTER KEYSLOT key` / `COUNTKEYSINSLOT slot` / `GETKEYSINSLOT slot count` - The slot of a key; the node's own keys in a slot (any node answers, owner or not), in the selected database
 - [x] `CLUSTER SETSLOT slot IMPORTING node-id | MIGRATING node-id | NODE node-id | STABLE` - Reshard a slot by hand, as `redis-cli --cluster reshard` does. IMPORTING / MIGRATING are the node's own state, shown on its own `CLUSTER NODES` line (`[slot-<-id]`, `[slot->-id]`); NODE moves the slot for every node at once (the mock has no gossip), refused on the old owner while it still holds keys of the slot. Told to another node, it makes the old owner delete those keys, as a real one does once gossip tells it (on its replicas too, from 7.2). The old owner then answers `MOVED` to its clients blocked on a key of the slot, and unsubscribes the slot's shard subscribers with a `sunsubscribe` push. Valkey 8.0+ also takes `TIMEOUT milliseconds` after the action, which is validated and has no effect (a slot moves at once), and ignores other arguments there. A master that gives away its last slot stays a master, where a real one becomes a replica of the new owner
 - [x] `CLUSTER SLOT-STATS SLOTSRANGE start end | ORDERBY metric [LIMIT n] [ASC|DESC]` - Valkey 8.0+. The key count of each slot of the node's shard, and with `CONFIG SET cluster-slot-stats-enabled yes` its `cpu-usec`, `network-bytes-in` and `network-bytes-out`, counted per command as Valkey does (EXEC, scripts, blocked commands, inline requests, shard messages and the other pushes a client gets included; `valkey-8.0` leaves out the header of a reply whose length the server fills in last, as of `SMEMBERS`, `ZRANGEBYSCORE`, `XRANGE`, `XREAD` or a script's table). Not counted: the replication stream (a master's bytes out, a replica's bytes in), because the mock replicates changes and not the commands a real master sends (`INCRBYFLOAT` goes out as `SET ... KEEPTTL`, `EXPIRE` as `PEXPIREAT`). On `valkey-8.0` a command without a key that is queued next to a keyed one (`COMMAND`, `ACL GETUSER`, `LATENCY`, `PUBSUB CHANNELS`, `CLUSTER SHARDS`, ...; not `KEYS`) counts that header too
@@ -857,9 +862,8 @@ exceptions:
 
 - [ ] `CLUSTER MEET` / `FORGET` / `REPLICATE node-id` / `SAVECONFIG`
 - [ ] `CLUSTER ADDSLOTS` / `DELSLOTS` / `FLUSHSLOTS`
-- [ ] `CLUSTER BUMPEPOCH` / `RESET` / `FAILOVER`
+- [ ] `CLUSTER BUMPEPOCH` / `SET-CONFIG-EPOCH` / `RESET` / `FAILOVER`
 - [ ] `CLUSTER SYNCSLOTS` (Valkey 9.0+, internal: what the nodes of a slot migration send each other)
-- [ ] `CLUSTER LINKS` / `REPLICAS` / `SLAVES` / `COUNT-FAILURE-REPORTS` / `SET-CONFIG-EPOCH`
 
 ## 14. Pub/Sub Commands
 
