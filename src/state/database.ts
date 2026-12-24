@@ -23,6 +23,7 @@ import {
   SetOptions,
 } from './keyspace'
 import {
+  type InvalidationPoint,
   RedisMutationBus,
   type RedisMutationEvent,
   RedisMutationListener,
@@ -42,6 +43,7 @@ import {
   type ReplicaContext,
   type ReplicaReplay,
 } from './replica-replay'
+import type { SignalOrder } from './signal-order'
 import { embedsWithKey, hasExpireRoom, stringEncoding } from './string-encoding'
 import {
   TrackedHashData,
@@ -88,6 +90,11 @@ export class RedisDatabase {
    * {@link unpropagated} view.
    */
   readonly originUnpropagated: boolean = false
+  /**
+   * Where this handle's changes are signalled as modified, when not where
+   * {@link signalOrders} has its event; set only on a {@link signalling} view.
+   */
+  readonly originSignal: SignalOrder | undefined = undefined
   /**
    * The running EXEC whose queue holds the string this handle's command
    * stores ({@link RedisStringData.heldBy}); set only on a {@link withOrigin}
@@ -139,6 +146,8 @@ export class RedisDatabase {
   private readonly expiresFieldsAtOnce: boolean
   /** Whether a string shares its object with its key (`embedsWithKey()`). */
   private readonly embedsKeys: boolean
+  /** `signalOrders()` of the profile; an event it lacks is signalled first. */
+  private readonly signalOrders: ReadonlyMap<string, SignalOrder>
 
   /** The server's clock, which every deadline here is read against. */
   readonly clock: ServerClock
@@ -152,6 +161,7 @@ export class RedisDatabase {
       replica?: boolean
       expiresFieldsAtOnce?: boolean
       embedsKeys?: boolean
+      signalOrders?: ReadonlyMap<string, SignalOrder>
       random?: RandomSource
     } = {},
   ) {
@@ -160,6 +170,7 @@ export class RedisDatabase {
     this.isReplica = options.replica ?? false
     this.expiresFieldsAtOnce = options.expiresFieldsAtOnce ?? false
     this.embedsKeys = options.embedsKeys ?? false
+    this.signalOrders = options.signalOrders ?? new Map()
   }
 
   /**
@@ -203,6 +214,7 @@ export class RedisDatabase {
         enumerable: true,
       },
       originUnpropagated: { value: false, enumerable: true },
+      originSignal: { value: undefined, enumerable: true },
       originTransaction: {
         value: byName ? this.originTransaction : transaction,
         enumerable: true,
@@ -221,6 +233,25 @@ export class RedisDatabase {
     return Object.create(this, {
       originUnpropagated: { value: true, enumerable: true },
     }) as RedisDatabase
+  }
+
+  /**
+   * This handle for writes that real Redis signals as modified in another
+   * `order` than other writes published under the same event name.
+   */
+  signalling(order: SignalOrder): RedisDatabase {
+    return Object.create(this, {
+      originSignal: { value: order, enumerable: true },
+    }) as RedisDatabase
+  }
+
+  /**
+   * Signal `key` as modified to client-side caching alone, where real Redis
+   * does so apart from the events of the change; the invalidation of a later
+   * event of the same command then finds no client left to tell.
+   */
+  signalTracking(key: Buffer): void {
+    this.emit({ type: 'signal', database: this.id, key: Buffer.from(key) })
   }
 
   /**
@@ -422,7 +453,12 @@ export class RedisDatabase {
           this.mutations.emit({ type: 'new', ...base })
         }
         if (type === 'write') {
-          this.mutations.emit({ type, ...change, ...origins.shift() })
+          this.mutations.emit({
+            type,
+            ...change,
+            ...origins.shift(),
+            ...(!event.replicaEvents && signalOf(event)),
+          })
         } else if (!event.replicaEvents) {
           return
         }
@@ -431,15 +467,25 @@ export class RedisDatabase {
         }
         return
       }
-      case 'notify':
-        for (const origin of origins) {
+      case 'notify': {
+        // The commands of `replicaEvents` (SREM, HDEL) signal the key first.
+        const signal: Pick<RedisMutationEvent, 'signal'> =
+          event.signal && event.replicaEvents
+            ? { signal: 'before' }
+            : signalOf(event)
+        for (const [index, origin] of origins.entries()) {
           this.mutations.emit({
             type: 'notify',
             ...base,
             valueType: event.valueType,
             ...origin,
+            ...(index === 0 && signal),
           })
         }
+        return
+      }
+      case 'signal':
+        this.mutations.emit({ type: 'signal', ...base })
         return
       case 'delete':
       case 'evict':
@@ -452,7 +498,10 @@ export class RedisDatabase {
           // An expired key's deletion is no command's own, and one with
           // `replicaEvents` is announced as DEL here ({@link handOver}).
           ...(event.type === 'delete' &&
-            !event.replicaEvents && { notification: event.notification }),
+            !event.replicaEvents && {
+              notification: event.notification,
+              ...signalOf(event),
+            }),
         })
         return
       case 'expire':
@@ -743,15 +792,20 @@ export class RedisDatabase {
     // Centralized "delete the key when its collection is empty" rule, so each
     // command no longer has to remember to clean up emptied hashes/lists/etc.
     // Like real Redis, the removal itself (hdel, lpop, ...) is announced first,
-    // then `del`; the `delete` alone is the modified-key signal.
+    // then `del`; the `delete` alone is the modified-key signal, except to
+    // client-side caching, which hears of it where `signalOrder()` says.
     if (isEmptyCollection(entry.value)) {
       if (existing) {
+        const order = this.signalOrder()
         this.entries.delete(id)
-        this.emitNotify(entry, replicaEvents)
+        this.emitNotify(entry, replicaEvents, EMPTYING_SIGNAL[order])
         this.emit({
           type: 'delete',
           database: this.id,
           key: entry.key,
+          ...(order === 'last' && { signal: 'after' }),
+          // Announced as DEL there, like the commands of `replicaEvents`.
+          ...(replicaEvents && { replicaEvents: ['del'] }),
         })
       }
       return result
@@ -986,11 +1040,9 @@ export class RedisDatabase {
       return
     }
 
-    this.withOrigin('hexpired').update(
-      key,
-      'hash',
-      createHashData,
-      (hash, tracker) => {
+    this.withOrigin('hexpired')
+      .signalling('last')
+      .update(key, 'hash', createHashData, (hash, tracker) => {
         for (const fieldId of expired) {
           hash.fields.delete(fieldId)
           tracker.record(value =>
@@ -1000,8 +1052,7 @@ export class RedisDatabase {
         tracker.markChanged()
         const deletions = this.expiresFieldsAtOnce ? 1 : expired.length
         tracker.announceOnReplica(...Array<string>(deletions).fill('hdel'))
-      },
-    )
+      })
   }
 
   // Whether a field of the hash may be expired; false means none is.
@@ -1442,6 +1493,7 @@ export class RedisDatabase {
       replay?: ReplicaReplay
     } = {},
   ): void {
+    const signal = WRITE_SIGNAL[this.signalOrder()]
     this.emit({
       type: 'write',
       database: this.id,
@@ -1452,7 +1504,14 @@ export class RedisDatabase {
       ...(replicaEvents && { replicaEvents }),
       ...(wasEmptyHash && { wasEmptyHash }),
       ...(replay && { replay }),
+      ...(signal && { signal }),
     })
+  }
+
+  private signalOrder(): SignalOrder {
+    if (this.originSignal) return this.originSignal
+    const event = this.originNotification?.notifyEvent ?? this.origin
+    return (event !== undefined && this.signalOrders.get(event)) || 'first'
   }
 
   private emit(
@@ -1512,6 +1571,7 @@ export class RedisDatabase {
   private emitNotify(
     entry: KeyspaceEntry,
     replicaEvents?: readonly string[],
+    signal?: InvalidationPoint,
   ): void {
     this.emit({
       type: 'notify',
@@ -1519,8 +1579,28 @@ export class RedisDatabase {
       key: entry.key,
       valueType: entry.value.type,
       ...(replicaEvents && { replicaEvents }),
+      ...(signal && { signal }),
     })
   }
+}
+
+/** The signal of a write; the default ({@link invalidationPoint}) if absent. */
+const WRITE_SIGNAL: Readonly<
+  Record<SignalOrder, InvalidationPoint | undefined>
+> = { first: undefined, event: 'after', last: 'after', none: 'none' }
+
+/** The signal of the event ahead of the `del` of an emptied collection. */
+const EMPTYING_SIGNAL: Readonly<Record<SignalOrder, InvalidationPoint>> = {
+  first: 'before',
+  event: 'after',
+  last: 'none',
+  none: 'none',
+}
+
+function signalOf({
+  signal,
+}: RedisMutationEvent): Pick<RedisMutationEvent, 'signal'> {
+  return signal ? { signal } : {}
 }
 
 function keyId(key: Buffer): string {

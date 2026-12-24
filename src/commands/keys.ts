@@ -475,6 +475,9 @@ export const renameCommand = defineCommand({
     ctx.db.getType(args.newKey)
     const db = carrying(ctx.db, value)
     db.announceNew(args.newKey)
+    // Both keys are signalled as modified ahead of both events.
+    db.signalTracking(args.key)
+    db.signalTracking(args.newKey)
     db.delete(args.key)
     db.set(args.newKey, value, {
       expiresAt,
@@ -509,6 +512,8 @@ export const renamenxCommand = defineCommand({
     // is deleted and added again, so it is `new` too.
     const db = carrying(ctx.db, value)
     db.announceNew(args.newKey)
+    db.signalTracking(args.key)
+    db.signalTracking(args.newKey)
     db.delete(args.key)
     db.set(args.newKey, value, {
       expiresAt,

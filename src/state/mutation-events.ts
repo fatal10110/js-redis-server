@@ -4,13 +4,13 @@ import { cloneRedisDataValue, type RedisDataValue } from './data-types'
 import type { ReplicaReplay } from './replica-replay'
 
 /**
- * A keyspace mutation. Every kind except `notify`, `new`, `keymiss` and
- * `propagate` is a *modified-key* signal (real Redis' `signalModifiedKey`): it
- * dirties a WATCH, can wake a blocked client, and is replicated. `notify` is
- * the keyspace-notification signal on its own (`notifyKeyspaceEvent` without
- * `signalModifiedKey`), and `propagate` the replication signal on its own
- * (`alsoPropagate`) — see {@link RedisMutationBus.emit} for how they are
- * routed.
+ * A keyspace mutation. Every kind except `notify`, `new`, `keymiss`,
+ * `propagate` and `signal` is a *modified-key* signal (real Redis'
+ * `signalModifiedKey`): it dirties a WATCH, can wake a blocked client, and is
+ * replicated. `notify` is the keyspace-notification signal on its own
+ * (`notifyKeyspaceEvent` without `signalModifiedKey`), and `propagate` the
+ * replication signal on its own (`alsoPropagate`) — see
+ * {@link RedisMutationBus.emit} for how they are routed.
  *
  * `command` is the name of the command the event was emitted on behalf of
  * (see `RedisDatabase.withOrigin`); keyspace notifications name write events
@@ -42,6 +42,10 @@ import type { ReplicaReplay } from './replica-replay'
  *
  * `unpropagated` marks a change real Redis does not propagate at all: the
  * replicas neither apply nor publish it.
+ *
+ * `signal` places the invalidation of client-side caching before or after the
+ * keyspace notification of this event, or leaves it to another event of the
+ * change; see {@link invalidationPoint} for an event without it.
  */
 export type RedisMutationEvent = (
   | {
@@ -133,6 +137,13 @@ export type RedisMutationEvent = (
       database: number
       key: Buffer
     }
+  | {
+      // Client-side caching only: real Redis signals the key as modified here,
+      // apart from the event that changes it (`RedisDatabase.signalTracking`).
+      type: 'signal'
+      database: number
+      key: Buffer
+    }
 ) & {
   command?: string
   notification?: CommandNotification
@@ -141,6 +152,32 @@ export type RedisMutationEvent = (
   replicaEvents?: readonly string[]
   missedKeys?: readonly Buffer[]
   unpropagated?: boolean
+  signal?: InvalidationPoint
+}
+
+export type InvalidationPoint = 'before' | 'after' | 'none'
+
+/**
+ * When the clients that track the key of `event` are told, relative to its
+ * keyspace notification. By default a change is signalled first; a key that
+ * expired on its own is announced first (`deleteExpiredKeyAndPropagate`,
+ * redis@7.2.4:src/db.c:1686).
+ */
+export function invalidationPoint(
+  event: RedisMutationEvent,
+): InvalidationPoint {
+  if (event.signal) return event.signal
+  switch (event.type) {
+    case 'notify':
+    case 'propagate':
+    case 'new':
+    case 'keymiss':
+      return 'none'
+    case 'evict':
+      return event.pastDeadline ? 'before' : 'after'
+    default:
+      return 'before'
+  }
 }
 
 export type RedisMutationListener = (event: RedisMutationEvent) => void
@@ -179,10 +216,10 @@ export class RedisMutationBus {
    * Fan `event` out. Global listeners (keyspace notifications, replication)
    * see every event. Per-key listeners — WATCH and blocked clients — see only
    * modified-key signals, never the notification-only `notify`, `new` and
-   * `keymiss`, nor the replication-only `propagate`. A `flush` reaches those
-   * of `flushedKeys` only, when given: the {@link keyId}s of the keys it
-   * removed (real Redis' `touchAllWatchedKeysInDb` skips a key that did not
-   * exist).
+   * `keymiss`, the replication-only `propagate`, nor `signal`. A `flush`
+   * reaches those of `flushedKeys` only, when given: the {@link keyId}s of the
+   * keys it removed (real Redis' `touchAllWatchedKeysInDb` skips a key that did
+   * not exist).
    */
   emit(event: RedisMutationEvent, flushedKeys?: ReadonlySet<string>): void {
     for (const listener of Array.from(this.globalListeners)) {
@@ -193,7 +230,8 @@ export class RedisMutationBus {
       event.type === 'notify' ||
       event.type === 'propagate' ||
       event.type === 'new' ||
-      event.type === 'keymiss'
+      event.type === 'keymiss' ||
+      event.type === 'signal'
     ) {
       return
     }
@@ -248,6 +286,7 @@ function cloneMutationEvent(event: RedisMutationEvent): RedisMutationEvent {
     case 'notify':
     case 'new':
     case 'keymiss':
+    case 'signal':
       return {
         ...event,
         key: Buffer.from(event.key),

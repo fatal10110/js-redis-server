@@ -13,7 +13,8 @@ function assertRemovalThenDelete(
   valueType: 'hash' | 'list' | 'zset',
 ): void {
   assert.deepStrictEqual(events, [
-    { type: 'notify', database: 0, key, valueType },
+    // Client-side caching hears of the change ahead of both (#927).
+    { type: 'notify', database: 0, key, valueType, signal: 'before' },
     { type: 'delete', database: 0, key },
   ])
 }
@@ -378,6 +379,7 @@ describe('RedisDatabase.withOrigin — a prototype-linked view (#444)', () => {
       'originClient',
       'originViaScript',
       'originUnpropagated',
+      'originSignal',
       'originTransaction',
       'missedKeys',
       'accessedKeys',

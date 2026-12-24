@@ -590,9 +590,11 @@ export const smoveCommand = defineCommand({
       )
     }
 
-    // Published as the underlying srem / sadd, as real Redis does (#446).
+    // Published as the underlying srem / sadd, as real Redis does (#446); SREM
+    // itself signals the key ahead of its event.
     const moved = ctx.db
       .withOrigin('srem')
+      .signalling('last')
       .updateSet(args.source, set => set.deleteMember(args.member))
     if (!moved) return integer(0)
 

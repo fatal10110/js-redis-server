@@ -9,7 +9,8 @@ import { AclUsers, type AclUser } from './acl-users'
 import { RedisDatabase } from './database'
 import { KeyspaceNotifier, type KeyspaceNotifyFlags } from './keyspace-notifier'
 import { RedisMonitorFeed } from './monitor-feed'
-import type { Unsubscribe } from './mutation-events'
+import { invalidationPoint, type Unsubscribe } from './mutation-events'
+import { signalOrders } from './signal-order'
 import { RedisPubSubBroker } from './pubsub-broker'
 import { RedisScriptCache } from './script-cache'
 import { RedisFunctionRegistry } from './function-registry'
@@ -270,6 +271,7 @@ export class RedisServerState {
           replica: options?.replica,
           expiresFieldsAtOnce: this.profile.has('hash.expired-fields-one-hdel'),
           embedsKeys: this.profile.has('object.embedded-key'),
+          signalOrders: signalOrders(this.profile),
           random: this.random.fork(),
         }),
     )
@@ -290,15 +292,15 @@ export class RedisServerState {
     // mutations surface as Redis keyspace/keyevent notifications. The bridge is
     // always wired; it is a cheap no-op while `notifyKeyspaceEvents` is empty.
     const notifier = new KeyspaceNotifier(this.pubsubBroker)
-    for (const database of this.databases) {
-      database.subscribe(event =>
-        notifier.handle(event, this.notifyKeyspaceEvents),
-      )
-    }
     // Client-side caching invalidations (CLIENT TRACKING) follow the same
-    // modified-key signals.
+    // modified-key signals, each before or after the event's notification.
     for (const database of this.databases) {
-      database.subscribe(event => this.clientTracking.handle(event))
+      database.subscribe(event => {
+        const invalidation = invalidationPoint(event)
+        if (invalidation === 'before') this.clientTracking.handle(event)
+        notifier.handle(event, this.notifyKeyspaceEvents)
+        if (invalidation === 'after') this.clientTracking.handle(event)
+      })
     }
     for (const database of this.databases) {
       database.subscribe(event => {

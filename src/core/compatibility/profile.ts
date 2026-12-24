@@ -305,6 +305,8 @@ export type FeatureId =
   | 'client.import-source'
   | 'cluster.gossip-skips-receiver'
   | 'cluster.replica-open-slots'
+  | 'signal.events-first'
+  | 'signal.hash-ttl-events-first'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor
