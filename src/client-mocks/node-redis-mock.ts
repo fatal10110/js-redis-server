@@ -2856,7 +2856,8 @@ function transformQueuedReply(
 /**
  * In-memory node-redis cluster facade over a cluster {@link Backend}. Like a
  * real `RedisCluster`, it keeps one client per node ({@link nodeClient}), to
- * which it routes each command by slot. The curated method surface is inherited unchanged from {@link CommandRunner}.
+ * which it routes each command by slot. The curated method surface is inherited
+ * unchanged from {@link CommandRunner}.
  */
 // eslint-disable-next-line @typescript-eslint/no-unsafe-declaration-merging -- see NodeRedisCommandMethods
 export class NodeRedisMockCluster extends CommandRunner {
