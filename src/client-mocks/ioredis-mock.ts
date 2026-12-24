@@ -9,6 +9,7 @@ import {
   type VirtualConnection,
 } from '../core/transports/virtual-connection'
 import type { EnableDebugCommand } from '../state'
+import type { MockClock } from '../mock-clock'
 import type { SeedEntry } from '../seed'
 import type { NodePipeline } from './node-registry'
 import type {
@@ -30,6 +31,8 @@ type IoredisMockServerOptions = {
    * by default: random, and `math.random` as on a real server.
    */
   randomSeed?: number
+  /** The time the mock goes by, for a test to move; see {@link MockClock}. */
+  clock?: MockClock
   /** Pre-populate the keyspace before the client connects. */
   seed?: readonly SeedEntry[]
 }
@@ -93,6 +96,7 @@ export async function createIoredisMock(
     enableDebugCommand: options.enableDebugCommand,
     compatibility: options.compatibility,
     randomSeed: options.randomSeed,
+    clock: options.clock?.serverClock,
   })
   if (options.seed) {
     await backend.seed(options.seed)

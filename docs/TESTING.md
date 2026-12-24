@@ -234,31 +234,38 @@ await mock.advanceTime(30_000)
 assert.strictEqual(await pending, null)
 ```
 
-The socketless mocks below have no such method. All mocks read the time from
-`Date`, though, so [`mock.timers`](https://nodejs.org/api/test.html#class-mocktimers) from
-`node:test` can move TTLs forward there:
+The [socketless mocks](#experimental-socketless-client-mocks) below return a
+client, which has only the methods of the real one. Create a `MockClock` and pass
+it as `clock` to `createInMemoryClient`, `createInMemoryRedis`,
+`createIoredisMock` or `createNodeRedisMock`, standalone or cluster. Its
+`advanceTime()` and `setTime()` do the same as the mock's:
 
 ```typescript
-import { test } from 'node:test'
-import assert from 'node:assert'
-import { createInMemoryClient } from 'js-redis-server'
+import { createIoredisMock, MockClock } from 'js-redis-server'
 
-test('the session expires', async t => {
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
-  const client = await createInMemoryClient()
+const clock = new MockClock()
+const redis = await createIoredisMock({ clock })
+const other = redis.duplicate()
 
-  await client.command('SET', 'session', 'alice', 'EX', 10)
-  t.mock.timers.tick(11_000)
+await redis.set('session', 'alice', 'EX', 3600)
+await clock.advanceTime(3_600_000)
+assert.strictEqual(await redis.get('session'), null)
 
-  assert.strictEqual(await client.command('GET', 'session'), null)
-  client.close()
-})
+const pending = redis.blpop('jobs', 30)
+while (!(await other.info('clients')).includes('blocked_clients:1')) {}
+await clock.advanceTime(30_000)
+assert.strictEqual(await pending, null)
 ```
 
-A key's deadline is checked against `Date` when a command reads it, and the
-same applies to keys a real client wrote through `createRedisMock()` or
-preloaded with `seed()`'s `ttlMs`. Fake `Date` only (`apis: ['Date']`): faking
-other timers is not covered here.
+Several mocks may share one clock: moving it moves them all, and a mock built
+after a move starts at the moved time. `clock.setTime(Date.now())` returns to the
+real time.
+
+All mocks read the time from `Date`, so
+[`mock.timers`](https://nodejs.org/api/test.html#class-mocktimers) from
+`node:test` moves TTLs too, but it ends no blocking command and no
+`CLIENT PAUSE`. Fake `Date` only (`apis: ['Date']`): faking other timers is not
+covered here.
 
 ### Seeding
 
@@ -835,7 +842,7 @@ stays in its place: `EXEC` with one failing command resolves to
 import { createInMemoryClient } from 'js-redis-server'
 
 const client = await createInMemoryClient({
-  // databaseCount?, database?, returnBuffers?, seed?, randomSeed?
+  // databaseCount?, database?, returnBuffers?, seed?, randomSeed?, clock?
 })
 
 await client.command('SET', 'k', 'v')
@@ -880,7 +887,8 @@ each of them:
 import { createInMemoryRedis } from 'js-redis-server'
 
 const redis = await createInMemoryRedis({
-  // databaseCount?, seed?, randomSeed?, enableDebugCommand?, compatibility?
+  // databaseCount?, seed?, randomSeed?, clock?, enableDebugCommand?,
+  // compatibility?
 })
 const consumer = redis.connect() // { database?, returnBuffers? }
 const producer = redis.connect()

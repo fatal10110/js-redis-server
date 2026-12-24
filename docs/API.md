@@ -299,7 +299,7 @@ pipeline by hand: `Resp2Server`, `RedisServerState`, `createRedisCommandExecutor
 `defineCommand`, the `t` schema builder, execution policies, transports, the Lua
 runtime, data-type helpers, etc. These are **not** exported from the root, which
 has only the types its own signatures name (`RedisServerState`, `Resp2Server`,
-`CommandExecutor`, `RedisClusterTopology`, `EnableDebugCommand`).
+`CommandExecutor`, `RedisClusterTopology`, `EnableDebugCommand`, `ServerClock`).
 
 ```typescript
 import {

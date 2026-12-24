@@ -22,6 +22,7 @@ export {
   type RedisServerHandle,
 } from './mock'
 export { seedCluster, seedStandalone, type SeedEntry } from './seed'
+export { MockClock } from './mock-clock'
 
 // In-memory drop-in client mocks (socketless real client over the in-memory
 // pipeline). `ioredis` is an optional peer dependency, imported lazily.
@@ -88,6 +89,7 @@ export {
 export type { Logger } from './logger'
 
 // Types the signatures above name; the classes are on `js-redis-server/core`.
+export type { ServerClock } from './core/clock'
 export type { CommandExecutor } from './core/command-executor'
 export type { Resp2Server } from './core/transports/resp2/server'
 export type {

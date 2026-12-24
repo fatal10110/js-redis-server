@@ -23,6 +23,7 @@ import { RedisCommandError } from '../core/redis-error'
 import { RedisResult } from '../core/redis-result'
 import type { RedisValue } from '../core/redis-value'
 import type { RespVersion } from '../core/resp-encoder'
+import type { MockClock } from '../mock-clock'
 import {
   REDIS_CLUSTER_SLOT_COUNT,
   type EnableDebugCommand,
@@ -367,6 +368,8 @@ type NodeRedisMockServerOptions = NodeRedisMockClientOptions & {
    * by default: random, and `math.random` as on a real server.
    */
   randomSeed?: number
+  /** The time the mock goes by, for a test to move; see {@link MockClock}. */
+  clock?: MockClock
 }
 
 export type CreateNodeRedisMockStandaloneOptions =
@@ -529,7 +532,7 @@ export async function createNodeRedisMock(
   // node-redis' error classes are resolved by each client's constructor (see
   // redisErrors()), so every construction path — this factory or a direct
   // `new`/`create()` — gets the real WatchError/ErrorReply/ClientClosedError.
-  const { compatibility, enableDebugCommand, randomSeed } = options
+  const { compatibility, enableDebugCommand, randomSeed, clock } = options
   if (options.cluster) {
     return NodeRedisMockCluster.create(
       options.cluster,
@@ -541,6 +544,7 @@ export async function createNodeRedisMock(
       compatibility,
       enableDebugCommand,
       randomSeed,
+      clock,
     )
   }
   const { state, executor } = createBackend({
@@ -548,6 +552,7 @@ export async function createNodeRedisMock(
     enableDebugCommand,
     compatibility,
     randomSeed,
+    clock: clock?.serverClock,
   }).nodes[0]
   return new NodeRedisMockClient({
     state,
@@ -2936,6 +2941,7 @@ export class NodeRedisMockCluster extends CommandRunner {
     compatibility?: CompatibilitySpec,
     enableDebugCommand?: EnableDebugCommand,
     randomSeed?: number,
+    clock?: MockClock,
   ): NodeRedisMockCluster {
     const backend = createBackend({
       cluster: {
@@ -2946,6 +2952,7 @@ export class NodeRedisMockCluster extends CommandRunner {
       enableDebugCommand,
       compatibility,
       randomSeed,
+      clock: clock?.serverClock,
     })
     return new NodeRedisMockCluster(backend, {
       ...clientOptions,
