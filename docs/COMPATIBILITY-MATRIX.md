@@ -161,6 +161,7 @@ One row per `FeatureId`. A gate that is `-` everywhere is met only by a custom
 | `client.list.net-stats` | - | - | - | - | - | yes | yes | [#496](https://github.com/fatal10110/js-redis-server/issues/496) |
 | `client.list.redis7-fields` | - | yes | yes | yes | yes | yes | yes | [#496](https://github.com/fatal10110/js-redis-server/issues/496) |
 | `client.list.watch` | - | - | - | yes | yes | yes | yes | [#496](https://github.com/fatal10110/js-redis-server/issues/496) |
+| `client.name-c-string` | - | - | yes | yes | yes | yes | yes | [#879](https://github.com/fatal10110/js-redis-server/issues/879) |
 | `client.no-evict` | - | yes | yes | yes | yes | yes | yes | [#296](https://github.com/fatal10110/js-redis-server/issues/296) |
 | `client.no-touch` | - | - | yes | yes | yes | yes | yes | [#251](https://github.com/fatal10110/js-redis-server/issues/251) |
 | `client.pause.extra-args` | - | - | - | - | - | - | yes | [#250](https://github.com/fatal10110/js-redis-server/issues/250) |
@@ -176,6 +177,7 @@ One row per `FeatureId`. A gate that is `-` everywhere is met only by a custom
 | `cluster.exec-pubsub-in-queue-order` | - | - | - | yes | yes | - | - | [#766](https://github.com/fatal10110/js-redis-server/issues/766) |
 | `cluster.exec-shard-pubsub` | - | - | - | yes | yes | yes | yes | [#696](https://github.com/fatal10110/js-redis-server/issues/696) |
 | `cluster.flushslot` | - | - | - | - | - | - | yes | [#652](https://github.com/fatal10110/js-redis-server/issues/652) |
+| `cluster.ignores-databases` | - | - | yes | yes | yes | yes | yes | [#891](https://github.com/fatal10110/js-redis-server/issues/891) |
 | `cluster.info-links-buffer-line` | - | yes | yes | yes | yes | yes | yes | [#604](https://github.com/fatal10110/js-redis-server/issues/604) |
 | `cluster.info-node-fail-counts` | - | - | - | - | - | - | yes | [#604](https://github.com/fatal10110/js-redis-server/issues/604) |
 | `cluster.lost-keys-signalled` | - | - | yes | yes | yes | yes | yes | [#884](https://github.com/fatal10110/js-redis-server/issues/884) |
@@ -341,6 +343,7 @@ One row per `FeatureId`. A gate that is `-` everywhere is met only by a custom
 | `reply.double-fpconv` | - | - | yes | yes | yes | yes | yes | [#451](https://github.com/fatal10110/js-redis-server/issues/451) |
 | `reply.help-print-wording` | - | - | yes | yes | yes | yes | yes | [#491](https://github.com/fatal10110/js-redis-server/issues/491) |
 | `reset.no-auth` | - | yes | yes | yes | yes | yes | yes | [#778](https://github.com/fatal10110/js-redis-server/issues/778) |
+| `scan.cursor-int64-whole` | - | - | - | - | - | - | yes | [#883](https://github.com/fatal10110/js-redis-server/issues/883) |
 | `scan.cursor-string2ull` | - | - | - | yes | yes | yes | yes | [#869](https://github.com/fatal10110/js-redis-server/issues/869) |
 | `scan.type-unknown-error` | - | - | - | - | - | yes | yes | [#642](https://github.com/fatal10110/js-redis-server/issues/642) |
 | `scan.type-without-lookup` | - | - | - | - | - | yes | yes | [#725](https://github.com/fatal10110/js-redis-server/issues/725) |

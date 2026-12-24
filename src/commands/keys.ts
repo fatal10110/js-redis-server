@@ -586,6 +586,9 @@ export const moveCommand = defineCommand({
 
 type CopyOptions = { db?: number; replace: boolean }
 
+/** `databases` in the default config. */
+const DEFAULT_DATABASES = 16
+
 /**
  * Parses the trailing `[DB destination-db] [REPLACE]` options of COPY. Like
  * real Redis the options may appear in any order and repeat (last DB wins),
@@ -626,9 +629,21 @@ function checkedCopyOptions(
   { source, destination, options }: CopyArgs,
   ctx: RedisExecutionContext,
 ): CopyOptions {
-  const parsed = parseCopyOptions(options, ctx.server.databases.length)
+  const { server } = ctx
+  // Before 7.2 a cluster node reads the index against the `databases` of its
+  // config, and refuses another database afterwards (#891).
+  const refusesOtherDatabase =
+    server.clusterEnabled && !server.profile.has('cluster.ignores-databases')
+  const parsed = parseCopyOptions(
+    options,
+    refusesOtherDatabase ? DEFAULT_DATABASES : server.databases.length,
+  )
+  if (refusesOtherDatabase && parsed.db) {
+    throw errors.copyToOtherDatabaseInCluster()
+  }
+
   const target =
-    parsed.db === undefined ? ctx.db : ctx.server.getDatabase(parsed.db)
+    parsed.db === undefined ? ctx.db : server.getDatabase(parsed.db)
   if (target.id === ctx.db.id && source.equals(destination)) {
     throw errors.sameObject()
   }

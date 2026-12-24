@@ -116,6 +116,43 @@ describe(`SCAN cursors (${testRunner.getBackendName()}, ${profile})`, () => {
     await expectReply(conn, ['HSCAN', key, ' -1'], lenient ? INVALID : PAIR)
   })
 
+  test('a NUL byte after a negative cursor', async () => {
+    // valkey@9.0.0 db.c:1100 passes the length with the NUL, so the sign goes
+    // unseen; the others see a C string (#883).
+    const taken = lenient || profile === 'valkey-9.0'
+    const key = await hash()
+    for (const cursor of ['-1\0', '-1\0x', '-9223372036854775808\0']) {
+      await expectReply(conn, ['HSCAN', key, cursor], taken ? PAIR : INVALID)
+      for (const command of ['SSCAN', 'ZSCAN']) {
+        await expectReply(
+          conn,
+          [command, randomKey(), cursor],
+          taken ? EMPTY_SCAN : INVALID,
+        )
+      }
+      await expectReply(
+        conn,
+        ['SCAN', cursor, 'COUNT', '1000', 'MATCH', randomKey()],
+        taken ? EMPTY_SCAN : INVALID,
+      )
+      await expectReply(
+        conn,
+        [
+          'EVAL',
+          "return redis.pcall('HSCAN', KEYS[1], ARGV[1])",
+          '1',
+          key,
+          cursor,
+        ],
+        taken ? PAIR : INVALID,
+      )
+    }
+    for (const cursor of ['5\0zz', '-9223372036854775809\0']) {
+      await expectReply(conn, ['HSCAN', key, cursor], PAIR)
+    }
+    await expectReply(conn, ['HSCAN', key, ' -1\0'], lenient ? INVALID : PAIR)
+  })
+
   test('cursors every version reads alike', async () => {
     const key = await hash()
     const accepted = [

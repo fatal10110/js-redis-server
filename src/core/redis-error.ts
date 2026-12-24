@@ -820,6 +820,11 @@ export const errors = Object.freeze({
     new RedisCommandError('source and destination objects are the same'),
   /** A database index outside `0 .. databaseCount - 1` (e.g. `COPY ... DB 99`, `SELECT 99`). */
   dbIndexOutOfRange: () => new RedisCommandError('DB index is out of range'),
+  /** COPY ... DB on a cluster node; see `cluster.ignores-databases`. */
+  copyToOtherDatabaseInCluster: () =>
+    new RedisCommandError(
+      'Copying to another database is not allowed in cluster mode',
+    ),
   /** `getIntFromObjectOrReply` on an int64 outside the C int range (SELECT, MOVE, COPY ... DB). */
   int32OutOfRange: () =>
     new RedisCommandError(
