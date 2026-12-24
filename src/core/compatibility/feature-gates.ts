@@ -1394,4 +1394,64 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // the `del` of a hash without fields left (valkey@9.0.0 t_hash.c:1718), where
   // Redis does so first (redis@7.4.4 t_hash.c:1199).
   'signal.hash-ttl-events-first': { valkey: '9.0.0' },
+  // DEBUG HELP of the releases after those of the gates above (#908), from the
+  // `help[]` at the tags. `flush` in the RELOAD example, `flsuh` before
+  // (redis@6.2.0 debug.c:440).
+  'help.debug-reload-flush': { redis: '6.2.2', valkey: '7.2.0' },
+  // KEYSIZES-HIST-ASSERT (redis@8.2.0 debug.c:416).
+  'help.debug-redis82-text': { redis: '8.2.0' },
+  // SET-ALLOW-ACCESS-EXPIRED, ASM-FAILPOINT, ASM-TRIM-METHOD (redis@8.4.0
+  // debug.c:471, 509).
+  'help.debug-redis84-text': { redis: '8.4.0' },
+  // REPLY-COPY-AVOIDANCE (redis@8.6.0 debug.c:505).
+  'help.debug-redis86-text': { redis: '8.6.0' },
+  // ENABLE-KEYMETA-RUNTIME-REGISTRATION (redis@8.8.0 debug.c:468).
+  'help.debug-redis88-text': { redis: '8.8.0' },
+  // DEFRAG-FRAG-CACHE-STATS, KEYMETA-AOF-DUMP (redis@8.10.0 debug.c:448, 456).
+  'help.debug-redis810-text': { redis: '8.10.0' },
+  // AOF-FLUSH-FORCE, BITMAP-RAW, STREAM-STATS-ASSERT, SET-CRASH-WATCHDOG-TIMEOUT,
+  // HOTKEYS-SHIFT-START (redis@8.12.0 debug.c:573-705).
+  'help.debug-redis812-text': { redis: '8.12.0' },
+  // HASHTABLE-CAN-ABORT-SHRINK, and the indent CLIENT-ENFORCE-REPLY-LIST lost in
+  // 8.1.1 (valkey@9.1.0 debug.c:519, 522).
+  'help.debug-valkey91-text': { valkey: '9.1.0' },
+  // CLUSTER-FAILOVER-DELAY and -EPOCH, SET-DISABLE-DENY-SCRIPTS, BIO-DRAIN,
+  // `DELAY-RDB-CLIENT-FREE-SECONDS` (valkey@9.2.0 debug.c:460-560) and
+  // CLUSTER-REPLICA-PRIORITY (cluster_legacy.c:8465).
+  'help.debug-valkey92-text': { valkey: '9.2.0' },
+  // CLUSTER-PUBLISH-MESSAGE-LIMIT (valkey@7.2.15 debug.c:476, 8.0.12 :477, 8.1.11
+  // :482, 9.0.7 :484). No 9.1 or 9.2 release has it, which the per-branch
+  // minimums cannot say: read it with `help.debug-valkey91-text`.
+  'help.debug-cluster-publish-limit': {
+    valkey: ['7.2.15', '8.0.12', '8.1.11', '9.0.7'],
+  },
+  // FORCE-TLS-WRITE-ERROR (valkey@7.2.15 debug.c:507, 8.0.11 :511, 8.1.10 :516,
+  // 9.0.6 :524, 9.1.2 :534).
+  'help.debug-force-tls-write-error': {
+    valkey: ['7.2.15', '8.0.11', '8.1.10', '9.0.6', '9.1.2'],
+  },
+  // SWEEP-TRACKING-TABLE (valkey@7.2.16 debug.c:405, 8.0.13 :474, 8.1.12 :407,
+  // 9.0.8 :481, 9.1.4 :489), which 8.0 and 9 have after SET-ACTIVE-EXPIRE with
+  // two lines of text, 7.2 and 8.1 after CRASH-AND-RECOVER with one.
+  'help.debug-sweep-tracking': {
+    valkey: ['7.2.16', '8.0.13', '8.1.12', '9.0.8', '9.1.4'],
+  },
+  'help.debug-sweep-tracking-two-lines': { valkey: ['8.0.0', '9.0.0'] },
+  // PAUSE-BEFORE-PSYNC (valkey@7.2.17 debug.c:504, 8.0.14 :508, 8.1.13 :512, 9.0.9
+  // :515, 9.1.5 :520).
+  'help.debug-pause-before-psync': {
+    valkey: ['7.2.17', '8.0.14', '8.1.13', '9.0.9', '9.1.5'],
+  },
+  // PROTECT-CLIENT (valkey@8.0.10 debug.c:509, 8.1.8 :514, 9.0.5 :522, 9.1.1
+  // :530).
+  'help.debug-protect-client': {
+    valkey: ['8.0.10', '8.1.8', '9.0.5', '9.1.1'],
+  },
+  // FORCE-FREE-PRIMARY-ASYNC (valkey@9.0.5 debug.c:520, 9.1.1 :528).
+  'help.debug-force-free-primary': { valkey: ['9.0.5', '9.1.1'] },
+  // SET-CLOSE-AFTER-REPLY (valkey@8.0.14 debug.c:521, 8.1.13 :525, 9.0.9 :534,
+  // 9.1.5 :541, 9.2.1 :562; not in 9.2.0).
+  'help.debug-set-close-after-reply': {
+    valkey: ['8.0.14', '8.1.13', '9.0.9', '9.1.5', '9.2.1'],
+  },
 }
