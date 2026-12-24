@@ -152,6 +152,8 @@ const restoreSpec = {
         ...(idle !== undefined && { at: now - idle * 1000 }),
         ...(freq !== undefined && { frequency: freq }),
       },
+      onReplica: replica =>
+        deserializeValue(body, format, replica.encodingRules().limits),
     })
     return ok()
   },

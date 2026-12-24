@@ -1,10 +1,13 @@
 import { createRedisCommandExecutor } from './commands'
+import { configuredEncodingLimits } from './commands/config'
+import { encodingRules } from './commands/encoding-rules'
+import { resetRdbFile } from './commands/persistence'
 import {
   REDIS_CLUSTER_SLOT_COUNT,
-  RedisDatabase,
   RedisClusterTopology,
   RedisServerState,
   type EnableDebugCommand,
+  type RedisDataValue,
   type RedisClusterNode,
   type RedisClusterNodeRole,
   type RedisFunctionLibrary,
@@ -16,6 +19,12 @@ import {
   type Unsubscribe,
 } from './state'
 import { randomHexId } from './state/random-id'
+import {
+  deserializeValue,
+  rdbFormatFor,
+  serializeValue,
+} from './state/rdb/payload'
+import { hasLimitedEncoding, type ReplicaContext } from './state/replica-replay'
 import { ServerClock } from './core/clock'
 import { RandomSource } from './core/random-source'
 import type { CommandExecutor } from './core/command-executor'
@@ -356,13 +365,22 @@ function createReplicationLinks(
 ): ReplicationLink[] {
   const functions = master.functionRegistry
   const offsets = { master: master.replication, replica: replica.replication }
+  const context: ReplicaContext = {
+    databases: replica.databases,
+    encodingRules: () => encodingRules(replica),
+  }
   return [
     ...master.databases.map((masterDb, index) => {
       const replicaDb = replica.getDatabase(index)
       return new StateReplicationLink<RedisMutationEvent>(
-        () => syncDatabase(masterDb, replicaDb),
+        () => syncDatabase(master, replica, index),
         listener => masterDb.subscribe(listener),
-        event => replicaDb.applyReplicated(event),
+        event => {
+          replicaDb.applyReplicated(event, context)
+          if (event.type === 'flush' && event.endsFlushall) {
+            resetRdbFile(replica)
+          }
+        },
         delayMs,
         offsets,
       )
@@ -412,15 +430,40 @@ function createScriptLink(
   )
 }
 
-/** A full resync; like the RDB load of real Redis, it publishes no event. */
-function syncDatabase(master: RedisDatabase, replica: RedisDatabase): void {
-  replica.flush()
-  for (const entry of master.resyncSnapshot()) {
-    replica.set(entry.key, entry.value, {
+/**
+ * A full resync of database `index`; like the RDB load of real Redis, it
+ * publishes no event, and gives each value the encoding it has once loaded
+ * under the replica's own limits.
+ */
+function syncDatabase(
+  master: RedisServerState,
+  replica: RedisServerState,
+  index: number,
+): void {
+  const replicaDb = replica.getDatabase(index)
+  replicaDb.flush()
+  for (const entry of master.getDatabase(index).resyncSnapshot()) {
+    replicaDb.set(entry.key, loadedValue(entry.value, master, replica), {
       expiresAt: entry.expiresAt,
       announceNew: false,
     })
   }
+}
+
+function loadedValue(
+  value: RedisDataValue,
+  master: RedisServerState,
+  replica: RedisServerState,
+): RedisDataValue {
+  if (!hasLimitedEncoding(value.type)) return value
+  const format = rdbFormatFor(master.profile)
+  const saved = serializeValue(
+    value,
+    format,
+    master.clock.now(),
+    configuredEncodingLimits(master),
+  )
+  return deserializeValue(saved, format, configuredEncodingLimits(replica))
 }
 
 type ReplicationOffsets = {

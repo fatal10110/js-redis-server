@@ -18,8 +18,7 @@ import {
   type GeoCenter,
   type GeoRadiusFlags,
 } from './search-core'
-import { storedZsetConvertedIfFits } from '../../state/zset-encoding'
-import { zsetEncodingRules } from '../zsets/helpers'
+import { storeZsetMembers } from '../zsets/helpers'
 
 type GeoRadiusByMemberArgs = {
   key: Buffer
@@ -111,12 +110,12 @@ function executeGeoRadiusByMember(
     }
     // One write replacing whatever the destination held, published as
     // `georadiusstore` like real Redis — not `del` followed by the command.
-    ctx.db
-      .withOrigin('georadiusstore')
-      .set(
-        dest,
-        storedZsetConvertedIfFits(members, zsetEncodingRules(ctx.server)),
-      )
+    storeZsetMembers(
+      ctx.db.withOrigin('georadiusstore'),
+      ctx.server,
+      dest,
+      members,
+    )
     return integer(members.size)
   }
 

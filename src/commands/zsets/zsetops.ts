@@ -15,9 +15,12 @@ import { RedisResult } from '../../core/redis-result'
 import { RedisValue } from '../../core/redis-value'
 import type {
   RedisDatabase,
+  RedisDataValue,
   RedisSortedSetData,
   RedisSortedSetMember,
+  StoredView,
 } from '../../state'
+import { replicaValueOf } from '../../state/replica-replay'
 import {
   array,
   integer,
@@ -25,8 +28,7 @@ import {
   parseInt64InRange,
   scorePairs,
 } from '../helpers'
-import { storedZsetConvertedIfFits } from '../../state/zset-encoding'
-import { getSortedMembers, zsetEncodingRules } from './helpers'
+import { getSortedMembers, storeZsetMembers } from './helpers'
 
 // ZUNIONSTORE/ZINTERSTORE/ZUNION/ZINTER/ZDIFF/ZDIFFSTORE/ZINTERCARD.
 // Source keys may be sorted sets OR plain sets (a set is treated as a zset with
@@ -71,27 +73,41 @@ function getScoredMembers(
   db: RedisDatabase,
   key: Buffer,
 ): Map<string, RedisSortedSetMember> {
-  const type = db.getType(key)
-  if (type === null) return new Map()
+  switch (db.getType(key)) {
+    case null:
+      return new Map()
+    case 'zset':
+      return scoredMembers(db.readSortedSet(key))
+    case 'set':
+      return scoredMembers(db.readSet(key))
+    default:
+      throw new WrongTypeRedisError()
+  }
+}
 
-  if (type === 'zset') {
-    const zset = db.readSortedSet(key)!
+/** The members of a source; none if it is missing or of another type. */
+function scoredMembers(
+  source: StoredView<RedisDataValue> | null,
+): Map<string, RedisSortedSetMember> {
+  if (source?.type === 'zset') {
     return new Map(
-      Array.from(zset.members, ([hex, m]) => [
+      Array.from(source.members, ([hex, m]) => [
         hex,
         { member: m.member, score: m.score },
       ]),
     )
   }
 
-  if (type === 'set') {
-    const set = db.readSet(key)!
+  if (source?.type === 'set') {
     return new Map(
-      Array.from(set.members, ([hex, member]) => [hex, { member, score: 1 }]),
+      Array.from(source.members, ([hex, member]) => [
+        hex,
+        { member, score: 1 },
+      ]),
     )
   }
 
-  throw new WrongTypeRedisError()
+  return new Map()
 }
 
 function nanToZero(score: number): number {
@@ -197,23 +213,33 @@ function buildScoredResult(
   return array(sorted.map(entry => RedisValue.bulkString(entry.member)))
 }
 
-function storeResult(
+type Combine = (
+  sources: Map<string, RedisSortedSetMember>[],
+  options: SetOpOptions,
+) => Map<string, RedisSortedSetMember>
+
+/** Runs a STORE variant. A replica combines its own sources. */
+function storeSetOp(
+  args: SetOpArgs,
   ctx: RedisExecutionContext,
-  destination: Buffer,
-  members: Map<string, RedisSortedSetMember>,
-): number {
+  parser: ParserOptions,
+  combine: Combine,
+): RedisResult {
+  const { db, server } = ctx
+  const destination = args.destination!
+  const { sources, options } = readSetOp(args, ctx, parser)
+  const members = combine(sources, options)
   if (members.size === 0) {
-    ctx.db.delete(destination)
-    return 0
+    db.delete(destination)
+    return integer(0)
   }
-  // One write replacing whatever the destination held, like real Redis's
-  // setKey(): any type, its TTL cleared, a single `<command>store` event.
-  // The result is a listpack again when it fits (#512).
-  ctx.db.set(
-    destination,
-    storedZsetConvertedIfFits(members, zsetEncodingRules(ctx.server)),
+  storeZsetMembers(db, server, destination, members, replica =>
+    combine(
+      args.keys.map(key => scoredMembers(replicaValueOf(replica, db.id, key))),
+      options,
+    ),
   )
-  return members.size
+  return integer(members.size)
 }
 
 // ------------------------------------------------------------------- parsing
@@ -346,11 +372,14 @@ export const zunionstoreCommand = defineCommand({
   // Sources first, destination last, as `zunionInterDiffStoreGetKeys` lists
   // them: cluster routing answers for the first key's slot (#604).
   keys: args => [...args.keys, args.destination!],
-  execute: (args, ctx) => {
-    const { sources, options } = readSetOp(args, ctx, UNION_INTER_STORE)
-    const result = computeUnion(sources, options.weights, options.aggregate)
-    return integer(storeResult(ctx, args.destination!, result))
-  },
+  execute: (args, ctx) =>
+    storeSetOp(
+      args,
+      ctx,
+      UNION_INTER_STORE,
+      (sources, { weights, aggregate }) =>
+        computeUnion(sources, weights, aggregate),
+    ),
 })
 
 export const zinterstoreCommand = defineCommand({
@@ -359,15 +388,14 @@ export const zinterstoreCommand = defineCommand({
   schema: setOpSchema(UNION_INTER_STORE),
   flags: ['write', 'denyoom'],
   keys: args => [...args.keys, args.destination!],
-  execute: (args, ctx) => {
-    const { sources, options } = readSetOp(args, ctx, UNION_INTER_STORE)
-    const result = computeIntersection(
-      sources,
-      options.weights,
-      options.aggregate,
-    )
-    return integer(storeResult(ctx, args.destination!, result))
-  },
+  execute: (args, ctx) =>
+    storeSetOp(
+      args,
+      ctx,
+      UNION_INTER_STORE,
+      (sources, { weights, aggregate }) =>
+        computeIntersection(sources, weights, aggregate),
+    ),
 })
 
 export const zdiffstoreCommand = defineCommand({
@@ -376,11 +404,7 @@ export const zdiffstoreCommand = defineCommand({
   schema: setOpSchema(DIFF_STORE),
   flags: ['write', 'denyoom'],
   keys: args => [...args.keys, args.destination!],
-  execute: (args, ctx) => {
-    const { sources } = readSetOp(args, ctx, DIFF_STORE)
-    const result = computeDifference(sources)
-    return integer(storeResult(ctx, args.destination!, result))
-  },
+  execute: (args, ctx) => storeSetOp(args, ctx, DIFF_STORE, computeDifference),
 })
 
 export const zunionCommand = defineCommand({

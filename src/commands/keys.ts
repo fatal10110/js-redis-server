@@ -31,6 +31,7 @@ import type {
 } from '../state'
 import { isEmptyCollection } from '../state/database'
 import { builtList } from '../state/list-encoding'
+import { replicaValueOf, type ReplicaValue } from '../state/replica-replay'
 import { listEncodingRules } from './lists/helpers'
 import {
   array,
@@ -46,8 +47,7 @@ import {
   ttlMilliseconds,
   typeName,
 } from './helpers'
-import { hasSavePoints } from './config'
-import { currentRdbFile } from './persistence'
+import { resetRdbFile } from './persistence'
 import { pqsort } from './pqsort'
 import { getSortedMembers } from './zsets/helpers'
 import { dbIndexSchema, parseDbIndexToken, parseSwapDbIndex } from './db-index'
@@ -363,11 +363,7 @@ export const flushdbCommand = defineCommand({
   },
 })
 
-/**
- * FLUSHALL also kills a running background save and, with `save` points, saves
- * the emptied dataset (`flushAllDataAndResetRDB()`, redis@7.2.4 db.c:658-666,
- * the same from 6.2 to Valkey 9.0). FLUSHDB does neither.
- */
+/** Unlike FLUSHDB, FLUSHALL resets the RDB file too ({@link resetRdbFile}). */
 export const flushallCommand = defineCommand({
   name: 'flushall',
   schema: t.object({ mode: flushModeSchema }),
@@ -377,13 +373,9 @@ export const flushallCommand = defineCommand({
     ctx.server.clientTracking.coalesceFlush(
       ctx.session,
       flushPushesFirst(args.mode, ctx),
-      () => ctx.server.flushAllDatabases(),
+      () => ctx.server.flushAllDatabases(true),
     )
-    const { persistence } = ctx.server
-    persistence.killSave()
-    if (hasSavePoints(ctx.server)) {
-      persistence.saved(currentRdbFile(ctx.server))
-    }
+    resetRdbFile(ctx.server)
     return ok()
   },
 })
@@ -460,6 +452,9 @@ function carrying(
   return isEmptyCollection(value) ? db.unpropagated() : db
 }
 
+/** RENAME and MOVE keep the object, so a replica keeps its own as it is. */
+const movedObject: ReplicaValue = ({ lastDeleted }) => lastDeleted ?? null
+
 export const renameCommand = defineCommand({
   name: 'rename',
   notifyEvent: 'rename_to',
@@ -488,7 +483,11 @@ export const renameCommand = defineCommand({
     const db = carrying(ctx.db, value)
     db.announceNew(args.newKey)
     db.delete(args.key)
-    db.set(args.newKey, value, { expiresAt, announceNew: false })
+    db.set(args.newKey, value, {
+      expiresAt,
+      announceNew: false,
+      onReplica: movedObject,
+    })
 
     return ok()
   },
@@ -518,7 +517,11 @@ export const renamenxCommand = defineCommand({
     const db = carrying(ctx.db, value)
     db.announceNew(args.newKey)
     db.delete(args.key)
-    db.set(args.newKey, value, { expiresAt, announceNew: false })
+    db.set(args.newKey, value, {
+      expiresAt,
+      announceNew: false,
+      onReplica: movedObject,
+    })
 
     return integer(1)
   },
@@ -578,7 +581,11 @@ export const moveCommand = defineCommand({
     )
     target.announceNew(args.key)
     carrying(ctx.db, value).delete(args.key)
-    target.set(args.key, value, { expiresAt, announceNew: false })
+    target.set(args.key, value, {
+      expiresAt,
+      announceNew: false,
+      onReplica: movedObject,
+    })
 
     return integer(1)
   },
@@ -700,7 +707,12 @@ export const copyCommand = defineCommand({
       value.type === 'string'
         ? { ...value, unshared: true, heldBy: undefined }
         : value,
-      { expiresAt, announceNew: true },
+      {
+        expiresAt,
+        announceNew: true,
+        // The copy has the encoding of its source, there the replica's own.
+        onReplica: replica => replicaValueOf(replica, ctx.db.id, source),
+      },
     )
 
     return integer(1)
@@ -859,11 +871,16 @@ function readSortSource(db: RedisDatabase, key: Buffer): SortSource {
     // (`zsetConvert`, redis@7.2.4 sort.c:320) — SORT_RO too (#512) — and
     // walks it, so a zset source is read in rank order — the same order
     // ZRANGE reports, not insertion order (#418).
-    db.updateSortedSet(key, zset => zset.convertToSkiplist())
+    convertSortedZset(db, key)
     const members = getSortedMembers(value)
     return { type: 'zset', elements: members.map(entry => entry.member) }
   }
   throw new WrongTypeRedisError()
+}
+
+function convertSortedZset(db: RedisDatabase, key: Buffer): void {
+  if (db.storedEntry(key)?.value.type !== 'zset') return
+  db.updateSortedSet(key, zset => zset.convertToSkiplist())
 }
 
 function sortNumericScore(
@@ -1064,12 +1081,16 @@ function runSort(
     if (output.length === 0) {
       db.delete(options.store)
     } else {
+      const values = output.map(value => value ?? Buffer.alloc(0))
       db.withOrigin('sortstore').set(
         options.store,
-        builtList(
-          output.map(value => value ?? Buffer.alloc(0)),
-          listEncodingRules(ctx.server),
-        ),
+        builtList(values, listEncodingRules(ctx.server)),
+        {
+          onReplica: replica => {
+            convertSortedZset(replica.databases[db.id], args.key)
+            return builtList(values, replica.encodingRules().list)
+          },
+        },
       )
     }
     return integer(output.length)

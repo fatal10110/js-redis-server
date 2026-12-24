@@ -6,12 +6,55 @@ import type {
   RedisSortedSetMember,
   StoredView,
 } from '../../state/data-types'
-import type { RedisServerState } from '../../state'
-import type { ZsetEncodingRules } from '../../state/zset-encoding'
+import type { RedisDatabase, RedisServerState } from '../../state'
+import type { ReplicaContext } from '../../state/replica-replay'
+import {
+  storedZsetConvertedIfFits,
+  type ZsetEncodingRules,
+} from '../../state/zset-encoding'
 import { getSortedMembers } from '../../state/zset-order'
 import { configuredZsetListpackLimits } from '../config'
 
 export { getSortedMembers }
+
+/**
+ * Stores the sorted set `build` makes under the server's encoding rules, and
+ * on a `replica` under its own and from its own sources. One write replacing
+ * whatever the destination held, like real Redis's setKey(): any type, its TTL
+ * cleared, a single event.
+ */
+export function storeZset(
+  db: RedisDatabase,
+  server: RedisServerState,
+  destination: Buffer,
+  build: (
+    rules: ZsetEncodingRules,
+    replica?: ReplicaContext,
+  ) => RedisSortedSetData,
+): void {
+  db.set(destination, build(zsetEncodingRules(server)), {
+    onReplica: replica => build(replica.encodingRules().zset, replica),
+  })
+}
+
+/**
+ * {@link storeZset} for a result that is a listpack again when it fits.
+ * Without `onReplica` a replica stores the same members.
+ */
+export function storeZsetMembers(
+  db: RedisDatabase,
+  server: RedisServerState,
+  destination: Buffer,
+  members: ReadonlyMap<string, RedisSortedSetMember>,
+  onReplica?: (
+    replica: ReplicaContext,
+  ) => ReadonlyMap<string, RedisSortedSetMember>,
+): void {
+  storeZset(db, server, destination, (rules, replica) => {
+    const own = replica && onReplica ? onReplica(replica) : members
+    return storedZsetConvertedIfFits(new Map(own), rules)
+  })
+}
 
 /** The first `count` members a pop from this end takes, in that order. */
 export function membersToPop(

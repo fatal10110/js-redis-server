@@ -601,7 +601,16 @@ master propagated, so where that is another one (`INCRBYFLOAT` as `SET`, `SPOP`
 as `SREM`s) the event carries `replicaEvents` (`announceOnReplica` in an
 `update*` mutator); an expiry becomes a `del`. The first event of a command
 that is propagated as it is carries `missedKeys`, the read lookups the replica
-misses too (`keymiss`). An `unpropagated` event is not replicated at all. The
+misses too (`keymiss`). An `unpropagated` event is not replicated at all.
+A real replica also encodes a value by its own CONFIG limits and by what the
+value went through there, so a hash, list, set or zset write carries `replay`
+([`src/state/replica-replay.ts`](../src/state/replica-replay.ts)): the steps an
+`update*` mutator recorded, which the replica repeats on its own value, or the
+`onReplica` function of a `set()`, which builds the value under the replica's
+rules (#930). A `Tracked*` method that changes such a value has to record its
+step. A full resync passes the values through the RDB format instead. The last
+`flush` of a `FLUSHALL` is marked `endsFlushall`, on which a replica with save
+points saves (#906). The
 [`KeyspaceNotifier`](../src/state/keyspace-notifier.ts) subscribes to this
 bus and republishes mutations as Redis keyspace/keyevent notifications through
 the `RedisPubSubBroker` when `notify-keyspace-events` is enabled. Lifecycle
@@ -663,10 +672,10 @@ any `XREADGROUP` history read (the `stream.consumer-active-time` gate).
 the RDB object DUMP returns and back (RESTORE, and MIGRATE after it): CRC-64,
 LZF, listpack / ziplist / intset codecs and `createDumpPayload` /
 `verifyDumpPayload` / `deserializeValue`, parameterized by an `RdbFormat`
-derived from the profile's `rdb.version-*` gates. DUMP derives a list's
-nodes from its content and the CONFIG encoding limits, not from the nodes the
-list records, so a list may be restored with other nodes than it had. RESTORE
-records the nodes of the payload.
+derived from the profile's `rdb.version-*` gates. DUMP writes the
+nodes a list records. Before 7.2 a list records none (every list is a quicklist
+there), so DUMP derives them from its content and the CONFIG encoding limits.
+RESTORE records the nodes of the payload.
 
 [`src/state/rdb/file.ts`](../src/state/rdb/file.ts) saves and loads the whole
 server that way for `SAVE`, `BGSAVE`, `DEBUG RELOAD` and, with `save` points,

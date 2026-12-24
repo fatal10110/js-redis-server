@@ -415,6 +415,28 @@ export function quicklistNodeSizes(
   )
 }
 
+/**
+ * The nodes a real server would write for `list`: the ones it holds, which can
+ * be short after removals or another `list-max-listpack-size`. A list without
+ * them (before 7.2, or stored by a caller of the state API) gets the nodes
+ * RPUSH builds.
+ */
+function heldNodes(
+  list: StoredView<RedisListData>,
+  format: RdbFormat,
+  limits: EncodingLimits,
+): QuicklistNode[] {
+  if (!format.listpackSets || !list.nodes) {
+    return quicklistNodes(list.values, format, limits.listMaxListpackSize)
+  }
+  let start = 0
+  return list.nodes.map(({ count, plain = false }) => {
+    const values = list.values.slice(start, start + count)
+    start += count
+    return { plain, values }
+  })
+}
+
 function ziplistEntryLength(value: Buffer, prevEntry: number): number {
   // prevlen + encoding + data, as encodeZiplist() lays the entry out.
   return encodeZiplist([value]).length - 11 + (prevEntry < 254 ? 0 : 4)
@@ -426,7 +448,7 @@ function writeList(
   format: RdbFormat,
   limits: EncodingLimits,
 ): void {
-  const nodes = quicklistNodes(list.values, format, limits.listMaxListpackSize)
+  const nodes = heldNodes(list, format, limits)
   if (!format.listpacks) {
     w.byte(RDB_TYPE.LIST_QUICKLIST).len(nodes.length)
     for (const node of nodes) w.string(encodeZiplist(node.values))
@@ -819,7 +841,7 @@ function loadObject(
           type === RDB_TYPE.ZSET_2 ? r.binaryDouble() : r.textDouble()
         pairs.push({ member, score })
       }
-      return buildZset(pairs, limits, true)
+      return buildZset(pairs, limits, format, true)
     }
     case RDB_TYPE.ZSET_ZIPLIST:
     case RDB_TYPE.ZSET_LISTPACK: {
@@ -838,7 +860,7 @@ function loadObject(
             typeof score === 'bigint' ? Number(score) : parseDoubleText(score),
         })
       }
-      return buildZset(pairs, limits, false)
+      return buildZset(pairs, limits, format, false)
     }
 
     case RDB_TYPE.HASH: {
@@ -982,11 +1004,13 @@ function buildSet(members: readonly Buffer[]): RedisSetData {
 /**
  * A sorted set as `rdbLoadObject()` leaves it: a loaded skiplist becomes a
  * listpack when it fits both limits; a loaded listpack stays one unless it
- * holds more entries than `zset-max-listpack-entries`.
+ * holds more entries than `zset-max-listpack-entries`. From 7.0 a skiplist's
+ * -0 becomes 0 on the way into a listpack, which stores it as an integer.
  */
 function buildZset(
   pairs: readonly RedisSortedSetMember[],
   limits: EncodingLimits,
+  format: RdbFormat,
   fromSkiplist: boolean,
 ): RedisSortedSetData {
   if (pairs.length === 0) throw new RdbFormatError()
@@ -1001,11 +1025,13 @@ function buildZset(
   }
   const tooMany = members.size > limits.zsetMaxListpackEntries
   const tooLong = fromSkiplist && longest > limits.zsetMaxListpackValue
-  return {
-    type: 'zset',
-    members,
-    encoding: tooMany || tooLong ? 'skiplist' : 'listpack',
+  const encoding = tooMany || tooLong ? 'skiplist' : 'listpack'
+  if (fromSkiplist && encoding === 'listpack' && format.listpacks) {
+    for (const [hex, { member, score }] of members) {
+      if (Object.is(score, -0)) members.set(hex, { member, score: 0 })
+    }
   }
+  return { type: 'zset', members, encoding }
 }
 
 /**

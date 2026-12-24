@@ -441,24 +441,23 @@ function setexHashFields(
   // Real Redis propagates a time already past as the HDEL of the fields that
   // existed: nothing when there were none.
   const replaced = past ? countLiveFields(args, now, ctx) : 0
-  const db = (event: string) => {
-    const origin = ctx.db.withOrigin(event)
-    return past && replaced === 0 ? origin.unpropagated() : origin
-  }
-  const conditionMet = db('hset').updateHash(args.key, hash => {
-    if (!meetsHsetexCondition(hash, args)) return false
+  const hsetDb = ctx.db.withOrigin('hset')
+  const conditionMet = (past ? hsetDb.unpropagated() : hsetDb).updateHash(
+    args.key,
+    hash => {
+      if (!meetsHsetexCondition(hash, args)) return false
 
-    // Valkey's HSETEX has no up-front conversion (valkey@9.0.0 t_hash.c:1264).
-    if (!rules.fieldTtlHashtable) hash.prepareForAdd(args.pairs, rules)
-    // An expire time replaces the old one below, not here.
-    const keepTtl = plan.kind === 'keepttl' || plan.kind === 'expireAt'
-    const options = { forceDirty: true, keepTtl }
-    for (const { field, value } of args.pairs) {
-      hash.setField(field, value, options, rules)
-    }
-    if (past) hash.announceOnReplica()
-    return true
-  })
+      // Valkey's HSETEX has no up-front conversion (valkey@9.0.0 t_hash.c:1264).
+      if (!rules.fieldTtlHashtable) hash.prepareForAdd(args.pairs, rules)
+      // An expire time replaces the old one below, not here.
+      const keepTtl = plan.kind === 'keepttl' || plan.kind === 'expireAt'
+      const options = { forceDirty: true, keepTtl }
+      for (const { field, value } of args.pairs) {
+        hash.setField(field, value, options, rules)
+      }
+      return true
+    },
+  )
 
   if (!conditionMet) {
     return integer(0)
@@ -467,7 +466,10 @@ function setexHashFields(
   // Real Redis announces the TTL as its own event after `hset`: `hexpire`,
   // or `hdel` (then `del` if the hash empties) for a time already past.
   if (plan.kind === 'expireAt') {
-    db(past ? 'hdel' : 'hexpire').updateHash(args.key, hash => {
+    const expireDb = ctx.db.withOrigin(past ? 'hdel' : 'hexpire')
+    const unpropagated = past && replaced === 0
+    const db = unpropagated ? expireDb.unpropagated() : expireDb
+    db.updateHash(args.key, hash => {
       hash.updateFieldTtls(rules, () => {
         for (const { field } of args.pairs) {
           if (past) hash.deleteField(field)
@@ -1501,6 +1503,7 @@ export const hincrbyfloatCommand = defineCommand({
       }
       // ld2string(…, LD_STR_HUMAN): the reply and the stored value (#543).
       const valueBuf = Buffer.from(formatIncrByFloatResult(next))
+      hash.prepareReplicasForAdd([{ field: args.field, value: valueBuf }])
       hash.setField(
         args.field,
         valueBuf,

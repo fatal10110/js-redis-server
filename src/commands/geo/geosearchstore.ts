@@ -10,8 +10,7 @@ import {
   resolveGeoSearch,
   type GeoSearchParse,
 } from './search-core'
-import { storedZsetConvertedIfFits } from '../../state/zset-encoding'
-import { zsetEncodingRules } from '../zsets/helpers'
+import { storeZsetMembers } from '../zsets/helpers'
 
 type GeoSearchStoreArgs = {
   destination: Buffer
@@ -72,10 +71,7 @@ export const geosearchstoreCommand = defineCommand({
 
     // One write replacing whatever the destination held: a single
     // `geosearchstore`, not `del` followed by it.
-    ctx.db.set(
-      args.destination,
-      storedZsetConvertedIfFits(members, zsetEncodingRules(ctx.server)),
-    )
+    storeZsetMembers(ctx.db, ctx.server, args.destination, members)
     return integer(members.size)
   },
 })

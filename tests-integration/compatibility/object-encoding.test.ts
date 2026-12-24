@@ -302,18 +302,52 @@ describe(`OBJECT ENCODING (${testRunner.getBackendName()}, ${profile})`, () => {
     )
   })
 
+  /** Restores what DUMP gives for `source` under a fresh key. */
+  async function restored(source: string): Promise<string> {
+    const target = randomKey()
+    conn.write(commandFrame('DUMP', source))
+    const dumped = await conn.readRawFrame()
+    const payload = dumped.subarray(dumped.indexOf('\n') + 1, -2)
+    conn.write(commandFrame('RESTORE', target, '0', payload))
+    assert.strictEqual((await conn.readRawFrame()).toString(), '+OK\r\n')
+    return target
+  }
+
   test('RESTORE gives a list the encoding it is dumped with', async () => {
     for (const values of [['a'], [x(3000), x(3000), x(3000)]]) {
       const source = randomKey()
-      const target = randomKey()
       await send('RPUSH', source, ...values)
-      conn.write(commandFrame('DUMP', source))
-      const dumped = await conn.readRawFrame()
-      const payload = dumped.subarray(dumped.indexOf('\n') + 1, -2)
-      conn.write(commandFrame('RESTORE', target, '0', payload))
-      assert.strictEqual((await conn.readRawFrame()).toString(), '+OK\r\n')
+      const target = await restored(source)
       assert.strictEqual(await encoding(target), await encoding(source))
     }
+  })
+
+  test('RESTORE keeps the short nodes of a quicklist', async () => {
+    const source = randomKey()
+    await send('RPUSH', source, 'a', x(5000), x(5000), 'b')
+    await send('LREM', source, '0', x(5000))
+    const target = await restored(source)
+    assert.strictEqual(await encoding(source), 'quicklist')
+    assert.strictEqual(await encoding(target), 'quicklist')
+    assert.strictEqual(
+      await send('LRANGE', target, '0', '-1'),
+      '*2\r\n$1\r\na\r\n$1\r\nb\r\n',
+    )
+  })
+
+  test('RESTORE of a skiplist into a listpack makes -0 a 0 from 7.0', async () => {
+    const source = randomKey()
+    // Too long for a listpack, and still a skiplist without that member.
+    await send('ZADD', source, '1', x(65), '-0', 'm')
+    await send('ZREM', source, x(65))
+    const target = await restored(source)
+    assert.strictEqual(await encoding(source), 'skiplist')
+    assert.strictEqual(await encoding(target), LISTPACK)
+    assert.strictEqual(await send('ZSCORE', source, 'm'), '$2\r\n-0\r\n')
+    assert.strictEqual(
+      await send('ZSCORE', target, 'm'),
+      profile === 'redis-6.2' ? '$2\r\n-0\r\n' : '$1\r\n0\r\n',
+    )
   })
 
   test('a list restored from an old ziplist payload is a quicklist', async () => {
