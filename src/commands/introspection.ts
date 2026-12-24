@@ -25,6 +25,7 @@ export function commandKeySpec(
  * (`commandTableEntry`), its documentation from `commandDocsEntry`.
  * `uncaptured` is what a real server reports for a subcommand its captured
  * table lacks: a custom `{ flavor, version }` profile newer than the capture.
+ * Its documentation goes in command-docs-uncaptured.ts.
  */
 export function commandSubcommandInfo(
   name: string,

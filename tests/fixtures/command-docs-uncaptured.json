@@ -1,0 +1,62 @@
+[
+  {
+    "flavor": "redis",
+    "version": "8.2.3",
+    "name": "cluster|slot-stats",
+    "reply": "*2\r\n$18\r\ncluster|slot-stats\r\n*10\r\n$7\r\nsummary\r\n$80\r\nReturn an array of slot usage statistics for slots assigned to the current node.\r\n$5\r\nsince\r\n$5\r\n8.2.0\r\n$5\r\ngroup\r\n$7\r\ncluster\r\n$10\r\ncomplexity\r\n$98\r\nO(N) where N is the total number of slots based on arguments. O(N*log(N)) with ORDERBY subcommand.\r\n$9\r\narguments\r\n*1\r\n*6\r\n$4\r\nname\r\n$6\r\nfilter\r\n$4\r\ntype\r\n$5\r\noneof\r\n$9\r\narguments\r\n*2\r\n*8\r\n$4\r\nname\r\n$10\r\nslotsrange\r\n$4\r\ntype\r\n$5\r\nblock\r\n$5\r\ntoken\r\n$10\r\nSLOTSRANGE\r\n$9\r\narguments\r\n*2\r\n*6\r\n$4\r\nname\r\n$10\r\nstart-slot\r\n$4\r\ntype\r\n$7\r\ninteger\r\n$12\r\ndisplay_text\r\n$10\r\nstart-slot\r\n*6\r\n$4\r\nname\r\n$8\r\nend-slot\r\n$4\r\ntype\r\n$7\r\ninteger\r\n$12\r\ndisplay_text\r\n$8\r\nend-slot\r\n*8\r\n$4\r\nname\r\n$7\r\norderby\r\n$4\r\ntype\r\n$5\r\nblock\r\n$5\r\ntoken\r\n$7\r\nORDERBY\r\n$9\r\narguments\r\n*3\r\n*6\r\n$4\r\nname\r\n$6\r\nmetric\r\n$4\r\ntype\r\n$6\r\nstring\r\n$12\r\ndisplay_text\r\n$6\r\nmetric\r\n*10\r\n$4\r\nname\r\n$5\r\nlimit\r\n$4\r\ntype\r\n$7\r\ninteger\r\n$12\r\ndisplay_text\r\n$5\r\nlimit\r\n$5\r\ntoken\r\n$5\r\nLIMIT\r\n$5\r\nflags\r\n*1\r\n+optional\r\n*8\r\n$4\r\nname\r\n$5\r\norder\r\n$4\r\ntype\r\n$5\r\noneof\r\n$5\r\nflags\r\n*1\r\n+optional\r\n$9\r\narguments\r\n*2\r\n*8\r\n$4\r\nname\r\n$3\r\nasc\r\n$4\r\ntype\r\n$10\r\npure-token\r\n$12\r\ndisplay_text\r\n$3\r\nasc\r\n$5\r\ntoken\r\n$3\r\nASC\r\n*8\r\n$4\r\nname\r\n$4\r\ndesc\r\n$4\r\ntype\r\n$10\r\npure-token\r\n$12\r\ndisplay_text\r\n$4\r\ndesc\r\n$5\r\ntoken\r\n$4\r\nDESC\r\n"
+  },
+  {
+    "flavor": "redis",
+    "version": "8.2.3",
+    "name": "cluster|syncslots",
+    "reply": "*0\r\n"
+  },
+  {
+    "flavor": "redis",
+    "version": "8.2.3",
+    "name": "cluster|migration",
+    "reply": "*0\r\n"
+  },
+  {
+    "flavor": "redis",
+    "version": "8.4.0",
+    "name": "cluster|slot-stats",
+    "reply": "*2\r\n$18\r\ncluster|slot-stats\r\n*10\r\n$7\r\nsummary\r\n$80\r\nReturn an array of slot usage statistics for slots assigned to the current node.\r\n$5\r\nsince\r\n$5\r\n8.2.0\r\n$5\r\ngroup\r\n$7\r\ncluster\r\n$10\r\ncomplexity\r\n$98\r\nO(N) where N is the total number of slots based on arguments. O(N*log(N)) with ORDERBY subcommand.\r\n$9\r\narguments\r\n*1\r\n*6\r\n$4\r\nname\r\n$6\r\nfilter\r\n$4\r\ntype\r\n$5\r\noneof\r\n$9\r\narguments\r\n*2\r\n*8\r\n$4\r\nname\r\n$10\r\nslotsrange\r\n$4\r\ntype\r\n$5\r\nblock\r\n$5\r\ntoken\r\n$10\r\nSLOTSRANGE\r\n$9\r\narguments\r\n*2\r\n*6\r\n$4\r\nname\r\n$10\r\nstart-slot\r\n$4\r\ntype\r\n$7\r\ninteger\r\n$12\r\ndisplay_text\r\n$10\r\nstart-slot\r\n*6\r\n$4\r\nname\r\n$8\r\nend-slot\r\n$4\r\ntype\r\n$7\r\ninteger\r\n$12\r\ndisplay_text\r\n$8\r\nend-slot\r\n*8\r\n$4\r\nname\r\n$7\r\norderby\r\n$4\r\ntype\r\n$5\r\nblock\r\n$5\r\ntoken\r\n$7\r\nORDERBY\r\n$9\r\narguments\r\n*3\r\n*6\r\n$4\r\nname\r\n$6\r\nmetric\r\n$4\r\ntype\r\n$6\r\nstring\r\n$12\r\ndisplay_text\r\n$6\r\nmetric\r\n*10\r\n$4\r\nname\r\n$5\r\nlimit\r\n$4\r\ntype\r\n$7\r\ninteger\r\n$12\r\ndisplay_text\r\n$5\r\nlimit\r\n$5\r\ntoken\r\n$5\r\nLIMIT\r\n$5\r\nflags\r\n*1\r\n+optional\r\n*8\r\n$4\r\nname\r\n$5\r\norder\r\n$4\r\ntype\r\n$5\r\noneof\r\n$5\r\nflags\r\n*1\r\n+optional\r\n$9\r\narguments\r\n*2\r\n*8\r\n$4\r\nname\r\n$3\r\nasc\r\n$4\r\ntype\r\n$10\r\npure-token\r\n$12\r\ndisplay_text\r\n$3\r\nasc\r\n$5\r\ntoken\r\n$3\r\nASC\r\n*8\r\n$4\r\nname\r\n$4\r\ndesc\r\n$4\r\ntype\r\n$10\r\npure-token\r\n$12\r\ndisplay_text\r\n$4\r\ndesc\r\n$5\r\ntoken\r\n$4\r\nDESC\r\n"
+  },
+  {
+    "flavor": "redis",
+    "version": "8.4.0",
+    "name": "cluster|syncslots",
+    "reply": "*2\r\n$17\r\ncluster|syncslots\r\n*10\r\n$7\r\nsummary\r\n$74\r\nInternal command for atomic slot migration protocol between cluster nodes.\r\n$5\r\nsince\r\n$5\r\n8.4.0\r\n$5\r\ngroup\r\n$7\r\ncluster\r\n$10\r\ncomplexity\r\n$4\r\nO(1)\r\n$9\r\narguments\r\n*1\r\n*6\r\n$4\r\nname\r\n$10\r\nsubcommand\r\n$4\r\ntype\r\n$5\r\noneof\r\n$9\r\narguments\r\n*7\r\n*8\r\n$4\r\nname\r\n$4\r\nsync\r\n$4\r\ntype\r\n$5\r\nblock\r\n$5\r\ntoken\r\n$4\r\nSYNC\r\n$9\r\narguments\r\n*2\r\n*6\r\n$4\r\nname\r\n$7\r\ntask-id\r\n$4\r\ntype\r\n$6\r\nstring\r\n$12\r\ndisplay_text\r\n$7\r\ntask-id\r\n*8\r\n$4\r\nname\r\n$10\r\nslot-range\r\n$4\r\ntype\r\n$5\r\nblock\r\n$5\r\nflags\r\n*1\r\n+multiple\r\n$9\r\narguments\r\n*2\r\n*6\r\n$4\r\nname\r\n$10\r\nstart-slot\r\n$4\r\ntype\r\n$7\r\ninteger\r\n$12\r\ndisplay_text\r\n$10\r\nstart-slot\r\n*6\r\n$4\r\nname\r\n$8\r\nend-slot\r\n$4\r\ntype\r\n$7\r\ninteger\r\n$12\r\ndisplay_text\r\n$8\r\nend-slot\r\n*8\r\n$4\r\nname\r\n$7\r\ntask-id\r\n$4\r\ntype\r\n$6\r\nstring\r\n$12\r\ndisplay_text\r\n$7\r\ntask-id\r\n$5\r\ntoken\r\n$10\r\nRDBCHANNEL\r\n*8\r\n$4\r\nname\r\n$12\r\nsnapshot-eof\r\n$4\r\ntype\r\n$10\r\npure-token\r\n$12\r\ndisplay_text\r\n$12\r\nsnapshot-eof\r\n$5\r\ntoken\r\n$12\r\nSNAPSHOT-EOF\r\n*8\r\n$4\r\nname\r\n$10\r\nstream-eof\r\n$4\r\ntype\r\n$10\r\npure-token\r\n$12\r\ndisplay_text\r\n$10\r\nstream-eof\r\n$5\r\ntoken\r\n$10\r\nSTREAM-EOF\r\n*8\r\n$4\r\nname\r\n$3\r\nack\r\n$4\r\ntype\r\n$5\r\nblock\r\n$5\r\ntoken\r\n$3\r\nACK\r\n$9\r\narguments\r\n*2\r\n*6\r\n$4\r\nname\r\n$5\r\nstate\r\n$4\r\ntype\r\n$6\r\nstring\r\n$12\r\ndisplay_text\r\n$5\r\nstate\r\n*6\r\n$4\r\nname\r\n$6\r\noffset\r\n$4\r\ntype\r\n$7\r\ninteger\r\n$12\r\ndisplay_text\r\n$6\r\noffset\r\n*8\r\n$4\r\nname\r\n$5\r\nerror\r\n$4\r\ntype\r\n$6\r\nstring\r\n$12\r\ndisplay_text\r\n$5\r\nerror\r\n$5\r\ntoken\r\n$4\r\nFAIL\r\n*8\r\n$4\r\nname\r\n$4\r\nconf\r\n$4\r\ntype\r\n$5\r\nblock\r\n$5\r\ntoken\r\n$4\r\nCONF\r\n$9\r\narguments\r\n*2\r\n*8\r\n$4\r\nname\r\n$6\r\noption\r\n$4\r\ntype\r\n$6\r\nstring\r\n$12\r\ndisplay_text\r\n$6\r\noption\r\n$5\r\nflags\r\n*1\r\n+multiple\r\n*8\r\n$4\r\nname\r\n$5\r\nvalue\r\n$4\r\ntype\r\n$6\r\nstring\r\n$12\r\ndisplay_text\r\n$5\r\nvalue\r\n$5\r\nflags\r\n*1\r\n+multiple\r\n"
+  },
+  {
+    "flavor": "redis",
+    "version": "8.4.0",
+    "name": "cluster|migration",
+    "reply": "*2\r\n$17\r\ncluster|migration\r\n*10\r\n$7\r\nsummary\r\n$41\r\nStart, monitor and cancel slot migration.\r\n$5\r\nsince\r\n$5\r\n8.4.0\r\n$5\r\ngroup\r\n$7\r\ncluster\r\n$10\r\ncomplexity\r\n$92\r\nO(N) where N is the total number of the slots between the start slot and end slot arguments.\r\n$9\r\narguments\r\n*1\r\n*6\r\n$4\r\nname\r\n$10\r\nsubcommand\r\n$4\r\ntype\r\n$5\r\noneof\r\n$9\r\narguments\r\n*3\r\n*10\r\n$4\r\nname\r\n$6\r\nimport\r\n$4\r\ntype\r\n$5\r\nblock\r\n$5\r\ntoken\r\n$6\r\nIMPORT\r\n$5\r\nflags\r\n*1\r\n+multiple\r\n$9\r\narguments\r\n*2\r\n*6\r\n$4\r\nname\r\n$10\r\nstart-slot\r\n$4\r\ntype\r\n$7\r\ninteger\r\n$12\r\ndisplay_text\r\n$10\r\nstart-slot\r\n*6\r\n$4\r\nname\r\n$8\r\nend-slot\r\n$4\r\ntype\r\n$7\r\ninteger\r\n$12\r\ndisplay_text\r\n$8\r\nend-slot\r\n*8\r\n$4\r\nname\r\n$6\r\ncancel\r\n$4\r\ntype\r\n$5\r\noneof\r\n$5\r\ntoken\r\n$6\r\nCANCEL\r\n$9\r\narguments\r\n*2\r\n*8\r\n$4\r\nname\r\n$7\r\ntask-id\r\n$4\r\ntype\r\n$6\r\nstring\r\n$12\r\ndisplay_text\r\n$7\r\ntask-id\r\n$5\r\ntoken\r\n$2\r\nID\r\n*8\r\n$4\r\nname\r\n$3\r\nall\r\n$4\r\ntype\r\n$10\r\npure-token\r\n$12\r\ndisplay_text\r\n$3\r\nall\r\n$5\r\ntoken\r\n$3\r\nALL\r\n*8\r\n$4\r\nname\r\n$6\r\nstatus\r\n$4\r\ntype\r\n$5\r\noneof\r\n$5\r\ntoken\r\n$6\r\nSTATUS\r\n$9\r\narguments\r\n*2\r\n*10\r\n$4\r\nname\r\n$7\r\ntask-id\r\n$4\r\ntype\r\n$6\r\nstring\r\n$12\r\ndisplay_text\r\n$7\r\ntask-id\r\n$5\r\ntoken\r\n$2\r\nID\r\n$5\r\nflags\r\n*1\r\n+optional\r\n*10\r\n$4\r\nname\r\n$3\r\nall\r\n$4\r\ntype\r\n$10\r\npure-token\r\n$12\r\ndisplay_text\r\n$3\r\nall\r\n$5\r\ntoken\r\n$3\r\nALL\r\n$5\r\nflags\r\n*1\r\n+optional\r\n"
+  },
+  {
+    "flavor": "redis",
+    "version": "8.4.0",
+    "name": "client|import-source",
+    "reply": "*0\r\n"
+  },
+  {
+    "flavor": "valkey",
+    "version": "8.1.0",
+    "name": "cluster|slot-stats",
+    "reply": "*2\r\n$18\r\ncluster|slot-stats\r\n*10\r\n$7\r\nsummary\r\n$80\r\nReturn an array of slot usage statistics for slots assigned to the current node.\r\n$5\r\nsince\r\n$5\r\n8.0.0\r\n$5\r\ngroup\r\n$7\r\ncluster\r\n$10\r\ncomplexity\r\n$98\r\nO(N) where N is the total number of slots based on arguments. O(N*log(N)) with ORDERBY subcommand.\r\n$9\r\narguments\r\n*1\r\n*6\r\n$4\r\nname\r\n$6\r\nfilter\r\n$4\r\ntype\r\n$5\r\noneof\r\n$9\r\narguments\r\n*2\r\n*8\r\n$4\r\nname\r\n$10\r\nslotsrange\r\n$4\r\ntype\r\n$5\r\nblock\r\n$5\r\ntoken\r\n$10\r\nSLOTSRANGE\r\n$9\r\narguments\r\n*2\r\n*6\r\n$4\r\nname\r\n$10\r\nstart-slot\r\n$4\r\ntype\r\n$7\r\ninteger\r\n$12\r\ndisplay_text\r\n$10\r\nstart-slot\r\n*6\r\n$4\r\nname\r\n$8\r\nend-slot\r\n$4\r\ntype\r\n$7\r\ninteger\r\n$12\r\ndisplay_text\r\n$8\r\nend-slot\r\n*8\r\n$4\r\nname\r\n$7\r\norderby\r\n$4\r\ntype\r\n$5\r\nblock\r\n$5\r\ntoken\r\n$7\r\nORDERBY\r\n$9\r\narguments\r\n*3\r\n*6\r\n$4\r\nname\r\n$6\r\nmetric\r\n$4\r\ntype\r\n$6\r\nstring\r\n$12\r\ndisplay_text\r\n$6\r\nmetric\r\n*10\r\n$4\r\nname\r\n$5\r\nlimit\r\n$4\r\ntype\r\n$7\r\ninteger\r\n$12\r\ndisplay_text\r\n$5\r\nlimit\r\n$5\r\ntoken\r\n$5\r\nLIMIT\r\n$5\r\nflags\r\n*1\r\n+optional\r\n*8\r\n$4\r\nname\r\n$5\r\norder\r\n$4\r\ntype\r\n$5\r\noneof\r\n$5\r\nflags\r\n*1\r\n+optional\r\n$9\r\narguments\r\n*2\r\n*8\r\n$4\r\nname\r\n$3\r\nasc\r\n$4\r\ntype\r\n$10\r\npure-token\r\n$12\r\ndisplay_text\r\n$3\r\nasc\r\n$5\r\ntoken\r\n$3\r\nASC\r\n*8\r\n$4\r\nname\r\n$4\r\ndesc\r\n$4\r\ntype\r\n$10\r\npure-token\r\n$12\r\ndisplay_text\r\n$4\r\ndesc\r\n$5\r\ntoken\r\n$4\r\nDESC\r\n"
+  },
+  {
+    "flavor": "valkey",
+    "version": "8.1.0",
+    "name": "cluster|syncslots",
+    "reply": "*0\r\n"
+  },
+  {
+    "flavor": "valkey",
+    "version": "8.1.0",
+    "name": "client|import-source",
+    "reply": "*2\r\n$20\r\nclient|import-source\r\n*10\r\n$7\r\nsummary\r\n$67\r\nMark this client as an import source when server is in import mode.\r\n$5\r\nsince\r\n$5\r\n8.1.0\r\n$5\r\ngroup\r\n$10\r\nconnection\r\n$10\r\ncomplexity\r\n$4\r\nO(1)\r\n$9\r\narguments\r\n*1\r\n*6\r\n$4\r\nname\r\n$7\r\nenabled\r\n$4\r\ntype\r\n$5\r\noneof\r\n$9\r\narguments\r\n*2\r\n*8\r\n$4\r\nname\r\n$2\r\non\r\n$4\r\ntype\r\n$10\r\npure-token\r\n$12\r\ndisplay_text\r\n$2\r\non\r\n$5\r\ntoken\r\n$2\r\nON\r\n*8\r\n$4\r\nname\r\n$3\r\noff\r\n$4\r\ntype\r\n$10\r\npure-token\r\n$12\r\ndisplay_text\r\n$3\r\noff\r\n$5\r\ntoken\r\n$3\r\nOFF\r\n"
+  }
+]

@@ -1,5 +1,6 @@
 import { describe, test } from 'node:test'
 import assert from 'node:assert'
+import DOCS from './fixtures/command-docs-uncaptured.json'
 import { createByteCluster } from './valkey-cluster'
 
 // #864: subcommands of versions between or after the captured command tables,
@@ -48,6 +49,27 @@ describe('COMMAND INFO of subcommands without a captured entry', () => {
         await cluster.connect()(['COMMAND', 'INFO', name]),
         reply,
       )
+    })
+  }
+})
+
+// tests/fixtures/command-docs-uncaptured.json: the replies of the same servers.
+// Valkey 8.1 documents SLOT-STATS as its captured 8.0 does, not as Redis 8.2.
+describe('COMMAND DOCS of subcommands without a captured entry', () => {
+  for (const { flavor, version, name, reply } of DOCS) {
+    test(`${name} on ${flavor} ${version}`, async t => {
+      const cluster = createByteCluster({
+        flavor: flavor as 'redis' | 'valkey',
+        version,
+      })
+      t.after(() => cluster.close())
+      const send = cluster.connect()
+      assert.strictEqual(await send(['COMMAND', 'DOCS', name]), reply)
+
+      // The container nests the same entry.
+      const nested = await send(['COMMAND', 'DOCS', name.split('|')[0]])
+      const entry = reply.slice(reply.indexOf('\r\n') + 2)
+      assert.ok(entry === '' ? !nested.includes(name) : nested.includes(entry))
     })
   }
 })
