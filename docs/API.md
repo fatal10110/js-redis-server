@@ -281,7 +281,9 @@ mix it up with `seed`, which loads keys.
 `math.random` starts as after `math.randomseed(randomSeed)`. On `redis-6.2` that
 happens before every script, and on later profiles once for the server. Without
 `randomSeed` it gives the same numbers on each run, as on a real server that has
-just started.
+just started. The exception is a `redis-6.2` script that calls
+`redis.replicate_commands()` before it writes: other numbers follow each call, and
+only `randomSeed` makes them repeat.
 
 ## Closing
 

@@ -54,6 +54,7 @@ import {
   revealGlobals,
   type LibraryFunction,
 } from './lua-library'
+import { LuaRandomState, type LuaRandomSequence } from './lua-random-state'
 import {
   RedisValue,
   bigNumberBytes,
@@ -107,6 +108,9 @@ const EMPTY_SCRIPT = Buffer.alloc(0)
 /** A call the scripting layer refuses, for INFO, which keeps only its code. */
 const REFUSED = { kind: 'error', code: 'ERR', message: '' } as const
 
+/** How many seeds C's `rand()` picks from. */
+const RAND_RANGE = 2 ** 31
+
 /** How the engine ends a run that used up its instruction budget. */
 const FUEL_LIMIT_ERROR = Buffer.from('Script killed by fuel limit')
 
@@ -123,6 +127,7 @@ export class RedisLuaRuntime {
   private broken = false
   /** Run before each script, see the constructor. */
   private readonly scriptSeeding: Buffer | undefined
+  private readonly random: LuaRandomState | null
   /** What a library must not see while it loads, once asked for. */
   private loadHidden: ReadonlySet<string> | null = null
 
@@ -130,12 +135,17 @@ export class RedisLuaRuntime {
    * `randomSeed` starts `math.random`'s sequence, before each script when
    * `reseeds` is set, as Redis 6.2 starts it with 0; else once, and scripts go
    * on with it. The engine must not reseed by itself then.
+   *
+   * `sequence` is shared by the runtimes of a server, so that `math.random`
+   * goes on from one to the other.
    */
   constructor(
     private readonly engine: LuaEngine,
     randomSeed?: number,
     reseeds = false,
+    private readonly sequence: LuaRandomSequence = {},
   ) {
+    this.random = LuaRandomState.of(engine)
     if (randomSeed === undefined) return
     // Lua takes the seed as a signed int.
     const seeding = Buffer.from(`math.randomseed(${randomSeed | 0})`)
@@ -180,6 +190,7 @@ export class RedisLuaRuntime {
     this.hostState.resp = 2
     this.hostState.keys = keys
     this.hostState.writes = noWrites()
+    if (this.sequence.words) this.random?.write(this.sequence.words)
 
     try {
       return this.guard(() => {
@@ -187,6 +198,7 @@ export class RedisLuaRuntime {
         return this.engine.evalWithArgs(script, [...keys], [...args])
       })
     } finally {
+      this.sequence.words = this.random?.read()
       this.hostState.ctx = null
       this.hostState.readOnly = false
       this.hostState.scriptSlot = null
@@ -382,15 +394,21 @@ export class RedisLuaRuntime {
 
   /**
    * `redis.replicate_commands()`: on 6.2 false once the script has written, as
-   * it could not switch to effects replication any more
+   * it could not switch to effects replication any more. Else it can use random
+   * numbers, so `math.random` gets a new seed on every call
    * (redis@6.2.14:src/scripting.c:1002-1013).
    */
   replicateCommands(): boolean {
     const { ctx, writes } = this.hostState
-    return (
-      !writes.dirty ||
-      ctx?.server.profile.has('script.replicate-commands-always-true') === true
-    )
+    if (!ctx) {
+      throw new Error('ERR Lua runtime is not initialized')
+    }
+
+    const { profile, random } = ctx.server
+    if (profile.has('script.replicate-commands-always-true')) return true
+    if (writes.dirty) return false
+    this.random?.seed(random.index(RAND_RANGE))
+    return true
   }
 
   /**
@@ -782,10 +800,15 @@ export function assertLuaInstructionLimit(limit: number): void {
 /** Longest delay a timer accepts; this one only has to exist, never fire. */
 const KEEP_ALIVE_MS = 0x7fffffff
 
+/** What a runtime runs. Redis 7.0+ and Valkey have a Lua state for each. */
+export type LuaRuntimeKind = 'scripts' | 'functions'
+
 export async function createRedisLuaRuntime(
   profile?: CompatibilityProfile,
   instructionLimit?: number,
   randomSeed?: number,
+  kind: LuaRuntimeKind = 'scripts',
+  sequence?: LuaRandomSequence,
 ): Promise<RedisLuaRuntime> {
   // LuaEngine.create() awaits WebAssembly compilation and instantiation, which
   // V8 runs on its worker threads and which hold nothing in the event loop. A
@@ -812,7 +835,10 @@ export async function createRedisLuaRuntime(
       redisProps: {
         ...luaRedisProps(profile),
         set_repl: { call: args => runtime!.setRepl(args) },
-        replicate_commands: { call: () => runtime!.replicateCommands() },
+        ...(kind === 'scripts' && {
+          ...SCRIPT_ONLY_PROPS,
+          replicate_commands: { call: () => runtime!.replicateCommands() },
+        }),
         ...(profile?.has('acl.check-cmd') && {
           acl_check_cmd: {
             call: (args: RedisPropArg[]) => runtime!.aclCheckCmd(args),
@@ -837,7 +863,7 @@ export async function createRedisLuaRuntime(
     const engine = await (hasPrint
       ? withPrintOnStderr(() => LuaEngine.create(options))
       : LuaEngine.create(options))
-    runtime = new RedisLuaRuntime(engine, randomSeed, reseeds)
+    runtime = new RedisLuaRuntime(engine, randomSeed, reseeds, sequence)
     return runtime
   } finally {
     clearTimeout(keepAlive)
@@ -931,10 +957,19 @@ const REPL_REPLICA = 2
 const REPL_ALL = REPL_AOF | REPL_REPLICA
 
 /**
+ * The debugger hooks, which do nothing outside a `SCRIPT DEBUG` session. Like
+ * `replicate_commands`, a function does not have them
+ * (redis@7.0.15:src/eval.c:201-219).
+ */
+const SCRIPT_ONLY_PROPS: RedisProps = {
+  breakpoint: { returns: false },
+  debug: { returns: null },
+}
+
+/**
  * The constant `redis.*` members the engine leaves to the host; those that
  * call back are in {@link createRedisLuaRuntime}. Every version has the
- * replication constants and the debugger hooks, which do nothing outside a
- * `SCRIPT DEBUG` session. 7.0 added `REDIS_VERSION` / `REDIS_VERSION_NUM`;
+ * replication constants. 7.0 added `REDIS_VERSION` / `REDIS_VERSION_NUM`;
  * Valkey reports the Redis version it forked from there (7.2.4, as its INFO
  * does) and its own under `VALKEY_VERSION` / `VALKEY_VERSION_NUM`, with
  * `SERVER_NAME`. Values checked against redis-server 6.2.24, 7.0.15, 7.2.16,
@@ -947,8 +982,6 @@ function luaRedisProps(profile?: CompatibilityProfile): RedisProps {
     REPL_SLAVE: { value: REPL_REPLICA },
     REPL_REPLICA: { value: REPL_REPLICA },
     REPL_ALL: { value: REPL_ALL },
-    breakpoint: { returns: false },
-    debug: { returns: null },
   }
   if (!profile?.has('script.redis-version-props')) {
     return props
