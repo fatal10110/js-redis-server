@@ -1377,9 +1377,10 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // profile (#923).
   'cluster.gossip-skips-receiver': { redis: '7.4.0', valkey: '8.0.0' },
   // A replica has the open slots of its master, which replicates CLUSTER
-  // SETSLOT, and answers a READONLY client ASK or TRYAGAIN by them
-  // (valkey@8.0.0 cluster.c:1065; masters only in valkey@7.2.4 :7323 and every
-  // Redis). Probed on clusters of redis 6.2.14, 7.0.15, 7.2.17, 7.4.4, 8.0.0
+  // SETSLOT, lists them on its own CLUSTER NODES line (valkey@8.0.0
+  // cluster_legacy.c:5624, #957), and answers a READONLY client ASK or TRYAGAIN
+  // by them (valkey@8.0.0 cluster.c:1065; masters only in valkey@7.2.4 :7323 and
+  // every Redis). Probed on clusters of redis 6.2.14, 7.0.15, 7.2.17, 7.4.4, 8.0.0
   // and valkey 7.2.11, 8.0.0, 8.1.0, 9.0.0 (#890).
   'cluster.replica-open-slots': { valkey: '8.0.0' },
   // LREM, XADD and the pops of a sorted set signal the key as modified, which
@@ -1454,4 +1455,10 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   'help.debug-set-close-after-reply': {
     valkey: ['8.0.14', '8.1.13', '9.0.9', '9.1.5', '9.2.1'],
   },
+  // The old owner of a slot that moved to another shard no longer has it
+  // MIGRATING, though only the new one was told (valkey@8.0.0
+  // cluster_legacy.c:2516). Before, it does until CLUSTER SETSLOT tells it
+  // (redis@8.0.0 cluster_legacy.c, valkey@7.2.5 cluster.c). Probed on six-node
+  // clusters of every profile (#948).
+  'cluster.moved-slot-closes': { valkey: '8.0.0' },
 }
