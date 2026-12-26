@@ -426,7 +426,8 @@ function setexHashFields(
     : parseHsetexArgs(rawArgs, profile, now)
   const { plan } = args
   const rules = hashEncodingRules(ctx.server)
-  const past = plan.kind === 'expireAt' && plan.at <= now
+  const past =
+    plan.kind === 'expireAt' && ctx.server.deletesAtDeadline(plan.at, now)
   // Without a pair there is nothing to set either.
   const setsNothing = args.pairs.length === 0
   if (setsNothing || (past && profile.has('hash.past-time-expires'))) {
@@ -807,7 +808,8 @@ function expireHashFields(
   const existingHash = ctx.db.readHash(args.key)
   // Valkey deletes for a time already past whatever the options say
   // (valkey@9.0.0 t_hash.c:1677).
-  const conditions = argsFirst && expiresAt <= now ? [] : options
+  const past = ctx.server.deletesAtDeadline(expiresAt, now)
+  const conditions = argsFirst && past ? [] : options
 
   if (!existingHash) {
     return array(fields.map(() => RedisValue.integer(-2)))
@@ -816,7 +818,7 @@ function expireHashFields(
   // Real Redis publishes every variant (HEXPIRE/HPEXPIRE/HEXPIREAT/
   // HPEXPIREAT) as `hexpire`, and a time already past — which deletes the
   // fields — as `hdel` or `hexpired` (then `del` if the hash empties).
-  const origin = expiresAt <= now ? pastTimeEvent(profile) : 'hexpire'
+  const origin = past ? pastTimeEvent(profile) : 'hexpire'
   const rules = hashEncodingRules(ctx.server)
   return ctx.db.withOrigin(origin).updateHash(args.key, hash => {
     let deleted = 0
@@ -833,7 +835,7 @@ function expireHashFields(
         return RedisValue.integer(0)
       }
 
-      if (expiresAt <= now) {
+      if (past) {
         hash.deleteField(field)
         deleted++
         return RedisValue.integer(2)
@@ -900,7 +902,9 @@ function getexHashFields(
 
   const now = ctx.server.clock.now()
   const rules = hashEncodingRules(ctx.server)
-  const eventDb = ctx.db.withOrigin(hgetexEvent(plan, now, profile))
+  const past =
+    plan.kind === 'expireAt' && ctx.server.deletesAtDeadline(plan.at, now)
+  const eventDb = ctx.db.withOrigin(hgetexEvent(plan, past, profile))
   // Redis signals its `hpersist` first, unlike that of HPERSIST.
   const db = profile.has('signal.hash-ttl-events-first')
     ? eventDb
@@ -915,7 +919,7 @@ function getexHashFields(
       if (plan.kind === 'persist') {
         hash.clearFieldExpiration(field)
       } else if (plan.kind === 'expireAt') {
-        if (plan.at <= now) {
+        if (past) {
           hash.deleteField(field)
           deleted++
         } else {
@@ -941,12 +945,12 @@ function getexHashFields(
 // past. A plain HGETEX changes nothing, so its name is never published.
 function hgetexEvent(
   plan: HgetexPlan,
-  now: number,
+  past: boolean,
   profile: CompatibilityProfile,
 ): string {
   if (plan.kind === 'persist') return 'hpersist'
   if (plan.kind === 'expireAt') {
-    return plan.at <= now ? pastTimeEvent(profile) : 'hexpire'
+    return past ? pastTimeEvent(profile) : 'hexpire'
   }
   return 'hgetex'
 }
@@ -1399,13 +1403,18 @@ export const hrandfieldCommand = defineCommand({
       () => (args.count === undefined ? bulk(null) : array([])),
       hash => {
         if (args.count === undefined) {
-          // entries() first: the walk it starts also skips a field that
-          // expires by the time `size` is read.
-          const entry = randomElement(hash.entries(), hash.size, random)
+          const { fields, size } = hash.drawable()
+          const entry = randomElement(fields, size, random)
           return bulk(entry?.field ?? null)
         }
 
-        const entries = Array.from(hash.entries())
+        // An import source sees expired fields, but only a reply made from the
+        // whole hash has them (`hrandfieldWithCountCommand()`, valkey@9.0.0
+        // t_hash.c:1884).
+        const drawn = args.count <= 1 || args.count * 3 <= hash.size
+        const entries = Array.from(
+          drawn ? hash.drawable().fields : hash.entries(),
+        )
         if (entries.length === 0) return array([])
 
         return RedisResult.create(
@@ -1473,7 +1482,7 @@ export const hincrbyCommand = defineCommand({
       hash.setField(
         args.field,
         valueBuf,
-        { forceDirty: true, keepTtl: true },
+        { forceDirty: true, expiresAt: entry?.expiresAt },
         rules,
       )
       return next
@@ -1522,7 +1531,7 @@ export const hincrbyfloatCommand = defineCommand({
       hash.setField(
         args.field,
         valueBuf,
-        { forceDirty: true, keepTtl: true },
+        { forceDirty: true, expiresAt: entry?.expiresAt },
         rules,
       )
       // Propagated as HSET.

@@ -20,6 +20,7 @@ import {
   errors,
 } from '../core/redis-error'
 import type { RedisDataValue } from '../state/data-types'
+import type { OriginClient } from '../state/database'
 import type { RedisMutationEvent } from '../state/mutation-events'
 import type { RedisServerState } from '../state/server-state'
 import { parseInt64Token } from './helpers'
@@ -96,8 +97,8 @@ export function disconnectBlockedClients(server: RedisServerState): void {
 
 /** A command inside {@link blockOnKeys}, as the ready keys see it. */
 type BlockedCommand = UnblockableCommand & {
-  /** Try to serve the command now that `key` is ready. */
-  serve(key: Buffer): void
+  /** Try to serve the command now that `key` is ready, signalled by `client`. */
+  serve(key: Buffer, client: OriginClient | undefined): void
 }
 
 /**
@@ -109,14 +110,28 @@ type BlockedCommand = UnblockableCommand & {
  * (`handleClientsBlockedOnKeys`), not client by client over all its keys: a
  * client that blocked first on `k1` gets its element even if a later one,
  * blocked on `k2` and `k1`, was woken before it by `k2`.
+ *
+ * Whether a key is there is asked for the client whose command signalled the
+ * first of them, `server.current_client` until all are served
+ * (`handleClientsBlockedOnKey`, valkey@9.0.0 blocked.c:640); in import mode it
+ * may differ from what the blocked client sees.
  */
 export class ReadyKeys {
   private readonly keys = new Map<
     string,
     { key: Buffer; commands: Set<BlockedCommand> }
   >()
+  private client: OriginClient | undefined
+  private serving = false
 
-  add(id: string, key: Buffer, command: BlockedCommand): void {
+  /** `client` is the one whose command made the key ready, if any did. */
+  add(
+    id: string,
+    key: Buffer,
+    command: BlockedCommand,
+    client: OriginClient | undefined,
+  ): void {
+    if (!this.serving && this.keys.size === 0) this.client = client
     const ready = this.keys.get(id)
     if (ready) {
       ready.commands.add(command)
@@ -137,12 +152,18 @@ export class ReadyKeys {
    * (BLMOVE's push), which is served in the next round.
    */
   serve(): void {
-    while (this.keys.size > 0) {
-      const round = Array.from(this.keys.values())
-      this.keys.clear()
-      for (const { key, commands } of round) {
-        for (const command of commands) command.serve(key)
+    this.serving = true
+    try {
+      while (this.keys.size > 0) {
+        const round = Array.from(this.keys.values())
+        this.keys.clear()
+        for (const { key, commands } of round) {
+          for (const command of commands) command.serve(key, this.client)
+        }
       }
+    } finally {
+      this.serving = false
+      this.client = undefined
     }
   }
 }
@@ -246,10 +267,10 @@ export async function blockOnKeys<TResult>(
   const command: BlockedCommand = {
     keys,
     reads: options.reads,
-    serve(key) {
+    serve(key, client) {
       // Woken, then killed: a client that is gone takes nothing.
       if (outcomes.length > 0 || ctx.signal.aborted) return
-      if (type !== undefined && db.getType(key) !== type) return
+      if (type !== undefined && db.seenBy(client).getType(key) !== type) return
       const refusal = reexecutes ? refusalUnblocked() : undefined
       if (refusal) {
         outcomes.push({ error: refusal })
@@ -282,8 +303,8 @@ export async function blockOnKeys<TResult>(
   let wake: (() => void) | undefined
   const unsubs = keys.flatMap(key => {
     const id = `${db.id}:${key.toString('hex')}`
-    const signal = () => {
-      readyKeys.add(id, key, command)
+    const signal = (client: OriginClient | undefined) => {
+      readyKeys.add(id, key, command, client)
       wake?.()
     }
     if (type !== undefined) {
@@ -292,19 +313,19 @@ export async function blockOnKeys<TResult>(
         // `valueType`, never `value`: reading that clones the whole value.
         db.subscribeKey(key, event => {
           if (event.type !== 'write' || event.valueType !== type) return
-          if (!wakesOn || wakesOn(event)) signal()
+          if (!wakesOn || wakesOn(event)) signal(event.client)
         }),
         db.subscribeKeySwap(key, swap => {
-          if (swap.valueType === type) signal()
+          if (swap.valueType === type) signal(swap.client)
         }),
       ]
     }
     return [
       db.subscribeKey(key, event => {
-        if (!wakesOn || wakesOn(event)) signal()
+        if (!wakesOn || wakesOn(event)) signal(event.client)
       }),
       db.subscribeKeyReady(key, signal),
-      db.subscribeKeySwap(key, signal),
+      db.subscribeKeySwap(key, swap => signal(swap.client)),
     ]
   })
 

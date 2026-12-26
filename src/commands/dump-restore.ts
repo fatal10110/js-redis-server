@@ -135,7 +135,10 @@ const restoreSpec = {
         : options.absttl
           ? exactInt64(ttl)
           : addInt64(ttl, now)
-    if (expiresAt !== undefined && expiresAt <= now) {
+    if (
+      expiresAt !== undefined &&
+      ctx.server.deletesAtDeadline(expiresAt, now)
+    ) {
       // Already expired: nothing is created; REPLACE still deletes the old
       // key, announced as a plain `del`.
       if (options.replace) ctx.db.delete(key)

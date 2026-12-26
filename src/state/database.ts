@@ -18,6 +18,7 @@ import {
 } from './data-types'
 import {
   ExpirationState,
+  type ExpiryPolicy,
   KeyspaceEntry,
   type KeyspaceMutationTracker,
   SetOptions,
@@ -57,9 +58,14 @@ import {
 /** An entry as the database holds it: `access` is for OBJECT IDLETIME / FREQ. */
 export type StoredEntry = KeyspaceEntry & { access: KeyAccess }
 
+/** The client a handle works for, as far as the database asks about it. */
+export type OriginClient = {
+  readonly attributes?: { readonly importSource?: boolean }
+}
+
 export class RedisDatabase {
   readonly mutations = new RedisMutationBus()
-  private readonly readySignals = new KeySignals()
+  private readonly readySignals = new KeySignals<OriginClient | undefined>()
   private readonly swapSignals = new KeySignals<KeySwap>()
   /**
    * The command this handle mutates on behalf of, stamped on every event it
@@ -77,7 +83,14 @@ export class RedisDatabase {
    * The connection this handle mutates for, stamped on every event as
    * {@link RedisMutationEvent.client}; set only on a {@link withOrigin} view.
    */
-  readonly originClient: object | undefined = undefined
+  readonly originClient: OriginClient | undefined = undefined
+  /**
+   * Whether this handle's command looks its keys up for writing
+   * (`lookupKeyWrite()`), which in import mode removes an expired key where a
+   * read leaves it ({@link expiryPolicy}); set only on a {@link withOrigin}
+   * view.
+   */
+  private readonly originWrites: boolean = false
   /**
    * Whether this handle's writes come from a script's `redis.call`, stamped
    * on every event as {@link RedisMutationEvent.viaScript}; set only on a
@@ -147,6 +160,8 @@ export class RedisDatabase {
    * ({@link applyReplicated}).
    */
   private isReplica: boolean
+  /** Whether the server is in Valkey's import mode ({@link expiryPolicy}). */
+  private readonly isImporting: () => boolean
   /** Whether expired hash fields are propagated as one HDEL, not one each. */
   private readonly expiresFieldsAtOnce: boolean
   /** Whether a string shares its object with its key (`embedsWithKey()`). */
@@ -164,6 +179,7 @@ export class RedisDatabase {
     options: {
       clock?: ServerClock
       replica?: boolean
+      isImporting?: () => boolean
       expiresFieldsAtOnce?: boolean
       embedsKeys?: boolean
       signalOrders?: ReadonlyMap<string, SignalOrder>
@@ -173,6 +189,7 @@ export class RedisDatabase {
     this.clock = options.clock ?? new ServerClock()
     this.random = options.random ?? new RandomSource()
     this.isReplica = options.replica ?? false
+    this.isImporting = options.isImporting ?? (() => false)
     this.expiresFieldsAtOnce = options.expiresFieldsAtOnce ?? false
     this.embedsKeys = options.embedsKeys ?? false
     this.signalOrders = options.signalOrders ?? new Map()
@@ -191,7 +208,8 @@ export class RedisDatabase {
    *
    * `touch: false`: the command's lookups are no access to a key (OBJECT
    * IDLETIME / FREQ), as under CLIENT NO-TOUCH. `transaction`: the running
-   * EXEC, for a command that stores an argument of its own.
+   * EXEC, for a command that stores an argument of its own. `writes`: see
+   * {@link originWrites}.
    *
    * The view is a prototype link, not a copy: all state (`entries`,
    * `mutations`) is read through to this database, and only
@@ -200,10 +218,11 @@ export class RedisDatabase {
    */
   withOrigin(
     command: string | (CommandNotification & { readonly name: string }),
-    client?: object,
+    client?: OriginClient,
     viaScript?: boolean,
     touch = true,
     transaction?: symbol,
+    writes = true,
   ): RedisDatabase {
     const byName = typeof command === 'string'
     return Object.create(this, {
@@ -216,6 +235,10 @@ export class RedisDatabase {
       originClient: { value: client ?? this.originClient, enumerable: true },
       originViaScript: {
         value: viaScript ?? this.originViaScript,
+        enumerable: true,
+      },
+      originWrites: {
+        value: byName ? this.originWrites : writes,
         enumerable: true,
       },
       originUnpropagated: { value: false, enumerable: true },
@@ -231,6 +254,21 @@ export class RedisDatabase {
         value: byName ? this.accessedKeys : touch ? new Set() : undefined,
         enumerable: true,
       },
+    }) as RedisDatabase
+  }
+
+  /** This handle with every key lookup for reading, or for writing. */
+  lookingUp(purpose: 'read' | 'write'): RedisDatabase {
+    return Object.create(this, {
+      originWrites: { value: purpose === 'write', enumerable: true },
+    }) as RedisDatabase
+  }
+
+  /** This handle with its keys read as `client` finds them, or as no client. */
+  seenBy(client: OriginClient | undefined): RedisDatabase {
+    return Object.create(this, {
+      originClient: { value: client, enumerable: true },
+      originWrites: { value: false, enumerable: true },
     }) as RedisDatabase
   }
 
@@ -339,7 +377,8 @@ export class RedisDatabase {
     value: StoredView<RedisDataValue>,
     options?: SetOptions,
   ): void {
-    const existing = this.getLiveEntry(key)
+    // A key a command deletes and adds again is not looked up for writing.
+    const existing = this.getLiveEntry(key, !options?.announceNew)
     const expiresAt = options?.keepTtl
       ? existing?.expiresAt
       : options?.expiresAt
@@ -588,7 +627,10 @@ export class RedisDatabase {
   }
 
   delete(key: Buffer): boolean {
-    const existing = this.getLiveEntry(key)
+    // In import mode DEL takes an expired key that is stored like any other.
+    const existing = this.isImporting()
+      ? this.entries.get(keyId(key))
+      : this.getLiveEntry(key)
     if (!existing) {
       return false
     }
@@ -711,7 +753,9 @@ export class RedisDatabase {
       return { kind: 'missing' }
     }
 
-    if (entry.expiresAt === undefined) {
+    // Import mode stores negative deadlines too, and real servers read -1 as
+    // none (`objectGetExpire()`).
+    if (entry.expiresAt === undefined || entry.expiresAt === -1) {
       return { kind: 'persistent' }
     }
 
@@ -895,7 +939,7 @@ export class RedisDatabase {
     if (this.isReplica && this.isHashFieldDue(id)) {
       return this.readUnexpiredFields(key, mutator)
     }
-    this.purgeExpiredHashFields(key)
+    if (this.expiresKeys()) this.purgeExpiredHashFields(key)
     return this.updateTyped(
       key,
       'hash',
@@ -908,6 +952,7 @@ export class RedisDatabase {
           this.clock,
           expiresAt => this.noteHashFieldExpiry(id, expiresAt),
           () => this.isHashFieldDue(id),
+          this.expiryPolicy(),
         ),
     )
   }
@@ -1167,21 +1212,21 @@ export class RedisDatabase {
    * listens stays with its database (real Redis' `dbSwapDatabases`): clients
    * watching or blocked on a key hear of its new value through
    * {@link subscribeKeySwap}. It is no mutation event, since real Redis
-   * neither notifies nor invalidates for it.
+   * neither notifies nor invalidates for it. `client` is the one that asked.
    */
-  swapWith(other: RedisDatabase): void {
+  swapWith(other: RedisDatabase, client?: OriginClient): void {
     swapMaps(this.entries, other.entries)
     swapMaps(this.hashFieldExpiry, other.hashFieldExpiry)
     const { due } = this.keyExpiry
     this.keyExpiry.due = other.keyExpiry.due
     other.keyExpiry.due = due
 
-    this.signalSwap(other)
-    other.signalSwap(this)
+    this.signalSwap(other, client)
+    other.signalSwap(this, client)
   }
 
   /** Tell the listeners of this database, which now holds `other`'s keys. */
-  private signalSwap(other: RedisDatabase): void {
+  private signalSwap(other: RedisDatabase, client?: OriginClient): void {
     const now = this.clock.now()
     this.swapSignals.signalEach(id => {
       const entry = this.entries.get(id)
@@ -1191,6 +1236,7 @@ export class RedisDatabase {
         existed,
         valueType: entry?.value.type ?? null,
         expired: entry !== undefined && isPastDeadline(entry, now),
+        client,
       }
     })
   }
@@ -1255,23 +1301,25 @@ export class RedisDatabase {
    */
   peekExists(key: Buffer, now = this.clock.now()): boolean {
     const entry = this.entries.get(keyId(key))
-    return entry !== undefined && !isPastDeadline(entry, now)
+    return entry !== undefined && !this.isHidden(entry, now)
   }
 
   /**
    * Whether `key` is past its deadline but not removed yet (real Redis'
-   * `keyIsExpired`). Leaves the key in place; false for a missing key.
+   * `keyIsExpired`). Leaves the key in place; false for a missing key, and for
+   * any key when the handle works for an import source.
    */
   isExpired(key: Buffer, now = this.clock.now()): boolean {
     const entry = this.entries.get(keyId(key))
-    return entry !== undefined && isPastDeadline(entry, now)
+    return entry !== undefined && this.isHidden(entry, now)
   }
 
   /**
    * The name of a random key that has not expired, null without any
    * (`dbRandomKey()`). An expired key it picks on the way is removed, as by any
-   * access; the others stay. A replica removes none, so where every key has a
-   * TTL it gives up on the 100th pick, whose key may have expired.
+   * access; the others stay. A replica and import mode remove none, so where
+   * every key has a TTL they give up on the 100th pick, whose key may have
+   * expired.
    */
   randomKey(random: RandomSource): Buffer | null {
     const entries = [...this.entries.values()]
@@ -1280,7 +1328,7 @@ export class RedisDatabase {
       const index = random.index(entries.length)
       const entry = entries[index]
       if (!this.evictIfExpired(entry)) return entry.key
-      if (!this.isReplica) entries.splice(index, 1)
+      if (this.expiresKeys()) entries.splice(index, 1)
       else if (allVolatile && pick === 100) return entry.key
     }
     return null
@@ -1302,22 +1350,20 @@ export class RedisDatabase {
   unexpiredKeys(): Buffer[] {
     const now = this.clock.now()
     return [...this.entries.values()]
-      .filter(entry => !isPastDeadline(entry, now))
+      .filter(entry => !this.isHidden(entry, now))
       .map(entry => entry.key)
   }
 
   /**
    * Every stored entry itself, not a copy, after an active-expiry sweep, in
-   * insertion order. For looking only, like {@link read}. A replica leaves
-   * out the expired keys it still holds.
+   * insertion order. For looking only, like {@link read}. Expired keys that a
+   * replica or import mode still holds are left out ({@link isHidden}).
    */
   readEntries(): StoredView<KeyspaceEntry>[] {
     this.sweepExpired()
     const entries = Array.from(this.entries.values())
     const now = this.clock.now()
-    return this.isReplica
-      ? entries.filter(entry => !isPastDeadline(entry, now))
-      : entries
+    return entries.filter(entry => !this.isHidden(entry, now))
   }
 
   /**
@@ -1345,17 +1391,13 @@ export class RedisDatabase {
 
   /** Every entry as a private copy, after an active-expiry sweep. */
   entriesSnapshot(): KeyspaceEntry[] {
-    return this.readEntries().map(entry => ({
-      key: Buffer.from(entry.key),
-      value: cloneRedisDataValue(entry.value),
-      expiresAt: entry.expiresAt,
-    }))
+    return this.readEntries().map(copyEntry)
   }
 
   /**
    * {@link entriesSnapshot} for a full resync, which brings the replicas the
-   * read counters of the stream groups as well, but no empty hash
-   * ({@link addEmptyHash}).
+   * read counters of the stream groups as well, and the expired keys import
+   * mode keeps, but no empty hash ({@link addEmptyHash}).
    */
   resyncSnapshot(): KeyspaceEntry[] {
     for (const { value } of this.entries.values()) {
@@ -1364,18 +1406,20 @@ export class RedisDatabase {
         delete group.replicaEntriesRead
       }
     }
-    return this.entriesSnapshot().filter(
-      ({ value }) => !isEmptyCollection(value),
-    )
+    this.sweepExpired()
+    return [...this.entries.values()]
+      .filter(({ value }) => !isEmptyCollection(value))
+      .map(copyEntry)
   }
 
   /**
    * Active expiry: evict expired keys, then purge expired fields of the
    * hashes whose earliest field deadline is due. Returns the number of keys
-   * removed: none on a replica, whose master does this.
+   * removed: none on a replica, whose master does this, and none in import
+   * mode, where the import source does.
    */
   sweepExpired(now = this.clock.now()): number {
-    if (this.isReplica) return 0
+    if (!this.expiresKeys()) return 0
 
     let count = 0
 
@@ -1440,10 +1484,13 @@ export class RedisDatabase {
    * and replies NOGROUP.
    */
   signalKeyReady(key: Buffer): void {
-    this.readySignals.signal(key)
+    this.readySignals.signal(key, this.originClient)
   }
 
-  subscribeKeyReady(key: Buffer, listener: () => void): Unsubscribe {
+  subscribeKeyReady(
+    key: Buffer,
+    listener: (client: OriginClient | undefined) => void,
+  ): Unsubscribe {
     return this.readySignals.subscribe(key, listener)
   }
 
@@ -1459,14 +1506,17 @@ export class RedisDatabase {
   }
 
   /** The entry of a key that has not expired; a lookup, so an access to it. */
-  private getLiveEntry(key: Buffer): StoredEntry | null {
+  private getLiveEntry(
+    key: Buffer,
+    forWriting = this.originWrites,
+  ): StoredEntry | null {
     const id = keyId(key)
     const entry = this.entries.get(id)
     if (!entry) {
       return null
     }
 
-    if (this.evictIfExpired(entry)) {
+    if (this.evictIfExpired(entry, undefined, forWriting)) {
       return null
     }
 
@@ -1482,17 +1532,44 @@ export class RedisDatabase {
     return entry
   }
 
-  // Whether the entry is expired; a replica leaves its removal to the master.
+  /**
+   * What becomes of the keys and hash fields past their deadline that this
+   * handle meets (`getExpirationPolicyWithFlags()`, valkey@9.0.0
+   * expire.c:966). In import mode their removal is left to the import source,
+   * which sees them as they are; any other client finds them missing, and
+   * removes a key it looks up for writing.
+   */
+  private expiryPolicy(forWriting = false): ExpiryPolicy {
+    if (this.isReplica) return 'keep'
+    if (!this.isImporting()) return 'delete'
+    if (this.originClient?.attributes?.importSource) return 'ignore'
+    return forWriting ? 'delete' : 'keep'
+  }
+
+  /** Whether the database removes expired keys by itself. */
+  private expiresKeys(): boolean {
+    return !this.isReplica && !this.isImporting()
+  }
+
+  /** Whether the entry is expired for this handle, stored or not. */
+  private isHidden(entry: KeyspaceEntry, now: number): boolean {
+    return isPastDeadline(entry, now) && this.expiryPolicy() !== 'ignore'
+  }
+
+  // Whether the entry is expired for this handle; removes it where that is up
+  // to the handle ({@link expiryPolicy}).
   private evictIfExpired(
     entry: KeyspaceEntry,
     now = this.clock.now(),
+    forWriting = false,
   ): boolean {
     if (!isPastDeadline(entry, now)) {
       return false
     }
 
-    if (!this.isReplica) this.removeEntry(entry, 'evict')
-    return true
+    const policy = this.expiryPolicy(forWriting)
+    if (policy === 'delete') this.removeEntry(entry, 'evict')
+    return policy !== 'ignore'
   }
 
   /**
@@ -1675,8 +1752,22 @@ function swapMaps<TValue>(
   for (const [id, value] of held) second.set(id, value)
 }
 
+function copyEntry({
+  key,
+  value,
+  expiresAt,
+}: StoredView<KeyspaceEntry>): KeyspaceEntry {
+  return {
+    key: Buffer.from(key),
+    value: cloneRedisDataValue(value),
+    expiresAt,
+  }
+}
+
 function isPastDeadline(entry: KeyspaceEntry, now: number): boolean {
-  return entry.expiresAt !== undefined && entry.expiresAt <= now
+  const { expiresAt } = entry
+  // A negative deadline never ends (`timestampIsExpired()`).
+  return expiresAt !== undefined && expiresAt >= 0 && expiresAt <= now
 }
 
 // See `RedisDatabase.addEmptyHash`.

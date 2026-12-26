@@ -333,34 +333,38 @@ export class ClientTrackingTable {
 
   /**
    * Call once `session`'s command is done: ends a CLIENT CACHING given for it
-   * (except inside MULTI, or for a CLIENT command), and returns the delivery
-   * of the invalidations its own command caused, to run after its reply. When
-   * that reply `closes` the connection nothing follows it there: only a
-   * REDIRECT client still gets them.
+   * (except inside MULTI, or for a CLIENT command), and hands out the
+   * invalidations its own command caused. A REDIRECT client is sent them now;
+   * those for `session` itself are returned, to go out after its reply. When
+   * that reply `closes` the connection nothing follows it there. The caller
+   * must still hold the turn: the clients the command unblocked are served
+   * later.
    */
   afterCommand(
     session: RedisClientSession,
     clientCommand: boolean,
     closes: boolean,
-  ): (() => void) | undefined {
+  ): RedisResult[] {
     const state = this.states.get(session)
     if (state?.caching && session.mode !== 'transaction' && !clientCommand) {
       state.caching = false
     }
-    const pending = this.pending.get(session)
-    if (!pending) {
-      return undefined
-    }
+    const own: RedisResult[] = []
+    const pending = this.pending.get(session) ?? []
     this.pending.delete(session)
-    return () => {
-      for (const payload of pending) {
-        // Past the reply: skip the holds that would queue them behind the
-        // command's other held pushes.
-        this.send(session, payload === null ? null : [payload], true, {
-          closes,
-        })
+    for (const payload of pending) {
+      const message = this.messageFor(session, payload && [payload])
+      if (!message) {
+        continue
+      }
+      if (message.target !== session) {
+        message.target.sendPush(message.push)
+      } else if (!closes) {
+        // `pendingBytes` has counted it.
+        own.push(message.push)
       }
     }
+    return own
   }
 
   /**
@@ -532,29 +536,19 @@ export class ClientTrackingTable {
   }
 
   /**
-   * `sendTrackingMessage`: deliver to `tracker`, or to its REDIRECT client. An
-   * `afterCommand` delivery is of what the tracker's own command caused, which
-   * {@link pendingBytes} has counted; when that command `closes` the
-   * connection only the REDIRECT client gets it.
+   * `sendTrackingMessage`: deliver to `tracker`, or to its REDIRECT client.
    */
   private send(
     tracker: RedisClientSession,
     keys: InvalidationPayload,
     beforeReply = false,
-    afterCommand?: { closes: boolean },
   ): void {
     const message = this.messageFor(tracker, keys)
     if (!message) {
       return
     }
     const { target, push } = message
-    if (target !== tracker) {
-      target.sendPush(push)
-    } else if (!afterCommand) {
-      target.sendPush(push, beforeReply)
-    } else if (!afterCommand.closes) {
-      target.enqueuePush(push, beforeReply)
-    }
+    target.sendPush(push, target === tracker && beforeReply)
   }
 
   /**

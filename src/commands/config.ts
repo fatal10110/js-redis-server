@@ -427,7 +427,7 @@ const MAXMEMORY_POLICIES = [
  * (redis 6.2.14 .. 8.0.0 and valkey 8.0.0 / 9.0.0 config.c). Only CONFIG GET
  * and CONFIG SET read them; `set-max-intset-entries`, `hll-sparse-max-bytes`,
  * `notify-keyspace-events`, `proto-max-bulk-len`, `maxclients`,
- * `acllog-max-len`, `acl-pubsub-default`, the `min-replicas` ones and the `latency-tracking` ones also
+ * `acllog-max-len`, `acl-pubsub-default`, `import-mode`, the `min-replicas` ones and the `latency-tracking` ones also
  * drive behavior, `requirepass`
  * decides who must AUTH, LATENCY DOCTOR goes by `latency-monitor-threshold`,
  * `port` moves the listener, HELLO reports `availability-zone`, and INFO
@@ -581,6 +581,16 @@ const CONFIG_PARAMS: readonly ConfigParam[] = [
     alias: 'hash-max-ziplist-value',
     defaultValue: '64',
     kind: { type: 'memory', min: 0n, max: INT64_MAX },
+  },
+  {
+    name: 'import-mode',
+    defaultValue: 'no',
+    kind: BOOL,
+    since: 'client.import-source',
+    current: server => (server.importMode ? 'yes' : 'no'),
+    apply: (server, value) => {
+      server.importMode = value === 'yes'
+    },
   },
   // The order 6.2 lists the two in, its table's; 7.0+ replies in dict order.
   {

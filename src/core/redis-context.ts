@@ -87,6 +87,8 @@ export type ClientAttributes = {
   libraryVersion: Buffer | null
   noEvict: boolean
   noTouch: boolean
+  /** CLIENT IMPORT-SOURCE: sees expired keys while the server is in import mode. */
+  importSource: boolean
   /** CLIENT CAPA redirect; nothing unsets it. */
   redirectCapable: boolean
   /** The client's commands that are blocked on keys. */

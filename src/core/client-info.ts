@@ -86,7 +86,8 @@ function cStringText(attribute: Buffer | null): string {
  * The `flags=` letters, in `catClientInfoString`'s order, for the states this
  * server models: `O` MONITOR, `P` subscribed, `x` in MULTI (until its EXEC
  * has run), `b` blocked, `d` a WATCHed key changed, `c` a close still pending
- * (QUIT under CLIENT REPLY OFF), `r` READONLY (cluster), `e` CLIENT NO-EVICT, `T` CLIENT NO-TOUCH; `N` for none.
+ * (QUIT under CLIENT REPLY OFF), `r` READONLY (cluster), `e` CLIENT NO-EVICT,
+ * `T` CLIENT NO-TOUCH, `I` CLIENT IMPORT-SOURCE; `N` for none.
  */
 export function clientFlags(
   session: RedisClientSession,
@@ -106,6 +107,7 @@ export function clientFlags(
   if (session.clusterReadOnly) flags += 'r'
   if (session.attributes.noEvict) flags += 'e'
   if (session.attributes.noTouch) flags += 'T'
+  if (session.attributes.importSource) flags += 'I'
   return flags === '' ? 'N' : flags
 }
 

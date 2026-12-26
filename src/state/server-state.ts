@@ -16,6 +16,7 @@ import { RedisPubSubBroker } from './pubsub-broker'
 import { RedisScriptCache } from './script-cache'
 import { RedisFunctionRegistry } from './function-registry'
 import { ServerClock } from '../core/clock'
+import type { Int64 } from '../core/int64'
 import { RandomSource } from '../core/random-source'
 import { errors } from '../core/redis-error'
 import { SerialTurnQueue } from '../core/turn-queue'
@@ -227,6 +228,12 @@ export class RedisServerState {
    */
   minReplicasToWrite = DEFAULT_MIN_REPLICAS_TO_WRITE
   minReplicasMaxLag = DEFAULT_MIN_REPLICAS_MAX_LAG
+  /**
+   * Valkey's `import-mode`, managed via CONFIG GET/SET: this server expires
+   * nothing by itself ({@link RedisDatabase}), and commands store what they
+   * give a deadline already past ({@link deletesAtDeadline}).
+   */
+  importMode = false
   /** INFO's `rejected_connections`: those refused over {@link maxClients}. */
   rejectedConnections = 0
   /**
@@ -324,6 +331,7 @@ export class RedisServerState {
         new RedisDatabase(index, {
           clock: this.clock,
           replica: options?.replica,
+          isImporting: () => this.importMode,
           expiresFieldsAtOnce: this.profile.has('hash.expired-fields-one-hdel'),
           embedsKeys: this.profile.has('object.embedded-key'),
           signalOrders: signalOrders(this.profile),
@@ -798,11 +806,15 @@ export class RedisServerState {
    * database it selected. A database swapped with itself is not touched, so
    * no WATCH of its keys is dirtied.
    */
-  swapDatabases(firstId: number, secondId: number): void {
+  swapDatabases(
+    firstId: number,
+    secondId: number,
+    client?: RedisClientSession,
+  ): void {
     const first = this.databases[firstId]
     const second = this.databases[secondId]
     if (!first || !second) throw errors.dbIndexOutOfRange()
-    if (first !== second) first.swapWith(second)
+    if (first !== second) first.swapWith(second, client)
   }
 
   /**
@@ -817,6 +829,7 @@ export class RedisServerState {
     this.maxClients = DEFAULT_MAX_CLIENTS
     this.minReplicasToWrite = DEFAULT_MIN_REPLICAS_TO_WRITE
     this.minReplicasMaxLag = DEFAULT_MIN_REPLICAS_MAX_LAG
+    this.importMode = false
     this.availabilityZone = this.startAvailabilityZone
     this.requirepassValue = this.startPassword
     this.resetAclUsers()
@@ -838,6 +851,15 @@ export class RedisServerState {
       this.objectAddresses.set(value, address)
     }
     return address
+  }
+
+  /**
+   * Whether a command deletes the key or field it gives this deadline, instead
+   * of storing it: one already past, but not in import mode
+   * (`checkAlreadyExpired()`, valkey@9.0.0 expire.c:668).
+   */
+  deletesAtDeadline(expiresAt: Int64, now: number): boolean {
+    return expiresAt <= now && !this.importMode
   }
 
   sweepExpired(now = this.clock.now()): number {

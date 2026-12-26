@@ -57,6 +57,9 @@ type TurnAccess = {
   set(turn: RedisTurnHandle | undefined): void
 }
 
+/** Sends what a command's reply holds back, around its own `afterReply`. */
+type SendAfterReply = (deliver: boolean, afterReply?: () => void) => void
+
 type WatchRegistration = {
   db: RedisDatabase
   /** The database number `db` had when WATCH ran. */
@@ -186,6 +189,7 @@ export class ClientSession implements RedisClientSession {
     libraryVersion: null,
     noEvict: false,
     noTouch: false,
+    importSource: false,
     redirectCapable: false,
     blockedCommands: new Set(),
     replicationOffset: 0,
@@ -885,7 +889,7 @@ export class ClientSession implements RedisClientSession {
         db,
         database,
         key: Buffer.from(key),
-        expiredAtWatch: ignoresExpired && db.isExpired(key),
+        expiredAtWatch: ignoresExpired && this.findsExpired(db, key),
         unsubscribe: () => {
           unsubscribeKey()
           unsubscribeSwap()
@@ -893,6 +897,11 @@ export class ClientSession implements RedisClientSession {
       }
       this.watches.set(id, watch)
     }
+  }
+
+  /** Whether `key` is expired as this client sees it (CLIENT IMPORT-SOURCE). */
+  private findsExpired(db: RedisDatabase, key: Buffer): boolean {
+    return db.withOrigin('watch', this).isExpired(key)
   }
 
   /** UNWATCH / cleanup: drop every keyspace subscription and clear dirty state. */
@@ -922,7 +931,7 @@ export class ClientSession implements RedisClientSession {
    */
   hasExpiredWatch(): boolean {
     for (const watch of this.watches.values()) {
-      if (!watch.expiredAtWatch && watch.db.isExpired(watch.key)) {
+      if (!watch.expiredAtWatch && this.findsExpired(watch.db, watch.key)) {
         return true
       }
     }
@@ -1320,8 +1329,7 @@ export class ClientSession implements RedisClientSession {
       },
     }
     let result: RedisResult | undefined
-    let releaseHeld: ((deliver: boolean) => void) | undefined
-    let deliverTracking: (() => void) | undefined
+    let sendAfterReply: SendAfterReply | undefined
     try {
       // Redis records the command as the client's last one (`cmd=` in CLIENT
       // LIST) at lookup, before any check can refuse it, and stamps the
@@ -1370,11 +1378,16 @@ export class ClientSession implements RedisClientSession {
       this.outputBytes = 0
       this.lastInteraction = this.server.clock.now()
       this.ownMonitorLines = null
-      releaseHeld = this.holdPushesUntilReply(ownPushes, ownLines)
-      deliverTracking = this.server.clientTracking.afterCommand(
-        this,
-        isClientCommand(rawCommand),
-        closesConnection(result),
+      // Before the turn is released: the clients this command unblocked are
+      // served after it, and what that pushes follows the invalidations.
+      sendAfterReply = this.holdPushesUntilReply(
+        ownPushes,
+        ownLines,
+        this.server.clientTracking.afterCommand(
+          this,
+          isClientCommand(rawCommand),
+          closesConnection(result),
+        ),
       )
       // Only an owner that closes on such a reply handed over a way to.
       if (this.closeConnection && closesConnection(result)) {
@@ -1386,15 +1399,11 @@ export class ClientSession implements RedisClientSession {
       turn?.release()
       // A throw has no reply to wait for.
       if (!result) {
-        releaseHeld?.(true)
-        deliverTracking?.()
+        sendAfterReply?.(true)
       }
     }
 
-    const reply = this.deliverTrackingAfter(
-      this.deliverHeldPushesAfter(result, releaseHeld),
-      deliverTracking,
-    )
+    const reply = this.withPushesAfterReply(result, sendAfterReply)
     return this.executor.holdReply
       ? this.waitForHeldReply(rawCommand, rawArgs, reply)
       : reply
@@ -1446,108 +1455,87 @@ export class ClientSession implements RedisClientSession {
   }
 
   /**
-   * Send the CLIENT TRACKING invalidations this connection's own command
-   * caused once its reply is written (`tracking_pending_keys`, handled after
-   * the reply on every version), behind the pushes it held: the server adds
-   * them to `pending_push_messages` last.
-   */
-  private deliverTrackingAfter(
-    result: RedisResult,
-    deliver: (() => void) | undefined,
-  ): RedisResult {
-    if (!deliver) {
-      return result
-    }
-    const afterReply = result.options?.afterReply
-    return new RedisResult(
-      result.value,
-      {
-        ...result.options,
-        afterReply: () => {
-          afterReply?.()
-          deliver()
-        },
-      },
-      result.encoded,
-    )
-  }
-
-  /**
-   * Keep holding every push from here until the reply is written: real Redis
-   * appends to one output buffer, so the reply comes first, then the pushes
-   * the command made (`ownPushes`, the hold {@link execute} took), then its
-   * own monitor lines, then whatever other clients run once the turn is
-   * released. Returns the release (deliver or drop), or nothing when there
-   * is no hold to take: no own hold and not monitoring, or a hold is already
-   * up (MONITOR's own, or an overlapping call's), which its `afterReply`
-   * releases and the own lines join.
+   * Hold every push from here until the reply is written. Real Redis appends
+   * to one output buffer, so the reply comes first, then:
+   *
+   * 1. the pushes the command made (`ownPushes`, the hold {@link execute}
+   *    took), its own monitor lines, and what its `afterReply` sends (EXEC's
+   *    held pushes);
+   * 2. the CLIENT TRACKING `invalidations` it caused for this connection
+   *    (`tracking_pending_keys`, handled in `afterCommand`);
+   * 3. whatever others do once the turn is released, first of all the clients
+   *    the command unblocked (`handleClientsBlockedOnKeys` runs after the
+   *    command).
+   *
+   * Returns what sends them all, or nothing when there is nothing to send or
+   * to wait for. A hold that is already up (MONITOR's own, or an overlapping
+   * call's) stays: its `afterReply` releases it, and the own lines join it.
    */
   private holdPushesUntilReply(
-    ownPushes: RedisResult[] | null,
+    ownPushes: readonly RedisResult[] | null,
     ownLines: readonly RedisResult[] | null,
-  ): ((deliver: boolean) => void) | undefined {
-    // Nothing held and nothing to receive: let go (the monitor hold below
-    // still applies).
+    invalidations: readonly RedisResult[],
+  ): SendAfterReply | undefined {
+    const sendInvalidations = () => {
+      // Past the reply: they skip any hold still up.
+      for (const push of invalidations) this.enqueuePush(push, true)
+    }
+
+    if (this.deferredPushes && this.deferredPushes !== ownPushes) {
+      if (this.monitoring) {
+        this.deferredPushes.push(...(ownLines ?? []))
+      }
+      if (invalidations.length === 0) {
+        return undefined
+      }
+      return (_deliver, afterReply) => {
+        afterReply?.()
+        sendInvalidations()
+      }
+    }
+
+    const made = this.deferredPushes ? (ownPushes ?? []) : []
     if (
-      ownPushes &&
-      this.deferredPushes === ownPushes &&
-      ownPushes.length === 0 &&
-      this.pubsubSubscriptionCount === 0
+      made.length === 0 &&
+      invalidations.length === 0 &&
+      !this.monitoring &&
+      !(this.deferredPushes && this.pubsubSubscriptionCount > 0)
     ) {
       this.deferredPushes = null
-    }
-
-    if (ownPushes && this.deferredPushes === ownPushes) {
-      const held = ownPushes
-      const madeByCommand = held.length
-      held.push(...(ownLines ?? []))
-      return deliver => {
-        if (this.deferredPushes === held) {
-          this.deferredPushes = null
-        }
-        // A closing command's pending pushes still join its reply
-        // (`listJoin` skips the CLIENT_CLOSE_AFTER_REPLY check); later
-        // output is dropped.
-        for (const push of deliver ? held : held.slice(0, madeByCommand)) {
-          this.enqueuePush(push)
-        }
-      }
-    }
-
-    if (!this.monitoring) {
       return undefined
     }
 
-    if (this.deferredPushes) {
-      this.deferredPushes.push(...(ownLines ?? []))
-      return undefined
-    }
-
-    const held: RedisResult[] = [...(ownLines ?? [])]
-    this.deferredPushes = held
-    return deliver => {
-      if (this.deferredPushes === held) {
+    const others: RedisResult[] = []
+    this.deferredPushes = others
+    return (deliver, afterReply) => {
+      if (this.deferredPushes === others) {
         this.deferredPushes = null
       }
-      if (!deliver) {
-        return
+      // A closing command's pending pushes still join its reply (`listJoin`
+      // skips the CLIENT_CLOSE_AFTER_REPLY check); later output is dropped.
+      for (const push of made) this.enqueuePush(push)
+      if (deliver) {
+        for (const line of ownLines ?? []) this.enqueuePush(line)
       }
-      for (const push of held) {
-        this.enqueuePush(push)
+      afterReply?.()
+      sendInvalidations()
+      if (deliver) {
+        for (const push of others) this.enqueuePush(push)
       }
     }
   }
 
   /**
-   * Release {@link holdPushesUntilReply}'s hold once the reply is written. A
-   * command that closes the connection (QUIT) drops it: Redis discards output
-   * added after `CLIENT_CLOSE_AFTER_REPLY` is set.
+   * Have `send` (of {@link holdPushesUntilReply}) run once the reply is
+   * written, around the command's own `afterReply`. A command that closes the
+   * connection (QUIT) drops what others pushed: Redis discards output added
+   * after `CLIENT_CLOSE_AFTER_REPLY` is set.
    */
-  private deliverHeldPushesAfter(
+  private withPushesAfterReply(
     result: RedisResult,
-    releaseHeld: ((deliver: boolean) => void) | undefined,
+    send: SendAfterReply | undefined,
   ): RedisResult {
-    if (!releaseHeld) {
+    if (!send) {
       return result
     }
 
@@ -1555,15 +1543,7 @@ export class ClientSession implements RedisClientSession {
     const afterReply = result.options?.afterReply
     return new RedisResult(
       result.value,
-      {
-        ...result.options,
-        // Released first: the command's `afterReply` (EXEC's held pushes)
-        // goes out after what the command itself made.
-        afterReply: () => {
-          releaseHeld(deliver)
-          afterReply?.()
-        },
-      },
+      { ...result.options, afterReply: () => send(deliver, afterReply) },
       result.encoded,
     )
   }

@@ -41,7 +41,6 @@ import {
   keyTtlSeconds,
   ok,
   parseClampedInt64Token,
-  roundToSeconds,
   simpleString,
   keyExpireDeadlineMs,
   ttlMilliseconds,
@@ -208,7 +207,7 @@ export const expiretimeCommand = defineCommand({
     }
 
     // Redis rounds to the nearest second ((ms+500)/1000), not floor.
-    return integer(roundToSeconds(expiration.expiresAt))
+    return integer(keyTtlSeconds(expiration.expiresAt, 0))
   },
 })
 
@@ -231,7 +230,7 @@ export const pexpiretimeCommand = defineCommand({
       return integer(-1)
     }
 
-    return integer(expiration.expiresAt)
+    return integer(ttlMilliseconds(expiration.expiresAt, 0))
   },
 })
 
@@ -536,7 +535,7 @@ export const swapdbCommand = defineCommand({
     // Parsed here, not by the schema: in MULTI a bad index is EXEC's error.
     const first = parseSwapDbIndex(args.first, 'invalid first DB index')
     const second = parseSwapDbIndex(args.second, 'invalid second DB index')
-    ctx.server.swapDatabases(first, second)
+    ctx.server.swapDatabases(first, second, ctx.session)
     return ok()
   },
 })
@@ -655,6 +654,24 @@ function checkedCopyOptions(
   return parsed
 }
 
+/**
+ * What COPY takes of `key`: in import mode, a hash without the expired fields
+ * the client does not see (`hashTypeDup()`).
+ */
+function readForCopy(
+  { db, server }: RedisExecutionContext,
+  key: Buffer,
+): StoredView<RedisDataValue> | null {
+  const value = db.read(key)
+  if (value?.type !== 'hash' || !server.importMode) return value
+
+  const fields = db.updateHash(key, hash => Array.from(hash.entries()))
+  return {
+    ...value,
+    fields: new Map(fields.map(entry => [entry.field.toString('hex'), entry])),
+  }
+}
+
 export const copyCommand = defineCommand({
   name: 'copy',
   notifyEvent: 'copy_to',
@@ -681,12 +698,11 @@ export const copyCommand = defineCommand({
         .withOrigin(copyCommand, ctx.session)
     }
 
-    const value = ctx.db.read(source)
+    const value = readForCopy(ctx, source)
     if (!value) return integer(0)
 
-    if (!options.replace && targetDb.getType(destination) !== null) {
-      return integer(0)
-    }
+    const exists = targetDb.lookingUp('write').getType(destination) !== null
+    if (exists && !options.replace) return integer(0)
 
     // The vectorset module has no `copy` method.
     if (value.type === 'vectorset') {
@@ -1300,7 +1316,7 @@ function expireAtKey(
 
   // A deadline already past deletes the key there and then: `del`, or
   // `expired` on Valkey 8.1+ (#527).
-  if (expiresAt <= now) {
+  if (ctx.server.deletesAtDeadline(expiresAt, now)) {
     return integer(deleteForPastDeadline(db, key, ctx.server.profile) ? 1 : 0)
   }
 

@@ -378,6 +378,7 @@ describe('RedisDatabase.withOrigin — a prototype-linked view (#444)', () => {
       'originNotification',
       'originClient',
       'originViaScript',
+      'originWrites',
       'originUnpropagated',
       'originSignal',
       'originAnnouncedNew',

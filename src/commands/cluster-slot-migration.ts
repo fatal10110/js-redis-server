@@ -311,7 +311,9 @@ function runJob(
 
 function keysBySlot(database: RedisDatabase): Map<number, Buffer[]> {
   const bySlot = new Map<number, Buffer[]>()
-  for (const key of database.keys()) {
+  // Not `keys()`: expired keys that import mode keeps move as well.
+  database.sweepExpired()
+  for (const { key } of database.storedEntries()) {
     const slot = keyHashSlot(key)
     const keys = bySlot.get(slot)
     if (keys) keys.push(key)
