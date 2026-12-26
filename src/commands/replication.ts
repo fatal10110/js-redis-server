@@ -6,7 +6,11 @@ import type { RedisExecutionContext } from '../core/redis-context'
 import { RedisCommandError, errors } from '../core/redis-error'
 import type { RedisResult } from '../core/redis-result'
 import { RedisValue } from '../core/redis-value'
-import type { RedisClusterNode, RedisServerState } from '../state'
+import type {
+  RedisClusterNode,
+  RedisServerState,
+  ServerReplica,
+} from '../state'
 import { parkUntil, parseTimeoutMs } from './blocking'
 import { appendOnlyEnabled } from './config'
 import {
@@ -18,8 +22,6 @@ import {
   parseInt64Token,
 } from './helpers'
 
-type Replica = { node: RedisClusterNode; state: RedisServerState }
-
 /** The master a cluster replica follows; undefined on any other server. */
 function masterOf(server: RedisServerState): RedisClusterNode | undefined {
   const node = server.clusterNode
@@ -27,23 +29,11 @@ function masterOf(server: RedisServerState): RedisClusterNode | undefined {
   return server.clusterTopology.getNode(node.masterId)
 }
 
-/** The replicas of a cluster master; none on any other server. */
-function replicasOf(server: RedisServerState): Replica[] {
-  const master = server.clusterNode
-  if (!master) return []
-  return server.clusterTopology.nodes.flatMap(node => {
-    if (node.role !== 'replica' || node.masterId !== master.id) return []
-    const state = server.clusterNodeState(node.id)
-    return state ? [{ node, state }] : []
-  })
-}
-
 /** INFO's replication section (`genRedisInfoString`, server.c). */
 export function infoReplicationLines(server: RedisServerState): string[] {
-  const { profile, replication } = server
+  const { profile, replication, replicas } = server
   const valkey8 = profile.has('replication.valkey8')
   const master = masterOf(server)
-  const replicas = replicasOf(server)
   const masterId = master && server.clusterNodeState(master.id)?.replication.id
   const { offset } = replication
   const backlog =
@@ -73,6 +63,9 @@ export function infoReplicationLines(server: RedisServerState): string[] {
   }
 
   lines.push(`connected_slaves:${replicas.length}`)
+  if (server.checksGoodReplicas) {
+    lines.push(`min_slaves_good_slaves:${replicas.length}`)
+  }
   for (const [index, { node, state }] of replicas.entries()) {
     const type = valkey8 ? ',type=replica' : ''
     lines.push(
@@ -118,7 +111,7 @@ export const roleCommand = defineCommand({
       ])
     }
 
-    const replicas = replicasOf(server).map(({ node, state }) =>
+    const replicas = server.replicas.map(({ node, state }) =>
       RedisValue.array([
         text(node.host),
         text(node.port),
@@ -141,7 +134,7 @@ export const roleCommand = defineCommand({
  */
 function replyOnceAcknowledged(
   ctx: RedisExecutionContext,
-  replicas: readonly Replica[],
+  replicas: readonly ServerReplica[],
   timeoutMs: number,
   done: () => boolean,
   reply: () => RedisResult,
@@ -179,7 +172,7 @@ export const waitCommand = defineCommand({
     const numReplicas = parseClampedInt64Token(args.numReplicas)
     const timeoutMs = parseTimeoutMs(args.timeout, server.profile)
     const offset = session.attributes.replicationOffset
-    const replicas = replicasOf(server)
+    const replicas = server.replicas
     const acknowledged = () =>
       replicas.filter(({ state }) => state.replication.offset >= offset).length
     return replyOnceAcknowledged(
@@ -231,7 +224,7 @@ export const waitaofCommand = defineCommand({
     }
 
     const offset = session.attributes.replicationOffset
-    const replicas = replicasOf(server)
+    const replicas = server.replicas
     const acknowledged = () =>
       replicas.filter(({ state }) => {
         const fsynced = appendOnlyEnabled(state) ? state.replication.offset : 0

@@ -245,12 +245,13 @@ policies run in this order:
 | 3 | [`createNoMultiPolicy`](../src/core/execution-policies/no-multi-policy.ts) | Commands that are not allowed inside `MULTI` |
 | 4 | [`createAclPolicy`](../src/core/execution-policies/acl-policy.ts) | `NOPERM` for a command, key or channel |
 | 5 | [`createClusterPolicy`](../src/core/execution-policies/cluster-policy.ts) | `MOVED`, `ASK`, `CROSSSLOT`, `READONLY` and so on |
-| 6 | The `policies` option of the caller | Extension point of `js-redis-server/core` |
-| 7 | [`createSubscribedModePolicy`](../src/core/execution-policies/subscribed-policy.ts) | What a subscribed RESP2 client may not send |
-| 8 | [`createMonitorClientPolicy`](../src/core/execution-policies/monitor-client-policy.ts) | Keyspace commands of a `MONITOR` connection |
-| 9 | [`createClientPausePolicy`](../src/core/execution-policies/client-pause-policy.ts) | Holds commands back during `CLIENT PAUSE` |
-| 10 | [`createClusterCommandPolicy`](../src/core/execution-policies/cluster-policy.ts) | `MOVE`, `SELECT 1` and others that cluster mode forbids |
-| 11 | [`createTransactionPolicy`](../src/core/execution-policies/transaction-policy.ts) | Queues commands inside `MULTI` |
+| 6 | [`createMinReplicasPolicy`](../src/core/execution-policies/min-replicas-policy.ts) | `NOREPLICAS` for a write while `min-replicas-to-write` is not met |
+| 7 | The `policies` option of the caller | Extension point of `js-redis-server/core` |
+| 8 | [`createSubscribedModePolicy`](../src/core/execution-policies/subscribed-policy.ts) | What a subscribed RESP2 client may not send |
+| 9 | [`createMonitorClientPolicy`](../src/core/execution-policies/monitor-client-policy.ts) | Keyspace commands of a `MONITOR` connection |
+| 10 | [`createClientPausePolicy`](../src/core/execution-policies/client-pause-policy.ts) | Holds commands back during `CLIENT PAUSE` |
+| 11 | [`createClusterCommandPolicy`](../src/core/execution-policies/cluster-policy.ts) | `MOVE`, `SELECT 1` and others that cluster mode forbids |
+| 12 | [`createTransactionPolicy`](../src/core/execution-policies/transaction-policy.ts) | Queues commands inside `MULTI` |
 
 **Rules a change must respect**
 

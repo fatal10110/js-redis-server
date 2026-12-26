@@ -563,6 +563,19 @@ export class RedisLuaRuntime {
       )
     }
 
+    // Like a replica's READONLY: before the keys are routed, and not a write.
+    if (
+      isWrite(definition, lookup.name, profile) &&
+      !ctx.server.hasEnoughGoodReplicas()
+    ) {
+      const error = errors.notEnoughReplicas()
+      const { code, message } = error
+      countRefusal(lookup.name, { kind: 'error', code, message }, ctx, true)
+      return profile.has('script.abort-error-suffix')
+        ? redisErrorToLuaReply(error)
+        : legacyErrorLine(error, call)
+    }
+
     if (!plan) {
       // Planning threw, so commandError is set.
       return redisErrorToLuaReply(commandError as RedisCommandError)
@@ -1405,9 +1418,8 @@ function resp3TypedLuaReply(
  * command's lowercase full name), `Script attempted to access a non local key
  * in a cluster node` otherwise, and on 6.2 the `luaPushError` form `<source>:
  * <line>: Lua script attempted to access a non local key in a cluster node`
- * with no code. A replica's refusal of a write takes that form on 6.2 too,
- * around the whole error line (`<source>: <line>: -READONLY You can't ...`,
- * redis@6.2.14:src/scripting.c:753-758), and is an ordinary error from 7.0.
+ * with no code. A replica's refusal of a write takes that form on 6.2 too
+ * ({@link legacyErrorLine}), and is an ordinary error from 7.0.
  */
 function scriptClusterRejection(
   value: RedisValue,
@@ -1418,7 +1430,7 @@ function scriptClusterRejection(
   if (value.kind === 'error' && value.code === 'READONLY') {
     return profile.has('script.abort-error-suffix')
       ? undefined
-      : legacyScriptError(`-READONLY ${value.message}`, call)
+      : legacyErrorLine({ code: value.code, message: value.message }, call)
   }
 
   if (
@@ -1526,6 +1538,18 @@ function scriptRejection(
   }
 
   return legacyScriptError(LEGACY_SCRIPT_REJECTIONS[kind], call)
+}
+
+/**
+ * A 6.2 `luaPushError` of a shared reply: the whole line, with its `-` and its
+ * line end (redis@6.2.14:src/scripting.c:757,775). A script that reads `err`
+ * sees both; the line end goes when the error itself is the reply.
+ */
+function legacyErrorLine(
+  { code, message }: { readonly code: string; readonly message: string },
+  call: RedisCallContext | undefined,
+): ReplyValue {
+  return legacyScriptError(`-${code} ${message}\r\n`, call)
 }
 
 /** A 6.2 `luaPushError` reply: no code, the calling frame's position first. */

@@ -372,6 +372,8 @@ interface ConfigParam {
    * 7.0+ keeps it as an alias; 6.2 knows the parameter by this name only.
    */
   alias?: string
+  /** Another name every version knows, as `min-slaves-*` for `min-replicas-*`. */
+  otherName?: string
   defaultValue: string
   kind: ConfigKind
   /** `IMMUTABLE_CONFIG`: set at startup only. */
@@ -425,7 +427,7 @@ const MAXMEMORY_POLICIES = [
  * (redis 6.2.14 .. 8.0.0 and valkey 8.0.0 / 9.0.0 config.c). Only CONFIG GET
  * and CONFIG SET read them; `set-max-intset-entries`, `hll-sparse-max-bytes`,
  * `notify-keyspace-events`, `proto-max-bulk-len`, `maxclients`,
- * `acllog-max-len`, `acl-pubsub-default` and the `latency-tracking` ones also
+ * `acllog-max-len`, `acl-pubsub-default`, the `min-replicas` ones and the `latency-tracking` ones also
  * drive behavior, `requirepass`
  * decides who must AUTH, LATENCY DOCTOR goes by `latency-monitor-threshold`,
  * `port` moves the listener, HELLO reports `availability-zone`, and INFO
@@ -641,6 +643,26 @@ const CONFIG_PARAMS: readonly ConfigParam[] = [
     ),
   },
   {
+    name: 'min-replicas-to-write',
+    otherName: 'min-slaves-to-write',
+    defaultValue: '0',
+    kind: intKind(0n, INT_MAX),
+    current: server => server.minReplicasToWrite.toString(),
+    apply: (server, value) => {
+      server.minReplicasToWrite = Number(value)
+    },
+  },
+  {
+    name: 'min-replicas-max-lag',
+    otherName: 'min-slaves-max-lag',
+    defaultValue: '10',
+    kind: intKind(0n, INT_MAX),
+    current: server => server.minReplicasMaxLag.toString(),
+    apply: (server, value) => {
+      server.minReplicasMaxLag = Number(value)
+    },
+  },
+  {
     name: KEYSPACE_NOTIFY_PARAM,
     defaultValue: '',
     kind: { type: 'notify-keyspace-events' },
@@ -720,7 +742,7 @@ interface ConfigName {
 
 /**
  * Every parameter name the profile knows, each a key of its own, in table
- * order (a parameter, then its alias). Redis 6.2 has the `ziplist` names
+ * order (a parameter, then its other name). Redis 6.2 has the `ziplist` names
  * only; 7.0+ the `listpack` names with the `ziplist` ones as aliases.
  */
 function configNames(profile: CompatibilityProfile): Map<string, ConfigName> {
@@ -738,6 +760,9 @@ function configNames(profile: CompatibilityProfile): Map<string, ConfigName> {
     }
     if (param.alias !== undefined) {
       names.set(param.alias, { name: param.alias, param })
+    }
+    if (param.otherName !== undefined) {
+      names.set(param.otherName, { name: param.otherName, param })
     }
   }
   return names

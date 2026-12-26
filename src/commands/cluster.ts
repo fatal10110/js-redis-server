@@ -8,11 +8,7 @@ import {
 import { t } from '../core/command-schema'
 import { formatHostPort } from '../core/network-address'
 import { openSlotsHolder } from '../core/open-slots'
-import {
-  errors,
-  RedisCommandError,
-  WrongNumberOfArgumentsError,
-} from '../core/redis-error'
+import { errors, RedisCommandError } from '../core/redis-error'
 import { RedisResult } from '../core/redis-result'
 import { RedisValue } from '../core/redis-value'
 import {
@@ -48,6 +44,7 @@ import {
 } from './helpers'
 import { asCString, subcommandSyntaxError } from '../core/subcommand-errors'
 import { commandSubcommandInfo } from './introspection'
+import { resetRdbFile } from './persistence'
 
 const clusterSchema = t.object({
   // Raw bytes, not `t.string()`: the unknown-subcommand reply echoes the
@@ -161,19 +158,23 @@ export const clusterCommand = defineCommand({
 
     switch (subcommand) {
       case 'slots':
-        expectClusterRestLength(args.rest, 'cluster|slots')
+        expectArgs(0)
         return clusterSlots(topology, ctx.server.profile)
       case 'shards':
-        expectClusterRestLength(args.rest, 'cluster|shards')
-        return clusterShards(ctx.server)
+        // Unknown on 6.2, which has no lookup to refuse it before.
+        if (profile.has('cluster.shards')) {
+          expectArgs(0)
+          return clusterShards(ctx.server)
+        }
+        break
       case 'nodes':
-        expectClusterRestLength(args.rest, 'cluster|nodes')
+        expectArgs(0)
         return clusterNodes(ctx.server, localNodeId)
       case 'info':
-        expectClusterRestLength(args.rest, 'cluster|info')
+        expectArgs(0)
         return clusterInfo(topology, localNodeId, ctx.server.profile)
       case 'myid':
-        expectClusterRestLength(args.rest, 'cluster|myid')
+        expectArgs(0)
         return RedisResult.create(
           RedisValue.bulkString(Buffer.from(localNodeId)),
         )
@@ -181,7 +182,7 @@ export const clusterCommand = defineCommand({
         // An unknown subcommand before Redis 7.2: lookup refuses it there,
         // but not on 6.2.
         if (ctx.server.profile.has('cluster.myshardid')) {
-          expectClusterRestLength(args.rest, 'cluster|myshardid')
+          expectArgs(0)
           return RedisResult.create(
             RedisValue.bulkString(Buffer.from(topology.shardId(localNodeId))),
           )
@@ -505,11 +506,12 @@ function checkSetSlotTimeout(
 
 /**
  * CLUSTER FLUSHSLOT `<slot>` [ASYNC|SYNC] (valkey@9.0.0 cluster.c:1613):
- * deletes this node's keys of the slot, owned or not, in every database. Each
- * is a deletion of its own (WATCH, `del` events, the replicas), signalled for
- * no client. Client-side caching broadcasts it to a BCAST NOLOOP caller too,
- * but the default mode goes by the client being served, so a NOLOOP caller
- * hears nothing there (`trackingInvalidateKey`, valkey@9.0.0 tracking.c:403).
+ * deletes this node's keys of the slot, owned or not, in every database. Each,
+ * expired or not, is a deletion of its own (WATCH, `del` events, the replicas),
+ * signalled for no client. Client-side caching broadcasts it to a BCAST NOLOOP
+ * caller too, but the default mode goes by the client being served, so a NOLOOP
+ * caller hears nothing there (`trackingInvalidateKey`, valkey@9.0.0
+ * tracking.c:403).
  */
 function clusterFlushSlot(
   subcommand: Buffer,
@@ -530,7 +532,7 @@ function clusterFlushSlot(
   for (const database of server.databases) {
     const deletions = database.withOrigin('del', session, true)
     for (const key of keysInSlot(database, slot)) {
-      deletions.delete(key)
+      deletions.deleteStored(key)
     }
   }
   return RedisResult.ok()
@@ -538,7 +540,8 @@ function clusterFlushSlot(
 
 /**
  * CLUSTER REPLICATE NO ONE (valkey@9.0.0 cluster_legacy.c:7691): a replica
- * becomes an empty master of its own shard; a master stays as it is.
+ * becomes an empty master of its own shard and resets its RDB file as FLUSHALL
+ * does (`flushAllDataAndResetRDB`); a master stays as it is.
  */
 function clusterReplicateNoOne(
   subcommand: Buffer,
@@ -552,18 +555,9 @@ function clusterReplicateNoOne(
   ) {
     throw subcommandSyntaxError('CLUSTER', subcommand, server.profile)
   }
-  server.becomeEmptyMaster()
+  if (server.becomeEmptyMaster()) resetRdbFile(server)
   redirectAfterThisCommand(server)
   return RedisResult.ok()
-}
-
-function expectClusterRestLength(
-  rest: readonly Buffer[],
-  commandName: string,
-): void {
-  if (rest.length !== 0) {
-    throw new WrongNumberOfArgumentsError(commandName)
-  }
 }
 
 function masters(topology: RedisClusterTopology): RedisClusterNode[] {

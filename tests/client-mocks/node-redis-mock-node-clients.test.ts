@@ -86,6 +86,24 @@ describe('node-redis mock cluster: node clients', () => {
     assert.deepStrictEqual(await servedBy(false), new Set([master.id]))
   })
 
+  test('useReplicas: a write sent as read-only gets to the master from any replica', async () => {
+    const cluster = await makeCluster({ replicas: 2, useReplicas: true })
+    for (let i = 1; i <= 6; i++) {
+      assert.strictEqual(
+        await cluster.sendCommand('k', true, ['INCR', 'n{k}']),
+        i,
+      )
+    }
+    // No node of the shard of `b` serves the key.
+    const { master } = cluster.slots[slotOf('k')]
+    assert.notStrictEqual(cluster.slots[slotOf('b')].master, master)
+    await assert.rejects(cluster.sendCommand('b', true, ['INCR', 'n{k}']), {
+      name: 'Error',
+      message: 'Too many Cluster redirections',
+    })
+    assert.strictEqual(await cluster.get('n{k}'), '6')
+  })
+
   test('useReplicas: a read-only multi() takes the nodes in turn, one with a write the master', async () => {
     const cluster = await makeCluster({ replicas: 2, useReplicas: true })
     const { master, replicas = [] } = cluster.slots[slotOf('k')]

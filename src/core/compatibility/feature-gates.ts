@@ -1461,6 +1461,9 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // (redis@8.0.0 cluster_legacy.c, valkey@7.2.5 cluster.c). Probed on six-node
   // clusters of every profile (#948).
   'cluster.moved-slot-closes': { valkey: '8.0.0' },
+  // CLUSTER SHARDS (redis@7.0.0 cluster.c:5272). Probed on cluster nodes of
+  // redis 6.2.14, 7.0.15, 7.2.4, 8.0.0 and valkey 9.0.0 (#962).
+  'cluster.shards': { redis: '7.0.0', valkey: '7.2.0' },
   // More than 1MB of unparsed input closes a client that still has to
   // authenticate (redis@7.4.0:src/networking.c:2745, valkey@8.0.0:src/
   // networking.c:3176). Probed on every profile (#574).

@@ -338,6 +338,7 @@ memory units such as `1mb`, and the error text of the profile.
 | `requirepass` | The password of the `default` user, see [AUTH](#auth) |
 | `proto-max-bulk-len` | The largest argument and string, see [below](#proto-max-bulk-len) |
 | `maxclients` | Limits TCP connections |
+| `min-replicas-to-write`, `min-replicas-max-lag` | Refuses writes, see [below](#min-replicas-to-write) |
 | `port` | Moves the listener; open connections stay, `0` stops listening |
 | `acl-pubsub-default`, `acllog-max-len` | See [ACL](#16-acl-commands) |
 | `hash-max-*`, `list-max-listpack-size`, `set-max-*`, `zset-max-*` | [Encodings](#object-encoding), scan paging, set order |
@@ -367,6 +368,7 @@ memory units such as `1mb`, and the error text of the profile.
 - On 7.0+ and Valkey the old `*-ziplist-*` names are aliases of `*-listpack-*`. On 6.2 only the ziplist names exist.
 - On 7.0+ and Valkey a full parameter name comes back as you wrote it (`MaxMemory`). A pattern answers with the table's
   spelling.
+- `min-slaves-to-write` and `min-slaves-max-lag` are other names of the two `min-replicas` parameters, on every version.
 - The order of the parameters that a pattern matches is not defined, as on real servers.
 
 #### proto-max-bulk-len
@@ -378,10 +380,23 @@ The value has to be between 1 MB and 2^63 - 1. It is enforced in three places, a
 3. **Bit offsets** of `SETBIT`, `GETBIT` and `BITFIELD`. An offset past the limit is refused. At the default of 512 MB
    that is 2^32.
 
+#### min-replicas-to-write
+
+While a master has fewer good replicas than this, it answers every write with
+`NOREPLICAS Not enough good replicas to write.` A standalone server has no replicas, so there any value but `0` refuses
+all writes. A cluster master counts its replicas. `0`, the default, turns the check off, and so does
+`min-replicas-max-lag 0`.
+
+- In `MULTI` a refused write aborts the transaction. An `EXEC` with a write in its queue is refused as a whole.
+- In a script only the writes are refused. A script with a `#!` line, or a function, is refused itself unless it has the
+  `no-writes` flag.
+- `INFO replication` has `min_slaves_good_slaves` while the check is on.
+
 #### Differences from real Redis
 
-- The mock knows only the parameters on this page. Any other is unknown to it, for example `stream-node-max-entries`
-  and `min-replicas-to-write` ([#978](https://github.com/fatal10110/js-redis-server/issues/978)).
+- The mock knows only the parameters on this page. Any other is unknown to it, for example `stream-node-max-entries`.
+- Every replica of a cluster master counts as a good one for `min-replicas-to-write`, whatever `min-replicas-max-lag` is
+  and however far [`replicaUpdateDelayMs`](API.md#createrediscluster) puts it behind.
 - `CONFIG GET databases` answers 16 on a cluster node. Real Redis 7.2+ and Valkey 8.0 answer 1
   ([#952](https://github.com/fatal10110/js-redis-server/issues/952)).
 - A `proto-max-bulk-len` over 512 MB does not let `APPEND`, `SETRANGE`, `SETBIT` or a writing `BITFIELD` build a larger
@@ -994,8 +1009,7 @@ libraries, and `FCALL` finds it in any case.
 - `CLUSTER INFO` - The state of the cluster.
 - `CLUSTER NODES` - The nodes with their roles and slots, as text.
 - `CLUSTER SLOTS` - Slot ranges and their nodes.
-- `CLUSTER SHARDS` - Shards with their slot ranges and nodes. _Redis 7.0+, Valkey_; the `redis-6.2` profile answers it
-  too, unlike a real 6.2 ([#962](https://github.com/fatal10110/js-redis-server/issues/962)).
+- `CLUSTER SHARDS` - Shards with their slot ranges and nodes. _Redis 7.0+, Valkey._
 - `CLUSTER MYID` - The id of the node.
 - `CLUSTER MYSHARDID` - The id of the node's shard, the same on a master and its replicas. _Redis 7.2+, Valkey._
 - `CLUSTER REPLICAS node-id` / `CLUSTER SLAVES node-id` - The replicas of a master.
