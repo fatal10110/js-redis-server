@@ -450,7 +450,9 @@ for (const profile of PROFILES) {
       )
     })
 
-    test('an expired key is deleted by the master only', async () => {
+    test('an expired key is deleted by the master only', async t => {
+      // Time moves only by `tick`: however slow the run, `k` is live at WATCH.
+      t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
       await withShard(profile, async ({ master, replica }) => {
         // Stop the active expiry of the master: only its reads expire a key.
         master.state.close()
@@ -458,7 +460,7 @@ for (const profile of PROFILES) {
         await master.run('SET', '{r}live', 'v')
         const watcher = await replica.run('WATCH', '{r}k')
         assert.strictEqual(watcher, '+OK')
-        await sleep(40)
+        t.mock.timers.tick(40)
         replica.events()
 
         assert.strictEqual(await replica.run('DBSIZE'), 2)
