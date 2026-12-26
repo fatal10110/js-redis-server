@@ -345,6 +345,16 @@ describe(`Raw TCP min-replicas-to-write (${testRunner.getBackendName()}, ${activ
     await expectReply(conn, ['EXISTS', key], ':0\r\n')
   })
 
+  test('the error a script reads keeps its line end on 6.2', async () => {
+    await requireReplica()
+    const text = legacy ? `@user_script: 1: -${REASON}\r\n` : REASON
+    await expectReply(
+      conn,
+      ['EVAL', "return redis.pcall('set', KEYS[1], 'v').err", '1', key],
+      `$${text.length}\r\n${text}\r\n`,
+    )
+  })
+
   test('a read-only script names its own reason', from70, async () => {
     await requireReplica()
     const script = "return redis.call('set', KEYS[1], 'v')"
