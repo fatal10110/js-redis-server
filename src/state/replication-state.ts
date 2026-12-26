@@ -30,11 +30,45 @@ export class ReplicationState {
   }
 
   /**
-   * Leave the master of history `masterId` for a history of its own, at the
-   * offset reached (`shiftReplicationId`).
+   * Whether a replica can go on from `master` without a copy of its data
+   * (`masterTryPartialResynchronization`): it is at the same place of the same
+   * history, or of the one the master had before a failover. A real master also
+   * sends what the replica missed since, from its backlog.
    */
-  startOwnHistory(masterId: string): void {
-    this.previous = { id: masterId, endOffset: this.currentOffset + 1 }
+  canResumeFrom(master: ReplicationState): boolean {
+    if (this.currentOffset !== master.offset) return false
+    const { id, previous } = master
+    return (
+      this.currentId === id ||
+      (this.currentId === previous?.id &&
+        this.currentOffset < previous.endOffset)
+    )
+  }
+
+  /**
+   * Take part in the history of `master`; with a full copy of its data
+   * (`resumed` false), this server's own is forgotten.
+   */
+  join(master: ReplicationState, resumed: boolean): void {
+    if (!resumed) {
+      this.previous = undefined
+    } else if (this.currentId !== master.id) {
+      this.previous = {
+        id: this.currentId,
+        endOffset: this.currentOffset + 1,
+      }
+    }
+    this.currentId = master.id
+    this.keepsBacklog = true
+    master.keepsBacklog = true
+  }
+
+  /**
+   * Leave the master for a history of its own, at the offset reached
+   * (`shiftReplicationId`).
+   */
+  startOwnHistory(): void {
+    this.previous = { id: this.currentId, endOffset: this.currentOffset + 1 }
     this.currentId = randomHexId()
     this.keepsBacklog = true
   }

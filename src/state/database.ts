@@ -1141,6 +1141,11 @@ export class RedisDatabase {
     this.isReplica = false
   }
 
+  /** The server is a replica from now on: only its master expires keys. */
+  becomeReplica(): void {
+    this.isReplica = true
+  }
+
   /** `endsFlushall`: see {@link RedisMutationEvent}. */
   flush(endsFlushall = false): void {
     const flushed = new Set(this.entries.keys())

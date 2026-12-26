@@ -1047,7 +1047,9 @@ libraries, and `FCALL` finds it in any case.
 - `CLUSTER GETSLOTMIGRATIONS` - The migrations of the node, newest first. _Valkey 9.0._
 - `CLUSTER CANCELSLOTMIGRATIONS` - Cancel unfinished migrations. _Valkey 9.0._
 - `CLUSTER FLUSHSLOT slot [ASYNC|SYNC]` - Delete the node's keys of a slot in every database. _Valkey 9.0._
+- `CLUSTER REPLICATE node-id` - Make the node a replica of that master. A master must be empty and have no slots.
 - `CLUSTER REPLICATE NO ONE` - Turn a replica into an empty master without slots. _Valkey 9.0._
+- `CLUSTER FAILOVER [FORCE|TAKEOVER]` - Make a replica the master of its shard, see [Failover](#failover).
 
 ### Moving slots
 
@@ -1070,6 +1072,20 @@ later.
 master.
 
 The ioredis and node-redis client mocks follow `ASK` like the real clients.
+
+### Failover
+
+Send `CLUSTER FAILOVER` to a replica. It answers `OK` and then takes the slots of its master. The old master and the
+other replicas become its replicas, and the old master answers `MOVED` for its slots. The data stays, and
+ioredis and node-redis cluster clients follow.
+
+- Without an option, the replica first applies every write that
+  [`replicaUpdateDelayMs`](API.md#createrediscluster) still holds back. With `FORCE` and `TAKEOVER` those writes are
+  lost.
+- `TAKEOVER` changes the role before the `OK`. The other two forms wait until the command, or the `EXEC` or script it is in, is
+  over.
+- Blocked clients of the old master and of the other replicas get an `UNBLOCKED` error and are disconnected. On _Valkey
+  9.0_ they get `MOVED` if the node no longer serves their keys, and stay blocked if not.
 
 ### Slots without an owner
 
@@ -1108,7 +1124,6 @@ Which nodes a cluster has is fixed when it starts, so these are answered as unkn
 ([#960](https://github.com/fatal10110/js-redis-server/issues/960)):
 
 - `CLUSTER MEET`, `FORGET`, `RESET`
-- `CLUSTER REPLICATE node-id`, `FAILOVER`
 - `CLUSTER SYNCSLOTS`, which only nodes send each other (_Valkey 9.0_)
 
 ### Differences from real Redis: cluster
@@ -1119,6 +1134,12 @@ Which nodes a cluster has is fixed when it starts, so these are answered as unkn
   itself. The others keep it, and tell the node again if the slot was not its own.
 - `CLUSTER ADDSLOTS` on a replica answers `OK` and changes nothing. A real replica takes the slot, but no other node
   hears of it.
+- A failover always wins and is over at once. A real one takes a moment, in which `ROLE` still shows the old role and
+  then a replica that connects. No master ever fails, so no replica takes over by itself.
+- After `CLUSTER REPLICATE` the replica has the data of its new master at once.
+- On _Valkey 9.0_, a new master whose old one had keys but no slots does not take the slots of those keys.
+- If a slot is being moved while its source fails over, a real Redis 7.2 importing node can answer
+  `CLUSTERDOWN Hash slot not served`. Here it answers `MOVED`.
 - The cluster is up again as soon as every slot has an owner. A real master that had no slot at all waits a few seconds.
 - `CONFIG SET cluster-require-full-coverage yes` takes the cluster down at once if a slot has no owner. A real node stays
   up until its next cluster change, such as another `DELSLOTS`.

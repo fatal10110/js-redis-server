@@ -43,8 +43,9 @@ export function unblockClient(
  * A cluster node's clients blocked on a key whose slot it no longer serves
  * are answered MOVED, or CLUSTERDOWN when no node does, and all of them
  * CLUSTERDOWN once the cluster is down (`clusterRedirectBlockedClientIfNeeded`,
- * redis@7.0.15 cluster.c:6918, valkey@9.0.0 cluster.c:1349). Only a READONLY
- * client's read blocks on a replica, which serves its master's slots.
+ * redis@7.0.15 cluster.c:6918, valkey@9.0.0 cluster.c:1349). A replica serves
+ * the read of a READONLY client for its master's slots; it has others only
+ * just after a failover, from when it was the master.
  */
 export function redirectBlockedClients(server: RedisServerState): void {
   const { clusterNode: node, clusterTopology: topology } = server
@@ -59,8 +60,14 @@ export function redirectBlockedClients(server: RedisServerState): void {
       }
       const slot = topology.calculateSlot(command.keys[0])
       const owner = topology.getSlotOwner(slot)
+      const serves =
+        node.role === 'master'
+          ? owner?.id === node.id
+          : command.reads &&
+            session.clusterReadOnly &&
+            topology.nodeCanServeReadonlySlot(node.id, slot)
       if (
-        topology.nodeCanServeReadonlySlot(node.id, slot) ||
+        serves ||
         topology.importingSource(openSlotsNode(node, session, server), slot)
       ) {
         continue
@@ -70,6 +77,19 @@ export function redirectBlockedClients(server: RedisServerState): void {
           ? new RedisMovedError(slot, owner.host, owner.port)
           : new RedisClusterDownError(),
       )
+    }
+  }
+}
+
+/**
+ * End the wait of every blocked client, and its connection: the server becomes
+ * the replica of another (`disconnectAllBlockedClients`, redis@7.2.4
+ * blocked.c:271). A client CLIENT PAUSE holds back is not blocked.
+ */
+export function disconnectBlockedClients(server: RedisServerState): void {
+  for (const session of server.getConnectedClients()) {
+    for (const command of [...session.attributes.blockedCommands]) {
+      command.unblock(errors.instanceStateChanged())
     }
   }
 }
@@ -143,6 +163,8 @@ export function serveReadyKeys(server: RedisServerState): void {
 
 export type BlockOnKeysOptions<TResult> = {
   keys: readonly Buffer[]
+  /** The command is no write (XREAD), so a replica may serve it. */
+  reads?: boolean
   /**
    * Only a write, a SWAPDB or a `signalKeyReady` that leaves one of `keys`
    * holding this type wakes the waiter, as in real Redis: a key overwritten
@@ -223,6 +245,7 @@ export async function blockOnKeys<TResult>(
   }
   const command: BlockedCommand = {
     keys,
+    reads: options.reads,
     serve(key) {
       // Woken, then killed: a client that is gone takes nothing.
       if (outcomes.length > 0 || ctx.signal.aborted) return
