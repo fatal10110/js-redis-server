@@ -3594,8 +3594,10 @@ export class NodeRedisMockCluster extends CommandRunner {
     // node-redis' `_execute` follows `-ASK slot host:port` (a key of a slot
     // being resharded is already on the target): ASKING then the command on
     // the target node, up to `maxCommandRedirections` (16) times. It follows
-    // `-MOVED` to the node it names only without a `firstKey`: with one it asks
-    // that key's owner again, the node it came from.
+    // `-MOVED` to the node it names only without a `firstKey`: with one it picks
+    // a node for that key again, the one it came from unless `isReadonly` takes
+    // the nodes of the shard in turn. So a write sent as read-only gets from a
+    // replica to the master, and a key of another shard is never reached.
     for (let redirections = 0; ; redirections++) {
       const on: NodeRedisMockClient = client
       const ask: boolean = asking
@@ -3609,15 +3611,17 @@ export class NodeRedisMockCluster extends CommandRunner {
       if (!isRedirect(value)) {
         return value
       }
-      if (
-        redirections >= MAX_COMMAND_REDIRECTIONS ||
-        (value.code === 'MOVED' && firstKey !== undefined)
-      ) {
+      if (redirections >= MAX_COMMAND_REDIRECTIONS) {
         throwTooManyRedirections(value)
         return value
       }
-      client = await this.redirectTarget(value)
       asking = value.code === 'ASK'
+      client =
+        asking || firstKey === undefined
+          ? await this.redirectTarget(value)
+          : await this.nodeClient(
+              this.nodeForCommand(args, firstKey, isReadonly),
+            )
     }
   }
 
