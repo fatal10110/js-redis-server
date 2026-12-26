@@ -32,13 +32,21 @@ import type { MigrateSocketCache } from '../commands/migrate-socket'
 import {
   assertLuaInstructionLimit,
   createRedisLuaRuntime,
+  type LuaRuntimeKind,
   type RedisLuaRuntime,
 } from '../core/lua-runtime'
+import type { LuaRandomSequence } from '../core/lua-random-state'
 import {
   resolveCompatibilityProfile,
   type CompatibilityProfile,
   type CompatibilitySpec,
 } from '../core/compatibility'
+
+/** A runtime, once it is created, and the call that creates it. */
+type LuaRuntimeSlot = {
+  promise: Promise<RedisLuaRuntime> | null
+  runtime: RedisLuaRuntime | null
+}
 
 export type RedisServerStateOptions = {
   databaseCount?: number
@@ -256,8 +264,11 @@ export class RedisServerState {
   private closed = false
   private stopSweeping: (() => void) | undefined
   private activeExpiryIntervalMs: number | false | undefined
-  private luaRuntimePromise: Promise<RedisLuaRuntime> | null = null
-  private luaRuntime: RedisLuaRuntime | null = null
+  private readonly luaRuntimes: Record<LuaRuntimeKind, LuaRuntimeSlot> = {
+    scripts: { promise: null, runtime: null },
+    functions: { promise: null, runtime: null },
+  }
+  private readonly luaRandomSequence: LuaRandomSequence = {}
 
   constructor(options?: RedisServerStateOptions) {
     this.clock = options?.clock ?? new ServerClock()
@@ -584,39 +595,45 @@ export class RedisServerState {
    * re-entrancy guard isolated, so concurrent EVALs on independent
    * server/cluster nodes never collide (issue #130).
    *
+   * Functions run in a runtime of their own, as in Redis: their `redis` table
+   * has fewer members (#943). `math.random` goes on from one to the other.
+   *
    * A runtime whose engine faulted is dropped and the next call creates a
    * fresh one, as is a creation that failed (#539). Only the engine is
    * replaced: the script cache and the function libraries live here.
    */
-  getLuaRuntime(): Promise<RedisLuaRuntime> {
-    if (this.luaRuntime && !this.luaRuntime.usable) {
-      this.luaRuntime.dispose()
-      this.luaRuntime = null
-      this.luaRuntimePromise = null
+  getLuaRuntime(kind: LuaRuntimeKind = 'scripts'): Promise<RedisLuaRuntime> {
+    const slot = this.luaRuntimes[kind]
+    if (slot.runtime && !slot.runtime.usable) {
+      slot.runtime.dispose()
+      slot.runtime = null
+      slot.promise = null
     }
-    if (this.luaRuntimePromise) {
-      return this.luaRuntimePromise
+    if (slot.promise) {
+      return slot.promise
     }
 
     const created: Promise<RedisLuaRuntime> = createRedisLuaRuntime(
       this.profile,
       this.luaInstructionLimit,
       this.randomSeed,
+      kind,
+      this.luaRandomSequence,
     ).then(
       runtime => {
-        if (this.luaRuntimePromise === created) {
-          this.luaRuntime = runtime
+        if (slot.promise === created) {
+          slot.runtime = runtime
         }
         return runtime
       },
       (err: unknown) => {
-        if (this.luaRuntimePromise === created) {
-          this.luaRuntimePromise = null
+        if (slot.promise === created) {
+          slot.promise = null
         }
         throw err
       },
     )
-    this.luaRuntimePromise = created
+    slot.promise = created
     return created
   }
 
@@ -786,13 +803,15 @@ export class RedisServerState {
     }
     // Frees the engine's WASM heap. dispose() swallows the engine's own
     // errors; the guard keeps any other from breaking close().
-    try {
-      this.luaRuntime?.dispose()
-    } catch {
-      // The runtime is dropped either way.
+    for (const slot of Object.values(this.luaRuntimes)) {
+      try {
+        slot.runtime?.dispose()
+      } catch {
+        // The runtime is dropped either way.
+      }
+      slot.runtime = null
+      slot.promise = null
     }
-    this.luaRuntime = null
-    this.luaRuntimePromise = null
     // Outbound resources commands opened (MIGRATE's cached sockets).
     const hooks = [...this.closeHooks]
     this.closeHooks.clear()

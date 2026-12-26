@@ -327,6 +327,10 @@ export type FeatureId =
   | 'cluster.moved-slot-closes'
   | 'cluster.shards'
   | 'cluster.slot-ranges'
+  | 'client.unauthenticated-input-limit'
+  | 'client.unauthenticated-output-limit'
+  | 'client.unauthenticated-output-limit-first-login'
+  | 'client.reply-buffer-shrinks'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

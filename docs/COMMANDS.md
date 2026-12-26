@@ -79,6 +79,10 @@ With a password:
 - An unknown command or a wrong number of arguments is reported before `NOAUTH`. On Valkey 9.0 it is the other way
   round.
 - A connection that was open before the password was set stays logged in.
+- A connection that has not logged in is closed, and its unsent replies are lost, when it piles up too much:
+  - more than 1 MB of commands that wait behind an `AUTH` which `CLIENT PAUSE` holds back (_Redis 7.4+, Valkey 8.0+_);
+  - more than 1 KB of replies to one pipeline (30 `NOAUTH` errors fit), or 16 KB in the first 0.2 seconds of the
+    connection (_Redis 7.4+, Valkey 9.0_). `RESET` brings this limit back on Redis, but not on Valkey.
 - When the password is removed again, a connection that never logged in may run everything except `HELLO`, which still
   answers `NOAUTH`.
 
@@ -355,9 +359,9 @@ memory units such as `1mb`, and the error text of the profile.
   `tcp-keepalive`, `bind-source-addr`, `protected-mode`, `lua-time-limit` and `busy-reply-threshold` (_7.0+, Valkey_).
 - `protected-mode` is `yes`, but the mock refuses no client over it.
 - The server never answers `BUSY`. The [`luaInstructionLimit`](API.md#createredisserver) option ends a long script.
-- Cannot be changed: `databases`, `daemonize`, `cluster-enabled`, `aclfile`, `enable-debug-command`,
-  `io-threads-do-reads` (up to Redis 7.4 and on Valkey 8.0) and `io-threads`. Valkey 9.0 takes `io-threads`, without an
-  effect.
+- Cannot be changed: `databases`, `cluster-databases` (_Valkey 9.0_), `daemonize`, `cluster-enabled`, `aclfile`,
+  `enable-debug-command`, `io-threads-do-reads` (up to Redis 7.4 and on Valkey 8.0) and `io-threads`. Valkey 9.0 takes
+  `io-threads`, without an effect.
 - `bind` reports the listener's address. Setting another one fails.
 
 #### Names and order
@@ -394,8 +398,8 @@ all writes. A cluster master counts its replicas. `0`, the default, turns the ch
 - The mock knows only the parameters on this page. Any other is unknown to it, for example `stream-node-max-entries`.
 - Every replica of a cluster master counts as a good one for `min-replicas-to-write`, whatever `min-replicas-max-lag` is
   and however far [`replicaUpdateDelayMs`](API.md#createrediscluster) puts it behind.
-- `CONFIG GET databases` answers 16 on a cluster node. Real Redis 7.2+ and Valkey 8.0 answer 1
-  ([#952](https://github.com/fatal10110/js-redis-server/issues/952)).
+- `CONFIG GET databases` answers 16 on a standalone server with another `databaseCount`. Real servers answer the
+  configured number ([#999](https://github.com/fatal10110/js-redis-server/issues/999)).
 - A `proto-max-bulk-len` over 512 MB does not let `APPEND`, `SETRANGE`, `SETBIT` or a writing `BITFIELD` build a larger
   string. They answer their usual error, so that the test process survives. Reads past 512 MB answer `0`, as in Redis.
 - On a client mock without a listener, setting `port` to anything but `0` fails.
@@ -1085,6 +1089,9 @@ With `CONFIG SET cluster-require-full-coverage no` on a node, that node goes on 
 
 Only _Valkey 9.0_ has more than one database per cluster node, with the
 [`databasesPerNode`](API.md#createrediscluster) option. Everywhere else `SELECT` of another database is refused.
+
+`CONFIG GET cluster-databases` answers that number on _Valkey 9.0_. Other versions do not know the parameter.
+`CONFIG GET databases` answers 1 on a cluster node of _Redis 7.2+_ and _Valkey 8.0_, and 16 on the others.
 
 ### Cluster commands on a standalone server
 

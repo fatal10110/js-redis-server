@@ -187,10 +187,14 @@ feature id, which you can also ask for in code:
 | `client.no-touch` | - | - | yes | yes | yes | yes | yes | [#251](https://github.com/fatal10110/js-redis-server/issues/251) |
 | `client.pause.extra-args` | - | - | - | - | - | - | yes | [#250](https://github.com/fatal10110/js-redis-server/issues/250) |
 | `client.pending-close-ignores-pushes` | - | - | - | - | - | yes | yes | [#731](https://github.com/fatal10110/js-redis-server/issues/731), [#760](https://github.com/fatal10110/js-redis-server/issues/760) |
+| `client.reply-buffer-shrinks` | - | yes | yes | yes | yes | yes | yes | [#574](https://github.com/fatal10110/js-redis-server/issues/574) |
 | `client.reset-clears-no-evict` | - | - | yes | yes | yes | yes | yes | [#810](https://github.com/fatal10110/js-redis-server/issues/810) |
 | `client.setinfo` | - | - | yes | yes | yes | yes | yes | [#297](https://github.com/fatal10110/js-redis-server/issues/297) |
 | `client.tracking-script-command-keys` | - | - | yes | yes | yes | yes | yes | [#252](https://github.com/fatal10110/js-redis-server/issues/252) |
 | `client.tracking-sync-flush-push-first` | - | - | - | yes | yes | - | - | [#252](https://github.com/fatal10110/js-redis-server/issues/252) |
+| `client.unauthenticated-input-limit` | - | - | - | yes | yes | yes | yes | [#574](https://github.com/fatal10110/js-redis-server/issues/574) |
+| `client.unauthenticated-output-limit` | - | - | - | yes | yes | - | yes | [#574](https://github.com/fatal10110/js-redis-server/issues/574) |
+| `client.unauthenticated-output-limit-first-login` | - | - | - | - | - | yes | yes | [#574](https://github.com/fatal10110/js-redis-server/issues/574) |
 | `client.unblock-extra-args` | - | - | - | - | - | - | yes | [#725](https://github.com/fatal10110/js-redis-server/issues/725) |
 | `client.valkey90-filters` | - | - | - | - | - | - | yes | [#647](https://github.com/fatal10110/js-redis-server/issues/647) |
 | `cluster.ask-at-exec` | - | - | - | - | - | - | yes | [#85](https://github.com/fatal10110/js-redis-server/issues/85) |

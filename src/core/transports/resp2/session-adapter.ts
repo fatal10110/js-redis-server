@@ -20,6 +20,30 @@ import {
  */
 const MAX_BUFFERED_OUTPUT = 64 * 1024
 
+/** How much Redis reads from a client at a time (`PROTO_IOBUF_LEN`). */
+const READ_SIZE = 16 * 1024
+
+/** The unparsed input a client may have before it authenticates. */
+const UNAUTHENTICATED_MAX_INPUT = 1024 * 1024
+
+/**
+ * Redis collects replies in a buffer of the client (`c->buf`) and, once that is
+ * full, in blocks (`c->reply`). The buffer is 16KB when the client connects. The
+ * second `clientsCron` run after that finds it unused and shrinks it to 1KB,
+ * 0.1 to 0.2 seconds later on a server with few clients.
+ */
+const REPLY_BUFFER_SIZE = 16 * 1024
+const SHRUNK_REPLY_BUFFER_SIZE = 1024
+const REPLY_BUFFER_SHRINKS_AFTER_MS = 200
+
+/**
+ * What a reply block holds at least: 16KB, rounded up to the 20480 bytes that
+ * jemalloc gives, less its 16-byte header.
+ */
+const REPLY_BLOCK_SIZE = 20464
+
+const EMPTY = Buffer.alloc(0)
+
 export type Resp2SessionAdapterOptions = {
   transport: ConnectionTransport
   session: ClientSession
@@ -47,6 +71,10 @@ export class Resp2SessionAdapter {
   /** Encoded output not handed to the transport yet, see {@link flush}. */
   private output: Buffer[] = []
   private outputBytes = 0
+  /** What Redis' reply buffer and blocks hold for {@link output}. */
+  private outputCapacity = 0
+  /** Input read but not in the decoder yet, see {@link nextInput}. */
+  private unread: Buffer = EMPTY
   /** Commands of the last read are still being answered. */
   private inBatch = false
   private scheduledFlush?: NodeJS.Immediate
@@ -62,8 +90,7 @@ export class Resp2SessionAdapter {
       profile: this.session.server.profile,
       // Live as well: AUTH lifts the unauthenticated request caps and RESET
       // puts them back, from the very next request header.
-      authRequired: () =>
-        this.session.server.acl.authRequired && !this.session.isAuthenticated,
+      authRequired: () => this.authRequired,
     })
   }
 
@@ -188,6 +215,7 @@ export class Resp2SessionAdapter {
    */
   drop(reason: string): void {
     this.takeOutput()
+    this.unread = EMPTY
     this.transport.close(reason)
   }
 
@@ -199,11 +227,9 @@ export class Resp2SessionAdapter {
   private pull(): Promise<void> {
     this.pulling ??= (async () => {
       try {
-        const next = await this.input!.next()
-        if (!next.done) {
-          if (!this.ignoringInput) {
-            this.decoder.push(next.value)
-          }
+        const chunk = await this.nextInput()
+        if (chunk) {
+          this.receive(chunk)
           return
         }
         this.inputEnded = true
@@ -216,6 +242,60 @@ export class Resp2SessionAdapter {
       this.session.endInput()
     })()
     return this.pulling
+  }
+
+  /**
+   * The next input for the decoder, or undefined at its end. Redis writes the
+   * replies to one read before the next one, and what an unauthenticated client
+   * may have unwritten is limited, so such a client's input is handed out in
+   * the portions Redis would read, one per turn of the event loop.
+   */
+  private async nextInput(): Promise<Buffer | undefined> {
+    let chunk = this.unread
+    if (chunk.length > 0) {
+      await new Promise<void>(resolve => setImmediate(resolve))
+      if (this.transport.signal.aborted) {
+        return undefined
+      }
+    } else {
+      const next = await this.input!.next()
+      if (next.done) {
+        return undefined
+      }
+      chunk = next.value
+    }
+
+    const size = this.authRequired ? this.readSize() : chunk.length
+    this.unread = chunk.subarray(size)
+    return chunk.subarray(0, size)
+  }
+
+  /**
+   * How much Redis reads at once: a query buffer that already holds a read's
+   * worth is grown to twice what it needs, and filled (`readQueryFromClient`).
+   */
+  private readSize(): number {
+    const { unparsedBytes } = this.decoder
+    return unparsedBytes < READ_SIZE ? READ_SIZE : unparsedBytes + 2 * READ_SIZE
+  }
+
+  private receive(chunk: Buffer): void {
+    if (this.ignoringInput) {
+      return
+    }
+    this.decoder.push(chunk)
+    if (
+      this.decoder.unparsedBytes > UNAUTHENTICATED_MAX_INPUT &&
+      this.authRequired &&
+      this.session.server.profile.has('client.unauthenticated-input-limit')
+    ) {
+      this.drop('unauthenticated client reached the input limit')
+    }
+  }
+
+  /** Whether the client still has to authenticate (Redis' `authRequired`). */
+  private get authRequired(): boolean {
+    return this.session.server.acl.authRequired && !this.session.isAuthenticated
   }
 
   private async readWhileParked(): Promise<void> {
@@ -326,10 +406,26 @@ export class Resp2SessionAdapter {
    * batch that does not finish in this turn of the event loop (a command
    * blocks, is paused, or loads the Lua engine) must not hold back the replies
    * before it, so a flush is scheduled as well.
+   *
+   * A client that has not authenticated is dropped when a reply needs a new
+   * block (see {@link REPLY_BUFFER_SIZE}), whoever filled the ones before.
    */
   private buffer(chunk: Buffer): Promise<void> | undefined {
+    if (this.output.length === 0) {
+      this.outputCapacity = this.replyBufferSize()
+    }
     this.output.push(chunk)
     this.outputBytes += chunk.length
+    if (this.outputBytes > this.outputCapacity) {
+      if (this.outputLimited) {
+        this.drop('unauthenticated client reached the output limit')
+        return undefined
+      }
+      this.outputCapacity = Math.max(
+        this.outputCapacity + REPLY_BLOCK_SIZE,
+        this.outputBytes,
+      )
+    }
     if (this.outputBytes >= MAX_BUFFERED_OUTPUT) {
       return this.writeOutput()
     }
@@ -339,6 +435,26 @@ export class Resp2SessionAdapter {
       this.flush().catch(err => this.failWrite(err))
     })
     return undefined
+  }
+
+  private replyBufferSize(): number {
+    const { server, connectedAtMs } = this.session
+    return server.profile.has('client.reply-buffer-shrinks') &&
+      server.clock.now() - connectedAtMs >= REPLY_BUFFER_SHRINKS_AFTER_MS
+      ? SHRUNK_REPLY_BUFFER_SIZE
+      : REPLY_BUFFER_SIZE
+  }
+
+  private get outputLimited(): boolean {
+    const { profile } = this.session.server
+    return (
+      this.authRequired &&
+      profile.has('client.unauthenticated-output-limit') &&
+      !(
+        this.session.everAuthenticated &&
+        profile.has('client.unauthenticated-output-limit-first-login')
+      )
+    )
   }
 
   /** Write the buffered output once everything on the write chain is in it. */
