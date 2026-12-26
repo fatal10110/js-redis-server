@@ -5,7 +5,7 @@ import clusterKeySlot from 'cluster-key-slot'
 import { needsCluster, TestRunner } from '../test-config'
 import { activeProfile, commandFrame, randomKey } from '../utils'
 import { RawRedisConnection, respText } from './raw-connection'
-import { expectReply } from './helpers'
+import { expectReply, rawEpochsSettled } from './helpers'
 
 // What the clients of a slot see when it is resharded: one blocked on a key
 // is answered MOVED (#846), shard subscribers are unsubscribed (#850), on the
@@ -68,36 +68,6 @@ describe(clusterSuite, needsCluster, () => {
     }
   }
 
-  /** Waits until the nodes agree on an epoch of its own for each master. */
-  async function epochsSettled(conns: RawRedisConnection[]): Promise<void> {
-    const deadline = Date.now() + 20_000
-    for (;;) {
-      const views: string[][] = []
-      for (const conn of conns) {
-        conn.write(commandFrame('CLUSTER', 'NODES'))
-        views.push(
-          respText(await conn.readFrame())
-            .trim()
-            .split('\n')
-            .map(line => line.split(' '))
-            .filter(([, , flags]) => flags.includes('master'))
-            .map(([id, , , , , , epoch]) => `${epoch} ${id}`)
-            .sort(),
-        )
-      }
-      const [first, ...others] = views
-      const epochs = new Set(first.map(entry => entry.split(' ')[0]))
-      if (
-        epochs.size === first.length &&
-        others.every(view => view.join() === first.join())
-      ) {
-        return
-      }
-      assert.ok(Date.now() < deadline, `epochs: ${JSON.stringify(views)}`)
-      await delay(50)
-    }
-  }
-
   /** The source, its replica, and another master of a random slot. */
   async function pickSlot() {
     const tag = `{slot-loss:${randomKey()}}`
@@ -136,7 +106,7 @@ describe(clusterSuite, needsCluster, () => {
        * epoch, so not while the last move's epochs still collide.
        */
       async take() {
-        await epochsSettled([onSource, onTarget])
+        await rawEpochsSettled([onSource, onTarget])
         await setSlot(onTarget, 'IMPORTING', source.id)
         await setSlot(onTarget, 'NODE', target.id)
       },
