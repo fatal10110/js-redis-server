@@ -117,7 +117,8 @@ reply then lacks an item. A client would wait forever for the missing reply, so 
   [CLIENT TRACKING](#client-tracking).
 - `CLIENT CAPA capability [capability ...]` - Declare what the client supports. `redirect` is the only known name;
   others are ignored. _Valkey 8.0+._
-- `CLIENT IMPORT-SOURCE ON|OFF` - `OFF` answers `OK`, `ON` answers that the server is not in import mode. _Valkey 8.1+._
+- `CLIENT IMPORT-SOURCE ON|OFF` - Mark the connection as the import source, which sees expired keys while the server is
+  in [import mode](#import-mode). Outside that mode `ON` is an error. _Valkey 8.1+._
 - `CLIENT HELP` - List the subcommands.
 
 #### Fields of CLIENT LIST and CLIENT INFO
@@ -201,8 +202,6 @@ Valkey there are two exceptions, as on real servers:
 
 - `CLIENT CAPA redirect` changes nothing. A real standalone replica redirects such a client, but this server never
   becomes a standalone replica.
-- `CLIENT IMPORT-SOURCE`: there is no `import-mode` setting, so import mode cannot be turned on
-  ([#961](https://github.com/fatal10110/js-redis-server/issues/961)).
 
 ### CLIENT TRACKING
 
@@ -339,6 +338,7 @@ memory units such as `1mb`, and the error text of the profile.
 | `proto-max-bulk-len` | The largest argument and string, see [below](#proto-max-bulk-len) |
 | `maxclients` | Limits TCP connections |
 | `min-replicas-to-write`, `min-replicas-max-lag` | Refuses writes, see [below](#min-replicas-to-write) |
+| `import-mode` | Nothing expires by itself, see [below](#import-mode) (Valkey 8.1+) |
 | `port` | Moves the listener; open connections stay, `0` stops listening |
 | `acl-pubsub-default`, `acllog-max-len` | See [ACL](#16-acl-commands) |
 | `hash-max-*`, `list-max-listpack-size`, `set-max-*`, `zset-max-*` | [Encodings](#object-encoding), scan paging, set order |
@@ -392,6 +392,20 @@ all writes. A cluster master counts its replicas. `0`, the default, turns the ch
 - In a script only the writes are refused. A script with a `#!` line, or a function, is refused itself unless it has the
   `no-writes` flag.
 - `INFO replication` has `min_slaves_good_slaves` while the check is on.
+
+#### import-mode
+
+_Valkey 8.1+._ With `CONFIG SET import-mode yes` a master leaves the removal of expired keys to the client that imports
+them. `no` is the default. Turned off again, the server expires what is due at once.
+
+- No key or hash field is removed because its time is over. `DBSIZE` and `INFO` count those still stored.
+- A connection that sent `CLIENT IMPORT-SOURCE ON` sees and changes expired keys and fields like any other. Its mark, the
+  flag `I` of `CLIENT LIST`, stays until `CLIENT IMPORT-SOURCE OFF`, also after `RESET` and once the mode is off.
+- For every other connection they are missing, but `HLEN` counts expired fields. A write to an expired key removes it
+  first. `DEL` answers 1 for one.
+- A blocked `BLPOP` and the like gets an expired key only if an import source stored it.
+- A time already past is stored instead of deleting the key or field, by `SET`, `GETEX`, `RESTORE`, `HSETEX`, `HGETEX`
+  and the `EXPIRE` and `HEXPIRE` families.
 
 #### Differences from real Redis
 

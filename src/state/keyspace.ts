@@ -14,6 +14,12 @@ export type ExpirationState =
   | { kind: 'persistent' }
   | { kind: 'expires'; expiresAt: Int64 }
 
+/**
+ * What a client that meets a key or a hash field past its deadline does:
+ * delete it, take it for missing but keep it, or see it like any other.
+ */
+export type ExpiryPolicy = 'delete' | 'keep' | 'ignore'
+
 export type KeyspaceEntry = {
   key: Buffer
   value: RedisDataValue

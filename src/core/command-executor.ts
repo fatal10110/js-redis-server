@@ -4,7 +4,7 @@ import { CommandRegistry } from './command-registry'
 import { failsTableArity, lookupTableArity } from './command-arity'
 import { parseCommandArgs } from './command-schema'
 import { rawCommandKeys } from './key-specs'
-import { noteKeyLookups } from './keyspace-read-lookups'
+import { looksUpForWriting, noteKeyLookups } from './keyspace-read-lookups'
 import {
   accountCommandStats,
   countRefusal,
@@ -1106,6 +1106,7 @@ function withMutationOrigin(
             ctx.inScript === true,
             touchesKeys(definition, ctx),
             holdingTransaction(definition, ctx),
+            looksUpForWriting(plan, ctx.server.profile, db),
           )
         }
         return view

@@ -284,6 +284,7 @@ function routeCommand(
   const shardPubSub = countsAsShardPubSub(plan, profile)
   return validateClusterSlot(server.clusterTopology!, localNode.id, plan.keys, {
     db: ctx.db,
+    client: session,
     asking: session.clusterAsking || plan.definition.flags.includes('asking'),
     migration:
       session.mode === 'transaction' && profile.has('cluster.ask-at-exec')
@@ -355,6 +356,7 @@ function routeQueue(
     commands.flatMap(({ plan }) => plan.keys),
     {
       db: ctx.db,
+      client: session,
       keyDatabases: commands.flatMap(({ plan, database }) =>
         plan.keys.map(() => database),
       ),
@@ -455,6 +457,8 @@ function pinScriptSlot(pin: ScriptSlotPin, slot: number): void {
 type SlotRouting = {
   /** The database the keys of a resharded slot are looked up in. */
   db: RedisDatabase
+  /** Whose command it is: an import source finds expired keys. */
+  client: RedisClientSession
   /** The database of each key instead, where a queue has selected others. */
   keyDatabases?: readonly RedisDatabase[]
   /** The client sent ASKING, or the command is flagged `asking`. */
@@ -560,7 +564,7 @@ function validateClusterSlot(
         continue
       }
       const db = options.keyDatabases?.[index] ?? options.db
-      if (db.peekExists(key, now)) {
+      if (db.withOrigin('peek', options.client).peekExists(key, now)) {
         existing++
       } else {
         missing++

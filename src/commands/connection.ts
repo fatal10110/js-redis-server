@@ -1646,12 +1646,18 @@ export const clientCommand = defineCommand({
         1,
         ctx.server.profile,
       )
-      // There is no `import-mode` config, so the mode is always off, and only
-      // OFF is taken (`clientImportSourceCommand`, valkey@9.0.0
-      // networking.c:5546).
-      if (!equalsAscii(asCString(args.args[0]), 'off')) {
+      // Outside import mode only OFF is taken (`clientImportSourceCommand`,
+      // valkey@9.0.0 networking.c:5546).
+      const mode = asCString(args.args[0])
+      if (equalsAscii(mode, 'off')) {
+        ctx.session.attributes.importSource = false
+        return ok()
+      }
+      if (!ctx.server.importMode) {
         throw new RedisCommandError('Server is not in import mode')
       }
+      if (!equalsAscii(mode, 'on')) throw errors.syntax()
+      ctx.session.attributes.importSource = true
       return ok()
     }
 
@@ -1799,7 +1805,8 @@ export const resetCommand = defineCommand({
   execute: (_args, ctx) => {
     const { attributes } = ctx.session
     // `clearClientConnectionState` keeps the library name and version, which
-    // still describe the client behind the connection, and CLIENT CAPA's.
+    // still describe the client behind the connection, CLIENT CAPA's and
+    // CLIENT IMPORT-SOURCE's.
     attributes.name = null
     if (ctx.server.profile.has('client.reset-clears-no-evict')) {
       attributes.noEvict = false

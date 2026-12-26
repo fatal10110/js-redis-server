@@ -189,6 +189,7 @@ export class ClientSession implements RedisClientSession {
     libraryVersion: null,
     noEvict: false,
     noTouch: false,
+    importSource: false,
     redirectCapable: false,
     blockedCommands: new Set(),
     replicationOffset: 0,
@@ -888,7 +889,7 @@ export class ClientSession implements RedisClientSession {
         db,
         database,
         key: Buffer.from(key),
-        expiredAtWatch: ignoresExpired && db.isExpired(key),
+        expiredAtWatch: ignoresExpired && this.findsExpired(db, key),
         unsubscribe: () => {
           unsubscribeKey()
           unsubscribeSwap()
@@ -896,6 +897,11 @@ export class ClientSession implements RedisClientSession {
       }
       this.watches.set(id, watch)
     }
+  }
+
+  /** Whether `key` is expired as this client sees it (CLIENT IMPORT-SOURCE). */
+  private findsExpired(db: RedisDatabase, key: Buffer): boolean {
+    return db.withOrigin('watch', this).isExpired(key)
   }
 
   /** UNWATCH / cleanup: drop every keyspace subscription and clear dirty state. */
@@ -925,7 +931,7 @@ export class ClientSession implements RedisClientSession {
    */
   hasExpiredWatch(): boolean {
     for (const watch of this.watches.values()) {
-      if (!watch.expiredAtWatch && watch.db.isExpired(watch.key)) {
+      if (!watch.expiredAtWatch && this.findsExpired(watch.db, watch.key)) {
         return true
       }
     }

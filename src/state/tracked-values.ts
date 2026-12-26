@@ -14,7 +14,7 @@ import type {
   RedisVectorSetData,
   StreamId,
 } from './data-types'
-import type { KeyspaceMutationTracker } from './keyspace'
+import type { ExpiryPolicy, KeyspaceMutationTracker } from './keyspace'
 import {
   DEFAULT_HASH_ENCODING_RULES,
   deleteHashField,
@@ -98,6 +98,7 @@ export class TrackedHashData {
    *   database can schedule active field expiry without rescanning the hash.
    * @param mayHaveExpired false when no field can be past its deadline, so
    *   `size` and `entries()` need not walk the hash to drop expired ones.
+   * @param expired what becomes of a field past its deadline.
    */
   constructor(
     private readonly hash: RedisHashData,
@@ -105,6 +106,7 @@ export class TrackedHashData {
     private readonly clock: ServerClock,
     private readonly onFieldExpiry: (expiresAt: Int64) => void = () => {},
     private readonly mayHaveExpired: () => boolean = () => true,
+    private readonly expired: ExpiryPolicy = 'delete',
   ) {}
 
   /** See {@link KeyspaceMutationTracker.announceOnReplica}. */
@@ -134,11 +136,12 @@ export class TrackedHashData {
   getField(field: Buffer): RedisHashField | undefined {
     const id = field.toString('hex')
     const entry = this.hash.fields.get(id)
-    if (!entry) {
-      return undefined
+    if (!entry || this.expired === 'ignore') {
+      return entry
     }
 
     if (isHashFieldExpired(entry, this.clock.now())) {
+      if (this.expired === 'keep') return undefined
       this.hash.fields.delete(id)
       this.recordDeletion(id)
       this.tracker.markChanged()
@@ -178,12 +181,21 @@ export class TrackedHashData {
   setField(
     field: Buffer,
     value: Buffer,
-    options: { forceDirty?: boolean; keepTtl?: boolean } = {},
+    options: {
+      forceDirty?: boolean
+      keepTtl?: boolean
+      /** The deadline to give it, for a command that has read the field. */
+      expiresAt?: Int64
+    } = {},
     rules: HashEncodingRules = DEFAULT_HASH_ENCODING_RULES,
   ): { added: boolean; valueChanged: boolean } {
-    const existing = this.getField(field)
+    // An expired field that is seen all the same is still set anew
+    // (`hashTypeSet()`, valkey@9.0.0 t_hash.c:398).
+    const seen = this.getField(field)
+    const isExpired = seen && isHashFieldExpired(seen, this.clock.now())
+    const existing = isExpired ? undefined : seen
     const valueChanged = !existing || !existing.value.equals(value)
-    const expiresAt = options.keepTtl ? existing?.expiresAt : undefined
+    const expiresAt = options.keepTtl ? existing?.expiresAt : options.expiresAt
     const ttlChanged = existing?.expiresAt !== expiresAt
 
     this.change(rules, (hash, own) => {
@@ -311,13 +323,34 @@ export class TrackedHashData {
     return true
   }
 
-  entries(): IterableIterator<RedisHashField> {
+  entries(): Iterable<RedisHashField> {
     this.deleteExpiredFields()
-    return this.hash.fields.values()
+    if (this.expired !== 'keep') return this.hash.fields.values()
+
+    const now = this.clock.now()
+    return [...this.hash.fields.values()].filter(
+      field => !isHashFieldExpired(field, now),
+    )
+  }
+
+  /**
+   * The fields a random draw picks from, and how many: never an expired one,
+   * also where it is seen (`hashTypeRandomElement()`, valkey@9.0.0
+   * t_hash.c:841).
+   */
+  drawable(): { fields: Iterable<RedisHashField>; size: number } {
+    if (this.expired === 'delete') {
+      return { fields: this.entries(), size: this.hash.fields.size }
+    }
+    const now = this.clock.now()
+    const fields = [...this.hash.fields.values()].filter(
+      field => !isHashFieldExpired(field, now),
+    )
+    return { fields, size: fields.length }
   }
 
   private deleteExpiredFields(): void {
-    if (!this.mayHaveExpired()) return
+    if (this.expired !== 'delete' || !this.mayHaveExpired()) return
 
     const now = this.clock.now()
     let deleted = false

@@ -571,6 +571,9 @@ Single hash fields can expire too. Their removal is announced as `hexpired`, and
 
 - A replica removes nothing itself. An expired key reads as missing there and stays
   stored until the deletion of its master arrives.
+- In Valkey's import mode the sweep does nothing either. What a command does with an
+  expired key then depends on its client and on whether it looks the key up for
+  writing (`RedisDatabase.expiryPolicy`).
 - `DBSIZE`, INFO, `MEMORY STATS` and `CLUSTER COUNTKEYSINSLOT` count an expired key
   that is still stored, as in Redis.
 - The sweep keeps the earliest deadline, so it walks no keys when nothing is due.
