@@ -1082,8 +1082,8 @@ ioredis and node-redis cluster clients follow.
 - Without an option, the replica first applies every write that
   [`replicaUpdateDelayMs`](API.md#createrediscluster) still holds back. With `FORCE` and `TAKEOVER` those writes are
   lost.
-- `TAKEOVER` changes the role before the `OK`. The other two forms wait until the command, or the `EXEC` or script it is in, is
-  over.
+- `TAKEOVER` changes the role before the `OK`. The other two forms wait until the command, or the `EXEC` or script it is
+  in, is over.
 - Blocked clients of the old master and of the other replicas get an `UNBLOCKED` error and are disconnected. On _Valkey
   9.0_ they get `MOVED` if the node no longer serves their keys, and stay blocked if not.
 
