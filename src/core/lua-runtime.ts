@@ -1418,7 +1418,8 @@ function resp3TypedLuaReply(
  * command's lowercase full name), `Script attempted to access a non local key
  * in a cluster node` otherwise, and on 6.2 the `luaPushError` form `<source>:
  * <line>: Lua script attempted to access a non local key in a cluster node`
- * with no code. That the cluster is down has a text of its own everywhere. A replica's refusal of a write takes that form on 6.2 too
+ * with no code. That the cluster is down has a text of its own everywhere. A
+ * replica's refusal of a write takes that form on 6.2 too
  * ({@link legacyErrorLine}), and is an ordinary error from 7.0.
  */
 function scriptClusterRejection(

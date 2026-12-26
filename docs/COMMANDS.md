@@ -1113,6 +1113,8 @@ Which nodes a cluster has is fixed when it starts, so these are answered as unkn
 - `CLUSTER ADDSLOTS` on a replica answers `OK` and changes nothing. A real replica takes the slot, but no other node
   hears of it.
 - The cluster is up again as soon as every slot has an owner. A real master that had no slot at all waits a few seconds.
+- `CONFIG SET cluster-require-full-coverage yes` takes the cluster down at once if a slot has no owner. A real node stays
+  up until its next cluster change, such as another `DELSLOTS`.
 - `CLUSTER SETSLOT ... TIMEOUT milliseconds` (Valkey) is checked and has no effect, because slots move at once.
 - A master that gives away its last slot stays a master. A real one becomes a replica of the new owner.
 - `CLUSTER MIGRATESLOTS` replies first and then moves the keys in one step. A job is therefore `connecting`, `success`,

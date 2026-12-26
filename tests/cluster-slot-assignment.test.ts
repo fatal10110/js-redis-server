@@ -430,6 +430,36 @@ for (const profile of profiles) {
       assert.strictEqual(await kept, '*2\r\n$1\r\na\r\n$1\r\nv\r\n')
     })
 
+    test('INFO counts the error of a blocked client', async t => {
+      for (const [coverage, reply] of [
+        ['yes', down],
+        ['no', unserved],
+      ] as const) {
+        const { nodes, connect } = open(t, profile)
+        const [{ state }] = nodes
+        const client = connect()
+        await client(`CONFIG SET cluster-require-full-coverage ${coverage}`)
+        const blocked = connect()('BLPOP b 0')
+        await settle()
+        await client('CLUSTER DELSLOTS 3300')
+        assert.strictEqual(await blocked, reply)
+        assert.deepStrictEqual(state.stats.errorLines(), [
+          'errorstat_CLUSTERDOWN:count=1',
+        ])
+        const { calls, rejectedCalls, failedCalls } =
+          state.stats.command('blpop')
+        // No failure before 7.2, a rejected call on Valkey 8.1+.
+        assert.deepStrictEqual(
+          [calls, rejectedCalls, failedCalls],
+          is62 || profile === 'redis-7.0'
+            ? [1, 0, 0]
+            : profile === 'valkey-9.0'
+              ? [1, 1, 0]
+              : [1, 0, 1],
+        )
+      }
+    })
+
     if (!is62) {
       test('the shard subscribers of a dropped slot are unsubscribed', async t => {
         const { nodes, connect } = open(t, profile)
