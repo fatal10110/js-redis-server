@@ -7,17 +7,17 @@ import { createNodeRedisMock } from '../../src/client-mocks/node-redis-mock'
 
 const unserved = { message: 'CLUSTERDOWN Hash slot not served' }
 
-for (const replicasPerMaster of [0, 1]) {
-  describe(`node-redis mock: a slot without an owner, ${replicasPerMaster} replicas`, () => {
+for (const replicas of [0, 1]) {
+  describe(`node-redis mock: a slot without an owner, ${replicas} replicas`, () => {
     test('its commands reject with CLUSTERDOWN, writes and reads', async () => {
       const cluster = await createNodeRedisMock({
-        cluster: { masters: 3, replicasPerMaster },
-        useReplicas: replicasPerMaster > 0,
+        cluster: { masters: 3, replicas, useReplicas: replicas > 0 },
       })
       try {
         await cluster.set('b', 'v')
         await cluster.sendCommand('b', false, ['CLUSTER', 'DELSLOTS', '3300'])
         assert.strictEqual(cluster.slots[3300], undefined)
+        assert.strictEqual(cluster.replicas.length, 3 * replicas)
 
         // Twice, so that a replica gets its turn.
         for (let turn = 0; turn < 2; turn++) {
