@@ -46,21 +46,6 @@ describe(`Cluster failover (node-redis, ${testRunner.getBackendName()})`, () => 
     const failOver = async (from: RedisClientType, to: RedisClientType) => {
       const id = String(await to.sendCommand(['CLUSTER', 'MYID']))
       const formerId = String(await from.sendCommand(['CLUSTER', 'MYID']))
-      // Right after a failover a real replica answers OK and then nothing
-      // happens: its master ignores the request, and the other masters give it
-      // no vote, until they have heard that it is a replica now
-      // (redis@8.0.0 src/cluster_legacy.c:3234, 4017). That takes seconds.
-      await eventually(
-        async () => {
-          for (const node of everyNode) {
-            assert.match(
-              String(await node.sendCommand(['CLUSTER', 'NODES'])),
-              new RegExp(`^${id} .*slave ${formerId} `, 'm'),
-            )
-          }
-        },
-        { retries: 200 },
-      )
       // A real replica refuses it while its link to the master is down.
       await eventually(async () =>
         assert.strictEqual(await to.sendCommand(['CLUSTER', 'FAILOVER']), 'OK'),
@@ -77,6 +62,21 @@ describe(`Cluster failover (node-redis, ${testRunner.getBackendName()})`, () => 
       assert.strictEqual(await cluster.incr(key), ++written)
       assert.strictEqual(await to.get(key), String(written))
       await assert.rejects(from.incr(key), /MOVED /)
+      // The cluster bus takes seconds to tell every node. Until then the way back
+      // fails: a real replica answers OK, but its master ignores the request, and
+      // the other masters give it no vote (redis@8.0.0
+      // src/cluster_legacy.c:3234, 4017). The next test file needs it as well.
+      await eventually(
+        async () => {
+          for (const node of everyNode) {
+            assert.match(
+              String(await node.sendCommand(['CLUSTER', 'NODES'])),
+              new RegExp(`^${formerId} .*slave ${id} `, 'm'),
+            )
+          }
+        },
+        { retries: 200 },
+      )
     }
 
     try {

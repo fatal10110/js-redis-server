@@ -91,17 +91,20 @@ describe(suite, needsCluster, () => {
       from: typeof old,
       to: typeof old,
       value: string,
-      informed: RawRedisConnection[],
     ) => {
       const id = await text(to.conn, 'CLUSTER', 'MYID')
       const formerId = await text(from.conn, 'CLUSTER', 'MYID')
       // A real replica refuses it while its link to the master is down.
       await eventually(() => expectReply(to.conn, ['CLUSTER', 'FAILOVER'], OK))
       const moved = `-MOVED ${clusterKeySlot(key)} 127.0.0.1:${to.port}\r\n`
+      // The cluster bus takes seconds to tell every node. Until then the way back
+      // fails: a real replica answers OK, but its master ignores the request, and
+      // the other masters give it no vote (redis@8.0.0
+      // src/cluster_legacy.c:3234, 4017). The next test file needs it as well.
       await eventually(
         async () => {
           await expectReply(from.conn, ['SET', key, 'x'], moved)
-          for (const conn of informed) {
+          for (const conn of everyNode) {
             const lines = (await text(conn, 'CLUSTER', 'NODES')).split('\n')
             const find = (node: string) =>
               lines.find(line => line.startsWith(node))?.replace('myself,', '')
@@ -128,13 +131,8 @@ describe(suite, needsCluster, () => {
       )
     }
 
-    // Right after a failover a real replica answers OK and then nothing happens:
-    // its master ignores the request, and the other masters give it no vote,
-    // until they have heard that it is a replica now (redis@8.0.0
-    // src/cluster_legacy.c:3234, 4017). That takes seconds, so only the first
-    // failover waits for every node.
-    await failOver(old, next, '1', everyNode)
-    await failOver(next, old, '2', [next.conn])
+    await failOver(old, next, '1')
+    await failOver(next, old, '2')
     await expectReply(old.conn, ['DEL', key], ':1\r\n')
   })
 })
