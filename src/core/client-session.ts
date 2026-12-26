@@ -211,7 +211,8 @@ export class ClientSession implements RedisClientSession {
    * Set from the start on a server without a password, and kept when it gets
    * one: only connections opened (or RESET) from then on have to AUTH.
    */
-  private authenticated: boolean
+  private authenticated = false
+  private authenticatedBefore = false
   private currentUser: AclUser
   /** Set by READONLY, cleared by READWRITE/RESET; lets a replica serve reads. */
   private clusterReadOnlyMode = false
@@ -287,7 +288,7 @@ export class ClientSession implements RedisClientSession {
   constructor(options: ClientSessionOptions) {
     this.server = options.server
     this.currentUser = this.server.acl.defaultUser
-    this.authenticated = !this.server.acl.authRequired
+    this.setAuthenticated(!this.server.acl.authRequired)
     this.clientId = this.server.allocateClientId()
     this.id = options.id ?? `client-${this.clientId}`
     this.clientAddress = options.clientAddress
@@ -380,6 +381,11 @@ export class ClientSession implements RedisClientSession {
     return this.authenticated
   }
 
+  /** Whether the client was ever authenticated: RESET does not change that. */
+  get everAuthenticated(): boolean {
+    return this.authenticatedBefore
+  }
+
   get pubsubChannelCount(): number {
     return this.pubsubSubscriptions.channel.size
   }
@@ -407,17 +413,22 @@ export class ClientSession implements RedisClientSession {
 
   logIn(user: AclUser): void {
     this.currentUser = user
-    this.authenticated = true
+    this.setAuthenticated(true)
   }
 
   resetUser(): void {
     this.currentUser = this.server.acl.defaultUser
-    this.authenticated = !this.server.acl.authRequired
+    this.setAuthenticated(!this.server.acl.authRequired)
   }
 
   logOut(): void {
     this.currentUser = this.server.acl.defaultUser
-    this.authenticated = false
+    this.setAuthenticated(false)
+  }
+
+  private setAuthenticated(authenticated: boolean): void {
+    this.authenticated = authenticated
+    this.authenticatedBefore ||= authenticated
   }
 
   pubsubTargets(kind: PubSubKind): Buffer[] {

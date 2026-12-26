@@ -215,6 +215,9 @@ From Valkey 8.1, `multi` stays at `0` after a client's first transaction or
 | `HELLO` before `AUTH`: the error says `HELLO <proto> AUTH` | 7.2+ | all | it says `HELLO AUTH` |
 | A refused `HELLO ... SETNAME` leaves the name unset | 7.2+ | all | the name is set |
 | `HELLO` reports a zone, `availability_zone`, when one is set | never | 8.1+ | not reported |
+| 1 MB of unread input closes a client before `AUTH` | 7.4+ | all | no limit |
+| Too much unsent output closes a client before `AUTH` | 7.4+ | 9.0 | no limit |
+| `RESET` brings that output limit back | 7.4+ | never | no limit |
 | `ACL DRYRUN` | 7.0+ | all | unknown subcommand |
 | ACL selectors, `(~key +get)` | 7.0+ | all | syntax error |
 | ACL key patterns `%R~` and `%W~` | 7.0+ | all | syntax error |
@@ -576,6 +579,7 @@ presets.
 | `Protocol error: invalid CRLF in request` for a broken line ending | Valkey 8.0.8, 8.1.8, 9.0.5 |
 | `SORT ... GET #` in a cluster | Redis 7.4.2, Valkey 8.0.2 |
 | `UNSUBSCRIBE` without a subscription is no error again | Valkey 8.0.2 |
+| Too much unsent output closes a client before `AUTH` | Redis 6.2.18, 7.2.8, 7.4.3; Valkey 8.0.3, 8.1.1 |
 | `MONITOR` shows a command that `CLIENT PAUSE` postponed | Redis 7.4.6, 8.0.4, never 7.2; Valkey 8.0.5, 8.1.2 |
 | A script sends the number `1e15` as `1000000000000000`, not `1e+15` | Redis 7.2.5 |
 | `PFCOUNT` and `PFMERGE` refuse a damaged HyperLogLog | Redis 7.2.10, 7.4.5, 8.0.3; Valkey 8.0.4, 8.1.3 |
