@@ -81,7 +81,7 @@ type BlockedCommand = UnblockableCommand & {
  * client that blocked first on `k1` gets its element even if a later one,
  * blocked on `k2` and `k1`, was woken before it by `k2`.
  */
-class ReadyKeys {
+export class ReadyKeys {
   private readonly keys = new Map<
     string,
     { key: Buffer; commands: Set<BlockedCommand> }
@@ -118,15 +118,9 @@ class ReadyKeys {
   }
 }
 
-const readyKeysByServer = new WeakMap<RedisServerState, ReadyKeys>()
-
 function readyKeysOf(server: RedisServerState): ReadyKeys {
-  let readyKeys = readyKeysByServer.get(server)
-  if (!readyKeys) {
-    readyKeys = new ReadyKeys()
-    readyKeysByServer.set(server, readyKeys)
-  }
-  return readyKeys
+  server.readyKeys ??= new ReadyKeys()
+  return server.readyKeys
 }
 
 /**
