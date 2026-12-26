@@ -19,6 +19,7 @@ describe('LuaRandomState', () => {
       assert.deepStrictEqual(engine.eval(ROLL), other.eval(ROLL))
 
       const words = state.read()
+      assert.ok(words)
       const next = engine.eval(ROLL)
       assert.notDeepStrictEqual(engine.eval(ROLL), next)
       state.write(words)
