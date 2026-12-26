@@ -1,6 +1,8 @@
 import type { ExecutionPolicy } from './index'
 import { RedisResult } from '../redis-result'
 import { RedisValue } from '../redis-value'
+import { isWriteCommand } from '../write-command'
+import { stopsQueueing } from './emptied-queue'
 
 export function createTransactionPolicy(): ExecutionPolicy {
   return {
@@ -14,7 +16,8 @@ export function createTransactionPolicy(): ExecutionPolicy {
         return
       }
 
-      ctx.session.queueTransaction(plan)
+      const write = !stopsQueueing(ctx) && isWriteCommand(plan, ctx.server)
+      ctx.session.queueTransaction(plan, write)
       return RedisResult.create(RedisValue.simpleString('QUEUED'))
     },
   }

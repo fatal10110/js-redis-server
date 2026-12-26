@@ -8,7 +8,7 @@ import type {
   RedisClientSession,
   RedisExecutionContext,
 } from '../redis-context'
-import { emptiedQueue } from './emptied-queue'
+import { emptiedQueue, stopsQueueing } from './emptied-queue'
 
 /**
  * Sessions in MULTI that queued a write or may-replicate command
@@ -112,19 +112,6 @@ function trackQueuedWrite(plan: CommandPlan, ctx: RedisExecutionContext): void {
   ) {
     queuedWrites.add(ctx.session)
   }
-}
-
-/**
- * `queueMultiCommand` answers +QUEUED but leaves the command, and its flags,
- * out of a transaction EXEC will abort anyway: one with a refused command,
- * and from 7.0 one whose WATCHed key was touched (multi.c).
- */
-function stopsQueueing({ session, executor }: RedisExecutionContext): boolean {
-  return (
-    session.isTransactionDirty() ||
-    (session.isWatchDirty() &&
-      executor.profile.has('transaction.watch-dirty-stops-queue'))
-  )
 }
 
 /**

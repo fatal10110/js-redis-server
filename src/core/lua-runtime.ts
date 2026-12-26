@@ -563,6 +563,19 @@ export class RedisLuaRuntime {
       )
     }
 
+    // Like a replica's READONLY: before the keys are routed, and not a write.
+    if (
+      isWrite(definition, lookup.name, profile) &&
+      !ctx.server.hasEnoughGoodReplicas()
+    ) {
+      const error = errors.notEnoughReplicas()
+      const { code, message } = error
+      countRefusal(lookup.name, { kind: 'error', code, message }, ctx, true)
+      return profile.has('script.abort-error-suffix')
+        ? redisErrorToLuaReply(error)
+        : legacyScriptError(`-${code} ${message}`, call)
+    }
+
     if (!plan) {
       // Planning threw, so commandError is set.
       return redisErrorToLuaReply(commandError as RedisCommandError)

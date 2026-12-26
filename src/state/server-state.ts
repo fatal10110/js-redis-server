@@ -90,6 +90,9 @@ export type RedisServerStateOptions = {
  */
 export type EnableDebugCommand = 'no' | 'local' | 'yes'
 
+/** A replica of a cluster master, and its own state. */
+export type ServerReplica = { node: RedisClusterNode; state: RedisServerState }
+
 /** The TCP listener of a server, as CONFIG SET port moves it. */
 export interface ServerListener {
   /** The port it was started on. */
@@ -109,6 +112,10 @@ const DEFAULT_PROTO_MAX_BULK_LEN = 536870912n
 /** Redis' compiled-in defaults for `maxclients` and `port`. */
 const DEFAULT_MAX_CLIENTS = 10000
 const DEFAULT_PORT = 6379
+
+/** Redis' compiled-in defaults for the `min-replicas` parameters. */
+const DEFAULT_MIN_REPLICAS_TO_WRITE = 0
+const DEFAULT_MIN_REPLICAS_MAX_LAG = 10
 
 export class RedisServerState {
   readonly databases: RedisDatabase[]
@@ -177,6 +184,12 @@ export class RedisServerState {
    * refused as it is accepted, those already open stay.
    */
   maxClients = DEFAULT_MAX_CLIENTS
+  /**
+   * Redis `min-replicas-to-write` and `min-replicas-max-lag`, managed via
+   * CONFIG GET/SET: see {@link hasEnoughGoodReplicas}.
+   */
+  minReplicasToWrite = DEFAULT_MIN_REPLICAS_TO_WRITE
+  minReplicasMaxLag = DEFAULT_MIN_REPLICAS_MAX_LAG
   /** INFO's `rejected_connections`: those refused over {@link maxClients}. */
   rejectedConnections = 0
   /**
@@ -420,6 +433,35 @@ export class RedisServerState {
     return this.clusterNodeStates.get(nodeId)
   }
 
+  /** The replicas of a cluster master; none on any other server. */
+  get replicas(): ServerReplica[] {
+    const master = this.clusterNode
+    if (!master) return []
+    return this.clusterTopology.nodes.flatMap(node => {
+      if (node.role !== 'replica' || node.masterId !== master.id) return []
+      const state = this.clusterNodeState(node.id)
+      return state ? [{ node, state }] : []
+    })
+  }
+
+  /** Whether `min-replicas-to-write` has an effect: neither setting is 0. */
+  get checksGoodReplicas(): boolean {
+    return this.minReplicasToWrite !== 0 && this.minReplicasMaxLag !== 0
+  }
+
+  /**
+   * `checkGoodReplicasStatus` (redis@7.2.4:src/replication.c:3451): whether
+   * writes may run. Every replica is a good one, as each is online and
+   * acknowledges without lag. A replica takes no writes for its own reason.
+   */
+  hasEnoughGoodReplicas(): boolean {
+    return (
+      !this.checksGoodReplicas ||
+      this.clusterNode?.role === 'replica' ||
+      this.replicas.length >= this.minReplicasToWrite
+    )
+  }
+
   /**
    * PUBLISH: deliver to this server's subscribers and, on a cluster node, to
    * those of every other node. Returns the receivers of this server only, as
@@ -646,6 +688,8 @@ export class RedisServerState {
     this.notifyKeyspaceEvents = new Set()
     this.protoMaxBulkLen = DEFAULT_PROTO_MAX_BULK_LEN
     this.maxClients = DEFAULT_MAX_CLIENTS
+    this.minReplicasToWrite = DEFAULT_MIN_REPLICAS_TO_WRITE
+    this.minReplicasMaxLag = DEFAULT_MIN_REPLICAS_MAX_LAG
     this.availabilityZone = this.startAvailabilityZone
     this.requirepassValue = this.startPassword
     this.resetAclUsers()

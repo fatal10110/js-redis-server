@@ -218,6 +218,7 @@ export class ClientSession implements RedisClientSession {
   private clusterAskingMode = false
   /** Commands buffered between MULTI and EXEC, in submission order. */
   private transactionPlans: CommandPlan[] = []
+  private transactionWrites = false
   /** True once a queued command errored — forces EXEC to abort with EXECABORT. */
   private transactionDirty = false
   /** Active WATCH registrations, keyed by `db:keyHex`. */
@@ -348,6 +349,10 @@ export class ClientSession implements RedisClientSession {
     return this.lastInteraction
   }
 
+  get hasQueuedWrite(): boolean {
+    return this.sessionMode === 'transaction' && this.transactionWrites
+  }
+
   get queuedCommandCount(): number {
     return this.sessionMode === 'transaction'
       ? this.transactionPlans.length
@@ -461,16 +466,18 @@ export class ClientSession implements RedisClientSession {
     this.sessionMode = 'transaction'
     this.multiStateAllocated = true
     this.transactionPlans = []
+    this.transactionWrites = false
     this.transactionDirty = false
   }
 
   /** Buffer one command while in MULTI; replies "+QUEUED" to the client. */
-  queueTransaction(plan: CommandPlan): void {
+  queueTransaction(plan: CommandPlan, write = false): void {
     if (this.sessionMode !== 'transaction') {
       throw new RedisCommandError('MULTI has not been called')
     }
 
     this.transactionPlans.push(plan)
+    this.transactionWrites ||= write
   }
 
   /**

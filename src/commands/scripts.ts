@@ -563,6 +563,10 @@ function scriptRunRefusal(
       'Can not execute a script with write flag using *_ro command.',
     )
   }
+  // Only EXEC gets here with it: a client's call was refused as a write.
+  if (!flags.includes('no-writes') && !ctx.server.hasEnoughGoodReplicas()) {
+    return errors.notEnoughReplicas()
+  }
   return null
 }
 
