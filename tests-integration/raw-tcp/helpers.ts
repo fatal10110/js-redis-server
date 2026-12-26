@@ -1,4 +1,5 @@
 import assert from 'node:assert'
+import { setTimeout as delay } from 'node:timers/promises'
 import clusterKeySlot from 'cluster-key-slot'
 import { commandFrame } from '../utils'
 import { RawRedisConnection, respNumber, respText } from './raw-connection'
@@ -164,5 +165,45 @@ export async function rawShard(
     return { master, replicas: replicas.map(node => node.port) }
   } finally {
     conn.close()
+  }
+}
+
+/**
+ * Waits until the masters behind `conns` agree on every master's config epoch,
+ * all different. `CLUSTER SETSLOT <slot> NODE <myself>` makes a real importing
+ * node take a new epoch only when it does not already have the greatest one it
+ * knows of (redis@8.0.0 src/cluster_legacy.c:1700-1717), so right after another
+ * move it can take the slot with an epoch below the old owner's. It then loses
+ * the slot again: the nodes that see the greater epoch send it an UPDATE for
+ * the old owner (src/cluster_legacy.c:3130-3154, 2370-2371).
+ */
+export async function rawEpochsSettled(
+  conns: RawRedisConnection[],
+): Promise<void> {
+  const deadline = Date.now() + 20_000
+  for (;;) {
+    const views: string[][] = []
+    for (const conn of conns) {
+      conn.write(commandFrame('CLUSTER', 'NODES'))
+      views.push(
+        respText(await conn.readFrame())
+          .trim()
+          .split('\n')
+          .map(line => line.split(' '))
+          .filter(([, , flags]) => flags.includes('master'))
+          .map(([id, , , , , , epoch]) => `${epoch} ${id}`)
+          .sort(),
+      )
+    }
+    const [first, ...others] = views
+    const epochs = new Set(first.map(entry => entry.split(' ')[0]))
+    if (
+      epochs.size === first.length &&
+      others.every(view => view.join() === first.join())
+    ) {
+      return
+    }
+    assert.ok(Date.now() < deadline, `epochs: ${JSON.stringify(views)}`)
+    await delay(50)
   }
 }

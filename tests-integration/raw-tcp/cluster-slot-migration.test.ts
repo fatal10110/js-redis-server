@@ -4,7 +4,7 @@ import clusterKeySlot from 'cluster-key-slot'
 import { needsCluster, TestRunner } from '../test-config'
 import { activeProfile, commandFrame, randomKey } from '../utils'
 import { RawRedisConnection, respNumber, respText } from './raw-connection'
-import { expectReply, rawSlotOwner } from './helpers'
+import { expectReply, rawEpochsSettled, rawSlotOwner } from './helpers'
 
 // #85 / #616: resharding one slot by hand, as redis-cli --cluster reshard
 // does: CLUSTER SETSLOT IMPORTING on the target, MIGRATING on the source,
@@ -14,8 +14,8 @@ import { expectReply, rawSlotOwner } from './helpers'
 // some keys on each side is TRYAGAIN (getNodeByQuery, redis 7.2.4
 // cluster.c). Captured from real 2-master clusters of redis 6.2.14 - 8.0.0
 // and valkey 8.0.0, 9.0.0. Every test opens a slot of its own (a random hash
-// tag) and closes it again, so other suites sharing the cluster never see an
-// open slot.
+// tag) and closes it again without its keys, so other suites sharing the
+// cluster never see an open slot, nor a key they did not write.
 
 const testRunner = new TestRunner()
 const tryAgain = '-TRYAGAIN Multiple keys request during rehashing of slot\r\n'
@@ -85,8 +85,8 @@ describe(clusterSuite, needsCluster, () => {
 
   /**
    * A slot of its own, MIGRATING from its owner (`source`) to another master
-   * (`target`), with `{tag}a` and `{tag}b` on the source. `close()` drops
-   * the keys on both sides and makes the slot stable again.
+   * (`target`), with `{tag}a` and `{tag}b` on the source. `close()` makes the
+   * slot stable again and drops the keys on both sides; the source must own it.
    */
   async function openSlot() {
     const tag = `{migrate:${randomKey()}}`
@@ -110,12 +110,31 @@ describe(clusterSuite, needsCluster, () => {
       '+OK\r\n',
     )
 
+    const setSlot = (node: Node, ...args: string[]) =>
+      expectReply(
+        node.conn,
+        ['CLUSTER', 'SETSLOT', String(slot), ...args],
+        '+OK\r\n',
+      )
+    const del = async (node: Node, ...names: string[]) => {
+      const reply = await call(node.conn, 'DEL', ...names)
+      assert.strictEqual(typeof reply, 'number', `DEL: ${String(reply)}`)
+    }
     const close = async () => {
-      for (const node of [target, source]) {
-        await call(node.conn, 'ASKING')
-        await call(node.conn, 'DEL', keys.a, keys.b, keys.missing)
-        await call(node.conn, 'CLUSTER', 'SETSLOT', String(slot), 'STABLE')
+      // A failed test may have left a MULTI open.
+      await expectReply(target.conn, ['RESET'], '+RESET\r\n')
+      await expectReply(source.conn, ['RESET'], '+RESET\r\n')
+      // The target serves the slot only while it imports it, and only one key
+      // at a time: a DEL of keys it does not all hold is TRYAGAIN.
+      await setSlot(target, 'IMPORTING', source.id)
+      for (const key of Object.values(keys)) {
+        await expectReply(target.conn, ['ASKING'], '+OK\r\n')
+        await del(target, key)
       }
+      await setSlot(target, 'STABLE')
+      // An open slot refuses the DEL on the source too (TRYAGAIN or ASK).
+      await setSlot(source, 'STABLE')
+      await del(source, ...Object.values(keys))
     }
     return {
       slot,
@@ -326,6 +345,8 @@ describe(clusterSuite, needsCluster, () => {
       }
       await expectReply(source.conn, ['GET', keys.a], ask)
 
+      await rawEpochsSettled([source.conn, target.conn])
+      moved = true
       await expectReply(
         target.conn,
         ['CLUSTER', 'SETSLOT', s, 'NODE', target.id],
@@ -336,7 +357,6 @@ describe(clusterSuite, needsCluster, () => {
         ['CLUSTER', 'SETSLOT', s, 'NODE', target.id],
         '+OK\r\n',
       )
-      moved = true
       await expectReply(
         source.conn,
         ['GET', keys.a],
@@ -373,6 +393,7 @@ describe(clusterSuite, needsCluster, () => {
         )
         await expectReply(target.conn, ['DEL', key], ':1\r\n')
       }
+      await rawEpochsSettled([source.conn, target.conn])
       await expectReply(
         source.conn,
         ['CLUSTER', 'SETSLOT', s, 'NODE', source.id],
@@ -387,9 +408,16 @@ describe(clusterSuite, needsCluster, () => {
       await expectReply(source.conn, ['GET', keys.b], '$1\r\n2\r\n')
     } finally {
       if (moved) {
-        // Leave the slot where it was: back to the source, keys and all.
-        await call(source.conn, 'CLUSTER', 'SETSLOT', s, 'NODE', source.id)
+        // Failed on the way: give the slot back to the source. The replies
+        // depend on how far the test got; `close()` checks the outcome.
         await call(target.conn, 'CLUSTER', 'SETSLOT', s, 'STABLE')
+        await call(source.conn, 'CLUSTER', 'SETSLOT', s, 'STABLE')
+        await call(target.conn, 'DEL', keys.a)
+        await call(target.conn, 'DEL', keys.b)
+        await rawEpochsSettled([source.conn, target.conn])
+        await call(source.conn, 'CLUSTER', 'SETSLOT', s, 'IMPORTING', target.id)
+        await call(source.conn, 'CLUSTER', 'SETSLOT', s, 'NODE', source.id)
+        await call(target.conn, 'CLUSTER', 'SETSLOT', s, 'NODE', source.id)
       }
       await close()
     }
