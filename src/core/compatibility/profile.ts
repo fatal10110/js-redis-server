@@ -324,6 +324,7 @@ export type FeatureId =
   | 'help.debug-protect-client'
   | 'help.debug-force-free-primary'
   | 'help.debug-set-close-after-reply'
+  | 'cluster.moved-slot-closes'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

@@ -536,6 +536,8 @@ the text is `Can't execute 'config|get': only (P|S)SUBSCRIBE / ...`. On
 | `CLUSTER REPLICATE NO ONE` | never | 9.0 | refused |
 | `CLUSTER INFO` counts failed nodes | never | 9.0 | no such lines |
 | `CLUSTER SLOTS` node entries have a fourth element | 7.0+ | all | three elements |
+| A replica's `CLUSTER NODES` line lists its master's open slots | never | all | no open slots |
+| A moved slot is no longer `MIGRATING` on the old owner | never | all | it is until the old owner is told |
 | Some keys of a migrating slot are missing: `TRYAGAIN` | 7.0+ | all | `ASK` |
 | In `MULTI`, `ASK` and `TRYAGAIN` come at `EXEC` | never | 9.0 | when the command is queued |
 | `CROSSSLOT` comes before `CLUSTERDOWN` | never | 9.0 | the first key's slot decides |
