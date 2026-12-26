@@ -6,7 +6,7 @@ import {
 import { redirectBlockedClients, serveReadyKeys } from './blocking'
 
 // What a slot that changes hands does to its keys, clients and counters, for
-// CLUSTER SETSLOT and MIGRATESLOTS.
+// CLUSTER SETSLOT, MIGRATESLOTS, ADDSLOTS, DELSLOTS and FLUSHSLOTS.
 
 /**
  * The keys of `db` that hash to `slot`, in the database's order, those that
@@ -20,26 +20,29 @@ export function keysInSlot(db: RedisDatabase, slot: number): Buffer[] {
 }
 
 /**
- * The shard subscribers of a slot that changed hands: at once on the node
+ * The shard subscribers of slots that changed hands: at once on the node
  * asked, and in the next turn of the others, ahead of the clients that follow
- * the slot there. (A real owner told `NODE <itself>` drops its own too, which
+ * a slot there. (A real owner told `NODE <itself>` drops its own too, which
  * would hit here the subscribers that already followed the slot to its new
  * owner, when that one is told last.)
  */
 export function dropShardSubscribers(
   server: RedisServerState,
-  slot: number,
+  slots: readonly number[],
   previousOwnerId: string,
 ): void {
+  const drop = (node: RedisServerState) => {
+    for (const slot of slots) node.dropShardSubscribers(slot)
+  }
   // Before 7.2.2 only the nodes of the shard that had the slot look.
   const affected = ({ clusterNode }: RedisServerState) =>
     server.profile.has('cluster.slot-change-unsubscribes-anywhere') ||
     (clusterNode?.masterId ?? clusterNode?.id) === previousOwnerId
   if (affected(server)) {
-    server.dropShardSubscribers(slot)
+    drop(server)
   }
   for (const peer of clusterPeers(server).filter(affected)) {
-    void peer.runInTurn(() => peer.dropShardSubscribers(slot))
+    void peer.runInTurn(() => drop(peer))
   }
 }
 

@@ -77,7 +77,10 @@ export class RedisClusterTopology {
   private readonly migratingSlots = new Map<string, Map<number, string>>()
   private readonly importingSlots = new Map<string, Map<number, string>>()
 
-  /** Each master's own `configEpoch`: at first 1, 2, ... in their order. */
+  /**
+   * Each node's own `configEpoch`: at first 1, 2, ... for the masters, in their
+   * order, and none for the replicas.
+   */
   private readonly configEpochs = new Map<string, number>()
   /** The cluster's `currentEpoch`, the greatest epoch seen so far. */
   private latestEpoch = 0
@@ -101,18 +104,27 @@ export class RedisClusterTopology {
   /** The config epoch a node reports: on a replica, its master's. */
   configEpoch(node: RedisClusterNode | undefined): number {
     const masterId = node?.role === 'replica' ? node.masterId : node?.id
-    return this.configEpochs.get(masterId ?? '') ?? 0
+    return this.ownConfigEpoch(masterId ?? '')
+  }
+
+  /** The config epoch a node has itself, 0 until it gets one. */
+  ownConfigEpoch(nodeId: string): number {
+    return this.configEpochs.get(nodeId) ?? 0
   }
 
   /**
-   * Gives a master the greatest epoch, a new one unless its own already is
+   * Gives a node the greatest epoch, a new one unless its own already is
    * (`clusterBumpConfigEpochWithoutConsensus`).
+   *
+   * @returns whether it got a new one.
    */
-  claimGreatestEpoch(nodeId: string): void {
-    const own = this.configEpochs.get(nodeId) ?? 0
-    if (own === 0 || own !== this.latestEpoch) {
-      this.configEpochs.set(nodeId, ++this.latestEpoch)
+  claimGreatestEpoch(nodeId: string): boolean {
+    const own = this.ownConfigEpoch(nodeId)
+    if (own !== 0 && own === this.latestEpoch) {
+      return false
     }
+    this.configEpochs.set(nodeId, ++this.latestEpoch)
+    return true
   }
 
   /**
@@ -257,9 +269,30 @@ export class RedisClusterTopology {
   }
 
   /**
-   * Makes a replica a master without slots, a shard of its own. It had no
-   * config epoch assigned, so its own is 0. When another master is still at 0,
-   * the one with the smaller id moves to a new epoch
+   * `clusterDelSlot`: nobody owns the slot any more.
+   *
+   * @returns the master that did.
+   */
+  unassignSlot(slot: number): RedisClusterNode | undefined {
+    const owner = this.getSlotOwner(slot)
+    if (owner) {
+      replaceRanges(owner.slots, removeSlot(owner.slots, slot))
+    }
+    return owner
+  }
+
+  /** How many of the slots have an owner. */
+  get assignedSlotCount(): number {
+    return this.nodes
+      .filter(({ role }) => role === 'master')
+      .flatMap(({ slots }) => slots)
+      .reduce((count, [min, max]) => count + max - min + 1, 0)
+  }
+
+  /**
+   * Makes a replica a master without slots, a shard of its own. It keeps its
+   * own config epoch, 0 unless CLUSTER BUMPEPOCH gave it one. When another
+   * master has the same, the one with the smaller id moves to a new epoch
    * (`clusterHandleConfigEpochCollision`, valkey@9.0.0 cluster_legacy.c:2302).
    */
   promoteReplica(nodeId: string): void {
@@ -276,9 +309,8 @@ export class RedisClusterTopology {
       other =>
         other !== node &&
         other.role === 'master' &&
-        this.configEpoch(other) === 0,
+        this.ownConfigEpoch(other.id) === this.ownConfigEpoch(node.id),
     )
-    this.configEpochs.set(node.id, 0)
     if (rival) {
       const mover = rival.id < node.id ? rival : node
       this.configEpochs.set(mover.id, ++this.latestEpoch)

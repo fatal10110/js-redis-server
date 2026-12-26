@@ -44,8 +44,9 @@ const SCRIPT_COMMANDS: ReadonlySet<string> = new Set([
  *   like any other (`CLIENT_BLOCKED`, redis@7.0.15:src/server.c:3469).
  * - The error CLIENT UNBLOCK sends is an error of CLIENT UNBLOCK, which counted
  *   it. The blocked command failed, on 7.0 for an UNBLOCK with TIMEOUT too, or
- *   was rejected (Valkey 8.1+). The MOVED of a slot that left the node ends it
- *   the same way, but is counted here, and is no failure before 7.2
+ *   was rejected (Valkey 8.1+). The MOVED or CLUSTERDOWN of a slot that left
+ *   the node ends it the same way, but is counted here, and is no failure
+ *   before 7.2
  *   (`clientsCronHandleTimeout`, redis@7.0.15 timeout.c:75).
  */
 export function accountCommandStats(
@@ -83,7 +84,7 @@ export function accountCommandStats(
 
   const countUnblocked = (value: RedisValue) => {
     const isError = value.kind === 'error'
-    if (isError && value.code === 'MOVED') {
+    if (isError && (value.code === 'MOVED' || value.code === 'CLUSTERDOWN')) {
       stats.countError(errorText(value))
       stats.takeNewErrors()
       if (!reexecutes) return

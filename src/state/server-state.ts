@@ -1,5 +1,6 @@
 import {
   keyHashSlot,
+  REDIS_CLUSTER_SLOT_COUNT,
   RedisClusterTopology,
   type RedisClusterNode,
   type RedisClusterNodeRole,
@@ -102,6 +103,13 @@ export type EnableDebugCommand = 'no' | 'local' | 'yes'
 /** A replica of a cluster master, and its own state. */
 export type ServerReplica = { node: RedisClusterNode; state: RedisServerState }
 
+/** CLUSTER INFO's `cluster_state` and `cluster_size`. */
+type ClusterState = {
+  ok: boolean
+  /** The masters that have a slot. */
+  size: number
+}
+
 /** The TCP listener of a server, as CONFIG SET port moves it. */
 export interface ServerListener {
   /** The port it was started on. */
@@ -161,6 +169,12 @@ export class RedisServerState {
   readonly replication = new ReplicationState()
   /** What CLUSTER SLOT-STATS reports of each slot beyond its keys. */
   readonly slotStats = new ClusterSlotStats()
+  /**
+   * CONFIG `cluster-require-full-coverage`: one slot without an owner takes
+   * the whole cluster down.
+   */
+  requireFullCoverage = true
+  private keptClusterState?: ClusterState
   /** CLUSTER MIGRATESLOTS: the slots that moved from or to this node. */
   readonly slotMigrations: SlotMigrations
   /** What INFO counts, until CONFIG RESETSTAT. */
@@ -446,6 +460,39 @@ export class RedisServerState {
     return this.clusterNode?.role ?? 'master'
   }
 
+  /** What this node takes the state of its cluster to be. */
+  get clusterState(): ClusterState {
+    return this.keptClusterState ?? this.currentClusterState()
+  }
+
+  /**
+   * Slots are about to be assigned or unassigned. This node works its state
+   * out again only before it next sleeps (CLUSTER_TODO_UPDATE_STATE), so for
+   * the rest of the command, or of the EXEC or script it is in, it stays.
+   */
+  keepClusterState(): void {
+    if (this.keptClusterState) return
+    this.keptClusterState = this.currentClusterState()
+    void this.runInTurn(() => {
+      this.keptClusterState = undefined
+    })
+  }
+
+  /**
+   * `clusterUpdateState`, redis@7.0.15 cluster.c:4429. No node ever fails, but
+   * without a master that has a slot there is no majority either.
+   */
+  private currentClusterState(): ClusterState {
+    const { nodes, assignedSlotCount } = this.clusterTopology
+    const size = nodes.filter(
+      ({ role, slots }) => role === 'master' && slots.length > 0,
+    ).length
+    const covered =
+      !this.requireFullCoverage ||
+      assignedSlotCount === REDIS_CLUSTER_SLOT_COUNT
+    return { ok: size > 0 && covered, size }
+  }
+
   /** The state of a node of this server's cluster. */
   clusterNodeState(nodeId: string): RedisServerState | undefined {
     return this.clusterNodeStates.get(nodeId)
@@ -719,6 +766,7 @@ export class RedisServerState {
     this.resetAclUsers()
     this.aclLog.reset()
     this.slotStats.enabled = false
+    this.requireFullCoverage = true
     this.stats.resetSettings()
   }
 

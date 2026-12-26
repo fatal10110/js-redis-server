@@ -293,6 +293,7 @@ function routeCommand(
     // MIGRATE runs on a master with the slot open, whatever its keys.
     isMigrate:
       plan.definition.name === 'migrate' && localNode.role === 'master',
+    clusterDown: !shardPubSub && !server.clusterState.ok,
     lookedUpKeys: shardPubSub ? 0 : undefined,
     crossDb: reachesOtherDatabase(plan, ctx.db.id, profile),
     mixedKeysTryAgain: profile.has('cluster.migrating-mixed-keys-tryagain'),
@@ -360,6 +361,7 @@ function routeQueue(
       asking: session.clusterAsking,
       migration: 'keys',
       openSlotsOf: openSlotsNode(localNode, session, server),
+      clusterDown: !pubSub && !server.clusterState.ok,
       lookedUpKeys: pubSub
         ? lookedUp.reduce((count, { plan }) => count + plan.keys.length, 0)
         : undefined,
@@ -464,6 +466,11 @@ type SlotRouting = {
   migration: 'keys' | 'defer'
   /** The node whose open slots count ({@link openSlotsNode}). */
   openSlotsOf: string
+  /**
+   * The state of the cluster is `fail`, which refuses the keys of every slot.
+   * Shard pub/sub goes on (`cluster-allow-pubsubshard-when-down`).
+   */
+  clusterDown: boolean
   /** MIGRATE always runs on a master with the slot open. */
   isMigrate?: boolean
   /**
@@ -511,6 +518,9 @@ function validateClusterSlot(
   const owner = topology.getSlotOwner(slot)
   if (!owner) {
     throw new RedisClusterDownError()
+  }
+  if (options.clusterDown) {
+    throw errors.clusterDown()
   }
 
   // A slot this node (or a replica's master) owns and migrates out, or one it

@@ -523,6 +523,15 @@ const CONFIG_PARAMS: readonly ConfigParam[] = [
     current: server => (server.clusterEnabled ? 'yes' : 'no'),
   },
   {
+    name: 'cluster-require-full-coverage',
+    defaultValue: 'yes',
+    kind: BOOL,
+    current: server => (server.requireFullCoverage ? 'yes' : 'no'),
+    apply: (server, value) => {
+      server.requireFullCoverage = value === 'yes'
+    },
+  },
+  {
     name: SLOT_MIGRATION_LOG_PARAM,
     defaultValue: SLOT_MIGRATION_LOG_DEFAULT,
     kind: intKind(0n, INT64_MAX),
