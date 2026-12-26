@@ -26,6 +26,7 @@ import { SlotMigrations } from './slot-migrations'
 import { ServerStats } from './server-stats'
 import { ClientTrackingTable } from './client-tracking'
 import type { RedisClientSession } from '../core/redis-context'
+import type { ReadyKeys } from '../commands/blocking'
 import type { MigrateSocketCache } from '../commands/migrate-socket'
 import {
   assertLuaInstructionLimit,
@@ -222,6 +223,8 @@ export class RedisServerState {
   hllSimd = true
   /** MIGRATE's cached target connections, from the first one until {@link close}. */
   migrateSockets?: MigrateSocketCache
+  /** What blocked clients are served from, from the first one that blocks. */
+  readyKeys?: ReadyKeys
   private readonly objectAddresses = new WeakMap<object, string>()
   private nextObjectAddress = 0x7f0000000000
   /** This server's node id in {@link clusterTopology}; none on a standalone one. */

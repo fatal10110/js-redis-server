@@ -1050,7 +1050,11 @@ version:
 
 `SETSLOT ... NODE` moves the slot. The old owner refuses it while it still has keys of the slot. If another node is told
 instead, the old owner deletes its keys. Its clients that wait for a key of the slot get `MOVED`, and its shard
-subscribers are unsubscribed.
+subscribers are unsubscribed. The slot stays `MIGRATING` on the old owner until it is told too, but not on Valkey 8.0 and
+later.
+
+`CLUSTER NODES` lists the open slots of the node you ask on its own line. From Valkey 8.0 a replica lists those of its
+master.
 
 The ioredis and node-redis client mocks follow `ASK` like the real clients.
 
