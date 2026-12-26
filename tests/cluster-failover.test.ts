@@ -360,6 +360,56 @@ describe('CLUSTER FAILOVER', () => {
     assert.strictEqual(master?.state.replicas.length, 2)
   })
 
+  for (const profile of ['redis-8.0', 'valkey-9.0'] as const) {
+    for (const option of ['', ' FORCE', ' TAKEOVER']) {
+      test(`nodes busy, all of a shard asked: none locks up, ${profile}${option}`, async t => {
+        const { cluster, a, replicasOf } = open(t, profile, 2)
+        const shard = [a, ...replicasOf(0)]
+        const [, first, second] = shard
+        const failOver = (node: Node) =>
+          cluster.connect(node)(`CLUSTER FAILOVER${option}`)
+        // The old master is to answer too once it is a replica.
+        for (const busy of [a, second, first]) {
+          let release = () => {}
+          const held = new Promise<void>(resolve => (release = resolve))
+          void busy.state.runInTurn(() => held)
+          const replies = shard.map(failOver)
+          await new Promise(resolve => setImmediate(resolve))
+          release()
+          for (const reply of await Promise.all(replies)) {
+            assert.match(reply, /^(\+OK|-ERR You should send)/)
+          }
+          await settled(cluster)
+
+          for (const node of shard) {
+            assert.strictEqual(await cluster.connect(node)('PING'), '+PONG\r\n')
+          }
+          const masters = shard.filter(
+            ({ state }) => state.nodeRole === 'master',
+          )
+          assert.strictEqual(masters.length, 1)
+          assert.strictEqual(masters[0].state.replicas.length, 2)
+        }
+      })
+    }
+  }
+
+  test('a replica asked by CLUSTER REPLICATE does not wait for its own', async t => {
+    const { cluster, a, b, replicasOf } = open(t, 'valkey-9.0')
+    const [replica] = replicasOf(0)
+    const id = (node: Node) => node.state.clusterNodeId
+    await cluster.connect(a)('CLUSTER FLUSHSLOTS')
+    let release = () => {}
+    const held = new Promise<void>(resolve => (release = resolve))
+    void replica.state.runInTurn(() => held)
+    const run = cluster.connect(a)
+    assert.strictEqual(await run(`CLUSTER REPLICATE ${id(b)}`), '+OK\r\n')
+    assert.strictEqual(await run('PING'), '+PONG\r\n')
+    release()
+    await settled(cluster)
+    assert.strictEqual(replica.state.master, b.state)
+  })
+
   test('without an option the replica catches up first', async t => {
     const delay = { replicaUpdateDelayMs: 60_000 }
     for (const [option, kept] of [

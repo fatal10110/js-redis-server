@@ -1151,6 +1151,8 @@ Which nodes a cluster has is fixed when it starts, so these are answered as unkn
 - A failover always wins and is over at once. A real one takes a moment, in which `ROLE` still shows the old role and
   then a replica that connects. No master ever fails, so no replica takes over by itself.
 - After `CLUSTER REPLICATE` the replica has the data of its new master at once.
+- On _Redis 7.4_ and _8.0_, a real replica that stays with a master turned replica keeps its old shard id. Here it moves
+  to that master's shard, as `CLUSTER MYSHARDID` and `CLUSTER SHARDS` show.
 - On _Valkey 9.0_, a new master whose old one had keys but no slots does not take the slots of those keys.
 - If a slot is being moved while its source fails over, a real Redis 7.2 importing node can answer
   `CLUSTERDOWN Hash slot not served`. Here it answers `MOVED`.

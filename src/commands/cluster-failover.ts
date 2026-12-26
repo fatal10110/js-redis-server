@@ -8,9 +8,16 @@ import {
   type RedisServerState,
 } from '../state'
 import { disconnectBlockedClients, redirectBlockedClients } from './blocking'
-import { dropShardSubscribers, resetSlotStats } from './cluster-slot-owner'
+import {
+  dropShardSubscribers,
+  resetSlotStats,
+  runInBothTurns,
+} from './cluster-slot-owner'
 
 // CLUSTER REPLICATE <node-id> and CLUSTER FAILOVER: the nodes change roles.
+//
+// No node waits for the turn of another while it holds its own: two replicas of
+// one master that both fail over would wait for each other for good.
 
 /**
  * CLUSTER REPLICATE `<node-id>` (redis@7.2.4 cluster.c:6290, valkey@9.0.0
@@ -85,29 +92,28 @@ export function clusterFailover(
   if (takeover) {
     const followers = [master, ...siblings(server, master)]
     const followed = replaceMaster(server, master, true)
-    if (followed)
+    if (followed) {
       void server.runInTurn(() => followAll(followers, master, server))
+    }
     return RedisResult.ok()
   }
 
   const caughtUp = options.length === 0
-  void server.runInTurn(async () => {
-    // The nodes may have changed roles since.
+  void server.runInTurn(() => {
+    // The nodes may have changed roles since, and again before both turns come.
     const current = server.master
     if (!current) return
-    const others = siblings(server, current)
-    let replaced = false
-    await current.runInTurn(() => {
+    void runInBothTurns(server, current, () => {
       if (server.master !== current || !mayFailOver(server, current)) return
       if (caughtUp) {
         server.replicationLink?.catchUp()
         replication.moveTo(current.replication.offset)
       }
+      const others = siblings(server, current)
       replaceMaster(server, current, false)
       follow(current, server)
-      replaced = true
+      followAll(others, current, server)
     })
-    if (replaced) await followAll(others, current, server)
   })
   return RedisResult.ok()
 }
@@ -132,8 +138,11 @@ function mayFailOver(
   server: RedisServerState,
   master: RedisServerState,
 ): boolean {
+  // One that is a replica by now has been replaced already.
   return (
-    hasSlots(master) || server.profile.has('cluster.slotless-master-failover')
+    hasSlots(master) ||
+    (master.nodeRole === 'master' &&
+      server.profile.has('cluster.slotless-master-failover'))
   )
 }
 
@@ -193,23 +202,22 @@ function follow(server: RedisServerState, master: RedisServerState): void {
 }
 
 /**
- * Each of `nodes` that still is `former`, or its replica, follows `master`, in a
- * turn of its own.
+ * Each of `nodes`, `former` and its replicas, follows `master`, or who has its
+ * place by then, in a turn of its own: unless it has slots, or another master.
  */
-async function followAll(
+function followAll(
   nodes: readonly RedisServerState[],
   former: RedisServerState,
   master: RedisServerState,
-): Promise<void> {
+): void {
   const left = (node: RedisServerState) =>
-    node === former
-      ? node.nodeRole === 'master' && !hasSlots(node)
-      : node.master === former
-  await Promise.all(
-    nodes.map(node =>
-      node.runInTurn(() => {
-        if (master.nodeRole === 'master' && left(node)) follow(node, master)
-      }),
-    ),
-  )
+    node.nodeRole === 'master' ? !hasSlots(node) : node.master === former
+  for (const node of nodes) {
+    void node.runInTurn(() => {
+      // Another node may have replaced `master` while this one was busy.
+      let current = master
+      while (current.master) current = current.master
+      if (current !== node && left(node)) follow(node, current)
+    })
+  }
 }

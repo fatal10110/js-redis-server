@@ -2948,7 +2948,10 @@ export class NodeRedisMockCluster extends CommandRunner {
   /** node-redis' node objects, one per node id, kept so they compare by identity. */
   private readonly nodeObjects = new Map<string, NodeRedisMockClusterNode>()
   /** The connected client per node id, opened by the first use of the node. */
-  private readonly nodeClients = new Map<string, NodeRedisMockClient>()
+  private readonly nodeClients = new Map<
+    string,
+    { client: NodeRedisMockClient; readonly: boolean }
+  >()
   /** node-redis' `pubSubNode`: the client of channel and pattern subscriptions. */
   private pubSubClient?: NodeRedisMockClient
   /** node-redis' `master.pubSub`: per node id, the client of its shard channels. */
@@ -3172,10 +3175,12 @@ export class NodeRedisMockCluster extends CommandRunner {
         host: node.host,
         port: node.port,
         address: `${node.host}:${node.port}`,
-        readonly: node.role === 'replica',
+        readonly: false,
       }
       this.nodeObjects.set(node.id, object)
     }
+    // CLUSTER FAILOVER and REPLICATE change it.
+    object.readonly = node.role === 'replica'
     return object
   }
 
@@ -3492,7 +3497,7 @@ export class NodeRedisMockCluster extends CommandRunner {
     const { id } = this.shardChannelOwner(channels)
     let client = this.shardPubSubClients.get(id)
     if (!client) {
-      client = this.openNodeClient(id, { readonly: false })
+      client = this.openNodeClient(id)
       client.on('__MOVED', (moved: Map<string, PubSubListeners>) =>
         this.resubscribeMoved(moved),
       )
@@ -3536,9 +3541,7 @@ export class NodeRedisMockCluster extends CommandRunner {
   readonly SUNSUBSCRIBE = this.sUnsubscribe
 
   private pubSub(): NodeRedisMockClient {
-    this.pubSubClient ??= this.openNodeClient(this.masters[0].id, {
-      readonly: false,
-    })
+    this.pubSubClient ??= this.openNodeClient(this.masters[0].id)
     return this.pubSubClient
   }
 
@@ -3736,7 +3739,7 @@ export class NodeRedisMockCluster extends CommandRunner {
 
   private allClients(): NodeRedisMockClient[] {
     return [
-      ...this.nodeClients.values(),
+      ...Array.from(this.nodeClients.values(), ({ client }) => client),
       ...this.shardPubSubClients.values(),
       ...(this.pubSubClient ? [this.pubSubClient] : []),
     ]
@@ -3831,12 +3834,38 @@ export class NodeRedisMockCluster extends CommandRunner {
   }
 
   private clientFor(nodeId: string): NodeRedisMockClient {
-    let client = this.nodeClients.get(nodeId)
-    if (!client) {
-      client = this.openNodeClient(nodeId)
-      this.nodeClients.set(nodeId, client)
+    const isReplica = this.isReplica(nodeId)
+    let opened = this.nodeClients.get(nodeId)
+    if (opened && isReplica && !opened.readonly) {
+      // node-redis' `#initiateSlotNode`: a master that became a replica gets a
+      // READONLY client in place of the one it has.
+      const { client } = opened
+      opened = undefined
+      this.forgetProtocolOf(client)
+      client.close().catch(noop)
     }
-    return client
+    if (!opened) {
+      opened = {
+        client: this.openNodeClient(nodeId, isReplica),
+        readonly: isReplica,
+      }
+      this.nodeClients.set(nodeId, opened)
+    }
+    return opened.client
+  }
+
+  private isReplica(nodeId: string): boolean {
+    return this.topology.nodes.some(
+      ({ id, role }) => id === nodeId && role === 'replica',
+    )
+  }
+
+  /** The connection of a keyless HELLO is gone; the next one negotiates anew. */
+  private forgetProtocolOf(client: NodeRedisMockClient): void {
+    if (this.protocolClient === client) {
+      this.clientRespVersion = this.resp
+      this.protocolClient = undefined
+    }
   }
 
   /**
@@ -3847,7 +3876,7 @@ export class NodeRedisMockCluster extends CommandRunner {
    */
   private openNodeClient(
     nodeId: string,
-    { readonly }: { readonly?: boolean } = {},
+    readonly = false,
   ): NodeRedisMockClient {
     if (this.closed) {
       throw clientClosedError()
@@ -3859,17 +3888,13 @@ export class NodeRedisMockCluster extends CommandRunner {
     const client = new NodeRedisMockClient({
       state: node.state,
       executor: node.executor,
-      readonly: readonly ?? node.role === 'replica',
+      readonly,
       RESP: this.resp,
       socket: this.socketOptions,
     })
     const info = { host: node.host, port: node.port }
     client.on('error', (err: unknown) => {
-      if (this.protocolClient === client) {
-        // The connection a keyless HELLO moved; the next one negotiates anew.
-        this.clientRespVersion = this.resp
-        this.protocolClient = undefined
-      }
+      this.forgetProtocolOf(client)
       this.emitError('node-error', err, info)
     })
     client.on('reconnecting', () => this.emit('node-reconnecting', info))
