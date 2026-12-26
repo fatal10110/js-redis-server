@@ -303,6 +303,8 @@ HELP` take no more arguments from 7.0.
 | `maxmemory-samples` is at most 64 | 7.4+ | all | no such limit |
 | `CONFIG SET io-threads` | never | 9.0 | refused, the parameter is immutable |
 | `availability-zone` parameter | never | all | unknown parameter |
+| `cluster-databases` parameter | never | 9.0 | unknown parameter |
+| `CONFIG GET databases` on a cluster node is `1` | 7.2+ | 8.0 | `16` |
 | `INFO` takes several sections | 7.0+ | all | syntax error |
 | `INFO latencystats` | 7.0+ | all | an empty reply |
 | `INFO` sections `threads` and `keysizes` | 8.0 | never | an empty reply |
@@ -499,6 +501,7 @@ the text is `Can't execute 'config|get': only (P|S)SUBSCRIBE / ...`. On
 | `redis.acl_check_cmd()` | 7.0+ | all | nil |
 | A script can return `{big_number=...}`, `{verbatim_string=...}` | 7.0+ | all | an empty array |
 | `NOSCRIPT No matching script.`, without `Please use EVAL.` | never | all | with it |
+| `math.random` goes on from one script to the next | 7.0+ | all | every script gets the same numbers |
 
 - A blocking command in a script never waits. With nothing to return, it answers
   as if the timeout had passed. `BLMPOP` and `BZMPOP` work this way from 7.0.
@@ -507,6 +510,10 @@ the text is `Can't execute 'config|get': only (P|S)SUBSCRIBE / ...`. On
   one slot only, unless it has the last flag.
 - On Valkey `redis.REDIS_VERSION` is `7.2.4`, the version that Valkey started
   from. `VALKEY_VERSION` and `VALKEY_VERSION_NUM` have its own version.
+- A function has no `redis.replicate_commands()`, `redis.breakpoint()` and
+  `redis.debug()`. Scripts have them on every profile.
+- On `redis-6.2`, `redis.replicate_commands()` before a write makes the `math.random`
+  numbers after it differ on each run. From 7.0 it does nothing.
 
 **Error text.** An error that ends a script looks like this:
 

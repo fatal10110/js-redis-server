@@ -879,11 +879,14 @@ client command.
 | [`scripts.ts`](../src/commands/scripts.ts) | The commands: `EVAL`, `SCRIPT`, `FCALL`, `FUNCTION`, ... |
 | [`lua-runtime.ts`](../src/core/lua-runtime.ts) | `RedisLuaRuntime`: the engine, `redis.call`, error texts |
 | [`lua-library.ts`](../src/core/lua-library.ts) | Loads function libraries and calls their functions |
+| [`lua-random-state.ts`](../src/core/lua-random-state.ts) | Reads and sets the state of `math.random` |
 | [`script-shebang.ts`](../src/core/script-shebang.ts) | Parses the `#!lua flags=...` line |
 | [`script-cache.ts`](../src/state/script-cache.ts) | The scripts `EVALSHA` can find |
 
 Each `RedisServerState` creates its own runtime when the first script runs
-(`getLuaRuntime`), so the nodes of a cluster never share Lua state.
+(`getLuaRuntime`), so the nodes of a cluster never share Lua state. Functions get a
+second runtime, as in Redis, because their `redis` table has fewer members. Both draw
+`math.random` from one sequence.
 
 **What `redis.call` does**
 

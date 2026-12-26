@@ -9,7 +9,7 @@ import { latencyBucket } from '../state/server-stats'
 export interface CommandStatsAccount {
   /** The policies let the command run: it is called now. */
   called(): void
-  /** `park`, minus the time parked. */
+  /** `park`, minus the time parked; as it is in EXEC, where none blocks. */
   watchPark(park: ParkHandler): ParkHandler
   /** It blocked, and a policy refused it when a key woke it (7.2+). */
   refusedOnRerun(): void
@@ -40,7 +40,8 @@ const SCRIPT_COMMANDS: ReadonlySet<string> = new Set([
  * - One that blocks counts once it is served or timed out from 7.2, which runs
  *   it again (`blocking.reexecute-on-wake`), and as it blocks before, when only
  *   its end adds to it (`updateStatsOnUnblock`): no failure on 6.2, no latency
- *   for a timeout.
+ *   for a timeout. In EXEC none blocks, so one that finds nothing is a call
+ *   like any other (`CLIENT_BLOCKED`, redis@7.0.15:src/server.c:3469).
  * - The error CLIENT UNBLOCK sends is an error of CLIENT UNBLOCK, which counted
  *   it. The blocked command failed, on 7.0 for an UNBLOCK with TIMEOUT too, or
  *   was rejected (Valkey 8.1+). The MOVED of a slot that left the node ends it
@@ -112,6 +113,7 @@ export function accountCommandStats(
       resumedAt = monotonicNanos()
     },
     watchPark(park) {
+      if (ctx.transactionReplay) return park
       return async request => {
         busyNanos += monotonicNanos() - resumedAt
         if (parked === 'no' && !reexecutes) countCall()
