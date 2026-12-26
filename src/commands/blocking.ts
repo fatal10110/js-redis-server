@@ -282,13 +282,18 @@ export async function blockOnKeys<TResult>(
   // A client sends one command at a time, so there is one in practice; it is
   // a set so nesting can never clear the flag early.
   blockedCommands.add(command)
+  let parked = false
   try {
     while (true) {
       const remaining =
         deadline === undefined
           ? undefined
           : Math.max(0, deadline - clock.waitTime())
-      if (remaining === 0) return null
+      // It parks at least once, however late it is by now: real Redis looks at
+      // the timeout of a client that is blocked already, and the accounting
+      // tells by the park that the command blocked (#946).
+      if (remaining === 0 && parked) return null
+      parked = true
       // A longer wait is parked in timer-sized steps (Node fires a longer
       // delay at once).
       const parkMs =
@@ -402,16 +407,18 @@ export async function parkUntil(
   blockedCommands.add(command)
   try {
     let woken: true | null = null
-    while (woken === null && clock.waitTime() < deadline) {
+    // Parks at least once, like blockOnKeys.
+    do {
+      const remaining = Math.max(0, deadline - clock.waitTime())
       woken = await ctx.park({
         waitFor,
         timeoutMs:
           deadline === Infinity
             ? undefined
-            : Math.min(deadline - clock.waitTime(), MAX_TIMER_DELAY_MS),
+            : Math.min(remaining, MAX_TIMER_DELAY_MS),
         signal: ctx.signal,
       })
-    }
+    } while (woken === null && clock.waitTime() < deadline)
   } finally {
     blockedCommands.delete(command)
     disarm()
