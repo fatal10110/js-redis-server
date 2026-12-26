@@ -145,6 +145,11 @@ for (const profile of PROFILES) {
         [['EVAL', 'return 1', '0'], ':1'],
         [['EVAL', "return redis.pcall('flushall')", '0'], pcall],
         [['EVAL', "return redis.pcall('flushall', 'bad')", '0'], pcall],
+        // On 6.2 the error a script reads still has the line end.
+        [
+          ['EVAL', "return redis.pcall('flushall').err", '0'],
+          legacy ? `@user_script: 1: ${READONLY}\r\n` : READONLY.slice(1),
+        ],
         [['EVAL', "redis.pcall('flushall') return 1", '0'], ':1'],
         // Before its key is found to be on another node, unlike a read's.
         [['EVAL', "return redis.pcall('set', 'k', 'v')", '0'], pcall],
