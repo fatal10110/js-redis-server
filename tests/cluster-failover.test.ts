@@ -397,7 +397,7 @@ describe('CLUSTER FAILOVER', () => {
   test('a replica asked by CLUSTER REPLICATE does not wait for its own', async t => {
     const { cluster, a, b, replicasOf } = open(t, 'valkey-9.0')
     const [replica] = replicasOf(0)
-    const id = (node: Node) => node.state.clusterNodeId
+    const id = (node: Node) => node.state.clusterNode?.id
     await cluster.connect(a)('CLUSTER FLUSHSLOTS')
     let release = () => {}
     const held = new Promise<void>(resolve => (release = resolve))
