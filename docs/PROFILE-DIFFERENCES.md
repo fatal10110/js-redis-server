@@ -300,6 +300,8 @@ HELP` take no more arguments from 7.0.
 | `maxmemory-samples` is at most 64 | 7.4+ | all | no such limit |
 | `CONFIG SET io-threads` | never | 9.0 | refused, the parameter is immutable |
 | `availability-zone` parameter | never | all | unknown parameter |
+| `cluster-databases` parameter | never | 9.0 | unknown parameter |
+| `CONFIG GET databases` on a cluster node is `1` | 7.2+ | 8.0 | `16` |
 | `INFO` takes several sections | 7.0+ | all | syntax error |
 | `INFO latencystats` | 7.0+ | all | an empty reply |
 | `INFO` sections `threads` and `keysizes` | 8.0 | never | an empty reply |
@@ -534,6 +536,7 @@ the text is `Can't execute 'config|get': only (P|S)SUBSCRIBE / ...`. On
 | --- | --- | --- | --- |
 | `SELECT` of a database other than 0 | never | 9.0 | `SELECT is not allowed in cluster mode` |
 | `CLUSTER LINKS` | 7.0+ | all | unknown subcommand |
+| `CLUSTER SHARDS` | 7.0+ | all | unknown subcommand |
 | `CLUSTER MYSHARDID` | 7.2+ | all | unknown subcommand |
 | `CLUSTER SLOT-STATS` | never | all | unknown subcommand |
 | `CLUSTER FLUSHSLOT` | never | 9.0 | unknown subcommand |
@@ -552,7 +555,6 @@ the text is `Can't execute 'config|get': only (P|S)SUBSCRIBE / ...`. On
 
 - `SELECT 1` on `valkey-9.0` needs more than one database per node. The default is
   one: set `databasesPerNode`.
-- `CLUSTER SHARDS` answers on every profile. Real Redis has it only from 7.0.
 - The relatives of `CLUSTER MIGRATESLOTS` are `CLUSTER GETSLOTMIGRATIONS` and
   `CLUSTER CANCELSLOTMIGRATIONS`.
 

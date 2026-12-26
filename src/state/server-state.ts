@@ -391,12 +391,15 @@ export class RedisServerState {
    * CLUSTER REPLICATE NO ONE on a cluster replica: it stops following its
    * master and starts over as a master without slots, keys or functions
    * (`clusterSetNodeAsPrimary`, `flushAllDataAndResetRDB`,
-   * valkey@9.0.0 cluster_legacy.c:7706). No-op on any other server.
+   * valkey@9.0.0 cluster_legacy.c:7706). No-op on any other server. The RDB
+   * file is left to the caller.
+   *
+   * @returns whether it was a replica.
    */
-  becomeEmptyMaster(): void {
+  becomeEmptyMaster(): boolean {
     const node = this.clusterNode
     if (node?.role !== 'replica') {
-      return
+      return false
     }
 
     const { following } = this
@@ -425,6 +428,7 @@ export class RedisServerState {
     if (!this.closed) {
       this.startActiveExpiry(this.activeExpiryIntervalMs)
     }
+    return true
   }
 
   /** This server in its cluster's topology; undefined on a standalone one. */

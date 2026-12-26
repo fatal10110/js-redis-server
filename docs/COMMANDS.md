@@ -354,9 +354,9 @@ memory units such as `1mb`, and the error text of the profile.
   `tcp-keepalive`, `bind-source-addr`, `protected-mode`, `lua-time-limit` and `busy-reply-threshold` (_7.0+, Valkey_).
 - `protected-mode` is `yes`, but the mock refuses no client over it.
 - The server never answers `BUSY`. The [`luaInstructionLimit`](API.md#createredisserver) option ends a long script.
-- Cannot be changed: `databases`, `daemonize`, `cluster-enabled`, `aclfile`, `enable-debug-command`,
-  `io-threads-do-reads` (up to Redis 7.4 and on Valkey 8.0) and `io-threads`. Valkey 9.0 takes `io-threads`, without an
-  effect.
+- Cannot be changed: `databases`, `cluster-databases` (_Valkey 9.0_), `daemonize`, `cluster-enabled`, `aclfile`,
+  `enable-debug-command`, `io-threads-do-reads` (up to Redis 7.4 and on Valkey 8.0) and `io-threads`. Valkey 9.0 takes
+  `io-threads`, without an effect.
 - `bind` reports the listener's address. Setting another one fails.
 
 #### Names and order
@@ -393,8 +393,8 @@ all writes. A cluster master counts its replicas. `0`, the default, turns the ch
 - The mock knows only the parameters on this page. Any other is unknown to it, for example `stream-node-max-entries`.
 - Every replica of a cluster master counts as a good one for `min-replicas-to-write`, whatever `min-replicas-max-lag` is
   and however far [`replicaUpdateDelayMs`](API.md#createrediscluster) puts it behind.
-- `CONFIG GET databases` answers 16 on a cluster node. Real Redis 7.2+ and Valkey 8.0 answer 1
-  ([#952](https://github.com/fatal10110/js-redis-server/issues/952)).
+- `CONFIG GET databases` answers 16 on a standalone server with another `databaseCount`. Real servers answer the
+  configured number ([#999](https://github.com/fatal10110/js-redis-server/issues/999)).
 - A `proto-max-bulk-len` over 512 MB does not let `APPEND`, `SETRANGE`, `SETBIT` or a writing `BITFIELD` build a larger
   string. They answer their usual error, so that the test process survives. Reads past 512 MB answer `0`, as in Redis.
 - On a client mock without a listener, setting `port` to anything but `0` fails.
@@ -1005,8 +1005,7 @@ libraries, and `FCALL` finds it in any case.
 - `CLUSTER INFO` - The state of the cluster.
 - `CLUSTER NODES` - The nodes with their roles and slots, as text.
 - `CLUSTER SLOTS` - Slot ranges and their nodes.
-- `CLUSTER SHARDS` - Shards with their slot ranges and nodes. _Redis 7.0+, Valkey_; the `redis-6.2` profile answers it
-  too, unlike a real 6.2 ([#962](https://github.com/fatal10110/js-redis-server/issues/962)).
+- `CLUSTER SHARDS` - Shards with their slot ranges and nodes. _Redis 7.0+, Valkey._
 - `CLUSTER MYID` - The id of the node.
 - `CLUSTER MYSHARDID` - The id of the node's shard, the same on a master and its replicas. _Redis 7.2+, Valkey._
 - `CLUSTER REPLICAS node-id` / `CLUSTER SLAVES node-id` - The replicas of a master.
@@ -1062,6 +1061,9 @@ The ioredis and node-redis client mocks follow `ASK` like the real clients.
 
 Only _Valkey 9.0_ has more than one database per cluster node, with the
 [`databasesPerNode`](API.md#createrediscluster) option. Everywhere else `SELECT` of another database is refused.
+
+`CONFIG GET cluster-databases` answers that number on _Valkey 9.0_. Other versions do not know the parameter.
+`CONFIG GET databases` answers 1 on a cluster node of _Redis 7.2+_ and _Valkey 8.0_, and 16 on the others.
 
 ### Cluster commands on a standalone server
 
