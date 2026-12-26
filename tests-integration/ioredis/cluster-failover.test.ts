@@ -3,6 +3,7 @@ import assert from 'node:assert'
 import type { Cluster, Redis } from 'ioredis'
 import { TestRunner } from '../test-config'
 import {
+  clusterNodesEndpoints,
   connectToEndpoint,
   eventually,
   findSlotMasterAndReplica,
@@ -33,9 +34,31 @@ describe(`Cluster failover (ioredis, ${testRunner.getBackendName()})`, () => {
     const endpoints = await findSlotMasterAndReplica(cluster, key)
     const old = await connectToEndpoint(endpoints.master)
     const next = await connectToEndpoint(endpoints.replica)
+    const everyNode = await Promise.all(
+      clusterNodesEndpoints(String(await old.cluster('NODES'))).map(endpoint =>
+        connectToEndpoint(endpoint),
+      ),
+    )
     let written = 0
 
     const failOver = async (from: Redis, to: Redis) => {
+      const id = String(await to.cluster('MYID'))
+      const formerId = String(await from.cluster('MYID'))
+      // Right after a failover a real replica answers OK and then nothing
+      // happens: its master ignores the request, and the other masters give it
+      // no vote, until they have heard that it is a replica now
+      // (redis@8.0.0 src/cluster_legacy.c:3234, 4017). That takes seconds.
+      await eventually(
+        async () => {
+          for (const node of everyNode) {
+            assert.match(
+              String(await node.cluster('NODES')),
+              new RegExp(`^${id} .*slave ${formerId} `, 'm'),
+            )
+          }
+        },
+        { retries: 200 },
+      )
       // A real replica refuses it while its link to the master is down.
       await eventually(async () =>
         assert.strictEqual(await to.cluster('FAILOVER'), 'OK'),
@@ -59,8 +82,7 @@ describe(`Cluster failover (ioredis, ${testRunner.getBackendName()})`, () => {
       await failOver(next, old)
       assert.strictEqual(await cluster.del(key), 1)
     } finally {
-      old.disconnect()
-      next.disconnect()
+      for (const node of [old, next, ...everyNode]) node.disconnect()
     }
   })
 })

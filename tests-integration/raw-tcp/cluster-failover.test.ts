@@ -84,13 +84,14 @@ describe(suite, needsCluster, () => {
     const { master, replicas } = await rawShard(ports, key)
     const old = { port: master, conn: await connect(master) }
     const next = { port: replicas[0], conn: await connect(replicas[0]) }
-    const watcher = await connect(ports.find(port => port !== master)!)
+    const everyNode = await Promise.all(ports.map(connect))
     await expectReply(old.conn, ['SET', key, '0'], OK)
 
     const failOver = async (
       from: typeof old,
       to: typeof old,
       value: string,
+      informed: RawRedisConnection[],
     ) => {
       const id = await text(to.conn, 'CLUSTER', 'MYID')
       const formerId = await text(from.conn, 'CLUSTER', 'MYID')
@@ -100,7 +101,7 @@ describe(suite, needsCluster, () => {
       await eventually(
         async () => {
           await expectReply(from.conn, ['SET', key, 'x'], moved)
-          for (const conn of [from.conn, to.conn, watcher]) {
+          for (const conn of informed) {
             const lines = (await text(conn, 'CLUSTER', 'NODES')).split('\n')
             const find = (node: string) =>
               lines.find(line => line.startsWith(node))?.replace('myself,', '')
@@ -116,7 +117,7 @@ describe(suite, needsCluster, () => {
             /role:master\r\nconnected_slaves:1\r\n/,
           )
         },
-        { retries: 100 },
+        { retries: 200 },
       )
       assert.strictEqual((await rawShard(ports, key)).master, to.port)
 
@@ -127,8 +128,13 @@ describe(suite, needsCluster, () => {
       )
     }
 
-    await failOver(old, next, '1')
-    await failOver(next, old, '2')
+    // Right after a failover a real replica answers OK and then nothing happens:
+    // its master ignores the request, and the other masters give it no vote,
+    // until they have heard that it is a replica now (redis@8.0.0
+    // src/cluster_legacy.c:3234, 4017). That takes seconds, so only the first
+    // failover waits for every node.
+    await failOver(old, next, '1', everyNode)
+    await failOver(next, old, '2', [next.conn])
     await expectReply(old.conn, ['DEL', key], ':1\r\n')
   })
 })

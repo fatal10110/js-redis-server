@@ -233,6 +233,21 @@ export async function findSlotMasterAndReplica(
   throw new Error(`No Redis Cluster replica found for slot ${slot}`)
 }
 
+/** The address of every node in a CLUSTER NODES reply. */
+export function clusterNodesEndpoints(nodes: string): RedisEndpoint[] {
+  return nodes
+    .trim()
+    .split('\n')
+    .map(line => {
+      const [address] = line.split(' ')[1].split('@')
+      const colon = address.lastIndexOf(':')
+      return {
+        host: address.slice(0, colon),
+        port: Number(address.slice(colon + 1)),
+      }
+    })
+}
+
 export async function eventually<TValue>(
   callback: () => Promise<TValue>,
   options: { retries?: number; retryDelayMs?: number } = {},
