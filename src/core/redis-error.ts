@@ -964,6 +964,9 @@ export const errors = Object.freeze({
       "You can't write against a read only replica.",
       'READONLY',
     ),
+  /** A write while `min-replicas-to-write` is not met (`shared.noreplicaserr`). */
+  notEnoughReplicas: () =>
+    new RedisCommandError('Not enough good replicas to write.', 'NOREPLICAS'),
 })
 
 /**

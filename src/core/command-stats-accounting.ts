@@ -172,7 +172,8 @@ export function countRefusal(
   const { stats, profile } = ctx.server
   if (inScript && !profile.has('info.script-refusals-counted')) return
 
-  const code = inScript && error.code !== 'READONLY' ? 'ERR' : error.code
+  const keepsCode = error.code === 'READONLY' || error.code === 'NOREPLICAS'
+  const code = inScript && !keepsCode ? 'ERR' : error.code
   stats.countError(errorText({ ...error, code }))
   if (name !== null) stats.command(name).rejectedCalls++
   // A script's calls run inside its own: do not charge it with this error.

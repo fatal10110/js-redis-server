@@ -128,7 +128,10 @@ export interface RedisClientSession {
   setClusterAsking(value: boolean): void
   selectDatabase(database: number): void
   beginTransaction(): void
-  queueTransaction(plan: CommandPlan): void
+  /** `write`: the command counts for {@link hasQueuedWrite}. */
+  queueTransaction(plan: CommandPlan, write?: boolean): void
+  /** Inside MULTI: a write is queued (`mstate.cmd_flags & CMD_WRITE`). */
+  readonly hasQueuedWrite: boolean
   drainTransaction(): CommandPlan[]
   discardTransaction(): void
   markTransactionDirty(): void

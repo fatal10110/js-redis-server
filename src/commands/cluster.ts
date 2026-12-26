@@ -7,6 +7,7 @@ import {
 } from '../core/command-definition'
 import { t } from '../core/command-schema'
 import { formatHostPort } from '../core/network-address'
+import { openSlotsHolder } from '../core/open-slots'
 import {
   errors,
   RedisCommandError,
@@ -385,9 +386,10 @@ function expectSubcommandArgs(
  * (redis 7.2.4 cluster.c, valkey 8.0.0 `clusterParseSetSlotCommand`). The
  * open-slot state is this node's own; NODE moves the slot for every node
  * at once (the mock has no gossip), and an old owner that was not the one asked
- * deletes the keys it still holds there. A master that gives its last slot
- * away stays a master here, where a real one turns into a replica of the new
- * owner (`cluster-allow-replica-migration`).
+ * deletes the keys it still holds there and, from Valkey 8.0, no longer has the
+ * slot MIGRATING. A master that gives its last slot away stays a master here,
+ * where a real one turns into a replica of the new owner
+ * (`cluster-allow-replica-migration`).
  */
 function clusterSetSlot(
   rest: readonly Buffer[],
@@ -462,6 +464,9 @@ function clusterSetSlot(
     topology.assignSlot(slot, target.id)
     resetSlotStats(server, slot, owner?.id !== target.id)
     if (owner && owner.id !== target.id) {
+      if (profile.has('cluster.moved-slot-closes')) {
+        topology.setMigrating(owner.id, slot, null)
+      }
       dropShardSubscribers(server, slot, owner.id)
       dropLostKeysAfterThisCommand(server, slot, owner.id)
     }
@@ -798,7 +803,7 @@ function formatNodeLine(
   const openSlots =
     node.id === localNodeId
       ? topology
-          .openSlots(localNodeId)
+          .openSlots(openSlotsHolder(node, server))
           .map(({ slot, state, nodeId }) =>
             state === 'migrating'
               ? ` [${slot}->-${nodeId}]`

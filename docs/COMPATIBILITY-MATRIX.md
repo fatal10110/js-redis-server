@@ -207,6 +207,7 @@ feature id, which you can also ask for in code:
 | `cluster.lost-keys-signalled` | - | - | yes | yes | yes | yes | yes | [#884](https://github.com/fatal10110/js-redis-server/issues/884) |
 | `cluster.migrateslots` | - | - | - | - | - | - | yes | [#845](https://github.com/fatal10110/js-redis-server/issues/845) |
 | `cluster.migrating-mixed-keys-tryagain` | - | yes | yes | yes | yes | yes | yes | [#85](https://github.com/fatal10110/js-redis-server/issues/85) |
+| `cluster.moved-slot-closes` | - | - | - | - | - | yes | yes | [#948](https://github.com/fatal10110/js-redis-server/issues/948) |
 | `cluster.multi-db` | - | - | - | - | - | - | yes | [#301](https://github.com/fatal10110/js-redis-server/issues/301) |
 | `cluster.myshardid` | - | - | yes | yes | yes | yes | yes | [#864](https://github.com/fatal10110/js-redis-server/issues/864) |
 | `cluster.node-id-whole` | - | yes | yes | yes | yes | yes | yes | [#923](https://github.com/fatal10110/js-redis-server/issues/923) |

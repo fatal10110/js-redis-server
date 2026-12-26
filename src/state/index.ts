@@ -75,6 +75,7 @@ export type {
   EnableDebugCommand,
   RedisServerStateOptions,
   ServerListener,
+  ServerReplica,
 } from './server-state'
 export { RedisServerState } from './server-state'
 export { ClusterSlotStats, type ClusterSlotUsage } from './cluster-slot-stats'
