@@ -217,6 +217,7 @@ feature id, which you can also ask for in code:
 | `cluster.setslot-extra-args-ignored` | - | - | - | - | - | yes | yes | [#85](https://github.com/fatal10110/js-redis-server/issues/85) |
 | `cluster.shards` | - | yes | yes | yes | yes | yes | yes | [#962](https://github.com/fatal10110/js-redis-server/issues/962) |
 | `cluster.slot-change-unsubscribes-anywhere` | - | - | yes | yes | yes | yes | yes | [#850](https://github.com/fatal10110/js-redis-server/issues/850) |
+| `cluster.slot-ranges` | - | yes | yes | yes | yes | yes | yes | [#960](https://github.com/fatal10110/js-redis-server/issues/960) |
 | `cluster.slot-stats` | - | - | - | - | - | yes | yes | [#652](https://github.com/fatal10110/js-redis-server/issues/652) |
 | `cluster.slot-stats-deferred-length` | - | - | - | - | - | - | yes | [#846](https://github.com/fatal10110/js-redis-server/issues/846) |
 | `cluster.slots-node-metadata` | - | yes | yes | yes | yes | yes | yes | [#712](https://github.com/fatal10110/js-redis-server/issues/712) |

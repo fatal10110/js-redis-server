@@ -409,6 +409,7 @@ function createClusterHarnessWithUnassignedSlot() {
     clusterTopology: topology,
     clusterNodeId: 'local',
   })
+  server.requireFullCoverage = false
   const executor = createRedisCommandExecutor()
   const session = new ClientSession({ server, executor })
 

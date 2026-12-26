@@ -1464,4 +1464,9 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // CLUSTER SHARDS (redis@7.0.0 cluster.c:5272). Probed on cluster nodes of
   // redis 6.2.14, 7.0.15, 7.2.4, 8.0.0 and valkey 9.0.0 (#962).
   'cluster.shards': { redis: '7.0.0', valkey: '7.2.0' },
+  // CLUSTER ADDSLOTSRANGE and DELSLOTSRANGE, and ADDSLOTS and DELSLOTS that
+  // read all their arguments before they look at the slots (redis@7.0.0
+  // cluster.c:5294, 5313; redis@6.2.14 cluster.c:4547). Probed on cluster nodes
+  // of all seven profiles (#960).
+  'cluster.slot-ranges': { redis: '7.0.0', valkey: '7.2.0' },
 }

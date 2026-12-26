@@ -14,6 +14,7 @@ import {
   parseLongDoubleMagnitude,
 } from '../core/long-double-token'
 import {
+  RedisClusterDownError,
   type RedisCommandError,
   RedisMovedError,
   errors,
@@ -40,9 +41,10 @@ export function unblockClient(
 
 /**
  * A cluster node's clients blocked on a key whose slot it no longer serves
- * are answered MOVED (`clusterRedirectBlockedClientIfNeeded`, redis@7.0.15
- * cluster.c:6918, valkey@9.0.0 cluster.c:1349). Only a READONLY client's read
- * blocks on a replica, which serves its master's slots.
+ * are answered MOVED, or CLUSTERDOWN when no node does, and all of them
+ * CLUSTERDOWN once the cluster is down (`clusterRedirectBlockedClientIfNeeded`,
+ * redis@7.0.15 cluster.c:6918, valkey@9.0.0 cluster.c:1349). Only a READONLY
+ * client's read blocks on a replica, which serves its master's slots.
  */
 export function redirectBlockedClients(server: RedisServerState): void {
   const { clusterNode: node, clusterTopology: topology } = server
@@ -51,16 +53,23 @@ export function redirectBlockedClients(server: RedisServerState): void {
   for (const session of server.getConnectedClients()) {
     for (const command of [...session.attributes.blockedCommands]) {
       if (command.keys.length === 0) continue
+      if (!server.clusterState.ok) {
+        command.unblock(errors.clusterDown())
+        continue
+      }
       const slot = topology.calculateSlot(command.keys[0])
       const owner = topology.getSlotOwner(slot)
       if (
-        !owner ||
         topology.nodeCanServeReadonlySlot(node.id, slot) ||
         topology.importingSource(openSlotsNode(node, session, server), slot)
       ) {
         continue
       }
-      command.unblock(new RedisMovedError(slot, owner.host, owner.port))
+      command.unblock(
+        owner
+          ? new RedisMovedError(slot, owner.host, owner.port)
+          : new RedisClusterDownError(),
+      )
     }
   }
 }

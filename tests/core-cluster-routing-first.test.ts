@@ -314,6 +314,7 @@ function createHarness(compatibility: CompatibilitySpec = 'redis-8.0') {
     clusterNodeId: 'local',
     compatibility,
   })
+  server.requireFullCoverage = false
   const executor = createRedisCommandExecutor({
     compatibility,
   })

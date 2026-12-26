@@ -144,8 +144,8 @@ export class RedisClusterDownError extends RedisCommandError {
     shareClass(this, 'RedisClusterDownError')
   }
 
-  constructor() {
-    super('Hash slot not served', 'CLUSTERDOWN')
+  constructor(message = 'Hash slot not served') {
+    super(message, 'CLUSTERDOWN')
   }
 }
 
@@ -813,6 +813,8 @@ export const errors = Object.freeze({
    */
   clusterSupportDisabled: () =>
     new RedisCommandError('This instance has cluster support disabled'),
+  /** A key's slot has an owner, but the state of the cluster is `fail`. */
+  clusterDown: () => new RedisClusterDownError('The cluster is down'),
 
   // Keyspace / databases
   /** `COPY src dst` (and `SELECT`) when source and destination resolve to the same object. */
