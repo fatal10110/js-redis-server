@@ -28,7 +28,7 @@ export function noteKeyLookups(
   const published = flags.has('m') && (flags.has('K') || flags.has('E'))
   // OBJECT looks its key up with LOOKUP_NONOTIFY.
   const announces = name !== 'object' && (replayed || published)
-  const db = ctx.db
+  const db = ctx.db.lookingUp('read')
   const refuses = REFUSES[name]
   for (const key of readLookupKeys(plan, profile, db)) {
     const type = db.getType(key)
@@ -74,6 +74,21 @@ export function readLookupKeys(
     return override ? override(keys, profile, plan, db) : keys
   }
   return WRITE_READ_KEYS[name]?.(keys, profile, plan, db) ?? []
+}
+
+/**
+ * Whether the command itself looks its keys up for writing: a write command
+ * that reads none, and SET, whose write lookup follows the read of its GET. The
+ * others that read first replace the key without another look, or leave it.
+ */
+export function looksUpForWriting(
+  plan: CommandPlan,
+  profile: CompatibilityProfile,
+  db: RedisDatabase,
+): boolean {
+  const { name, flags } = plan.definition
+  if (!flags.includes('write') || name === 'migrate') return false
+  return name === 'set' || readLookupKeys(plan, profile, db).length === 0
 }
 
 type ReadKeys = (

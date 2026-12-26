@@ -127,7 +127,10 @@ export const setCommand = defineCommand({
     if (
       args.expire &&
       isAbsoluteExpire(args.expire) &&
-      resolveExpireAt(args.expire, ctx.server.profile, now) <= now &&
+      ctx.server.deletesAtDeadline(
+        resolveExpireAt(args.expire, ctx.server.profile, now),
+        now,
+      ) &&
       ctx.server.profile.has('set.past-deadline-deletes')
     ) {
       if (existingType !== null) {
@@ -327,9 +330,7 @@ export const getdelCommand = defineCommand({
   keys: args => [args.key],
   execute: (args, ctx) => {
     const existing = ensureStringOrMissing(ctx.db, args.key)
-    if (existing === null) {
-      return bulk(null)
-    }
+    // Also when it answers nil: import mode may hold the key, expired.
     ctx.db.delete(args.key)
     return bulk(existing)
   },
@@ -559,7 +560,10 @@ export const getexCommand = defineCommand({
       // answers nil whatever the time says (getexCommand, t_string.c).
       const now = ctx.server.clock.now()
       const expiresAt = resolveExpireAt(args.expire, ctx.server.profile, now)
-      if (isAbsoluteExpire(args.expire) && expiresAt <= now) {
+      if (
+        isAbsoluteExpire(args.expire) &&
+        ctx.server.deletesAtDeadline(expiresAt, now)
+      ) {
         deleteForPastDeadline(ctx.db, args.key, ctx.server.profile)
       } else {
         ctx.db.expire(args.key, expiresAt)

@@ -300,6 +300,7 @@ HELP` take no more arguments from 7.0.
 | `maxmemory-samples` is at most 64 | 7.4+ | all | no such limit |
 | `CONFIG SET io-threads` | never | 9.0 | refused, the parameter is immutable |
 | `availability-zone` parameter | never | all | unknown parameter |
+| `import-mode` parameter | never | 8.1+ | unknown parameter |
 | `cluster-databases` parameter | never | 9.0 | unknown parameter |
 | `CONFIG GET databases` on a cluster node is `1` | 7.2+ | 8.0 | `16` |
 | `INFO` takes several sections | 7.0+ | all | syntax error |
