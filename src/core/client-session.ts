@@ -822,8 +822,9 @@ export class ClientSession implements RedisClientSession {
    * (`touchAllWatchedKeysInDb`). Redis does both from 7.0, but only `watch=`
    * (7.4+) shows it, so there is no gate.
    *
-   * From 7.0 the removal of a key that had already expired when WATCH ran is
-   * no change (`wk->expired`, `watch.ignores-expired-key`): it was logically
+   * From 7.0 the removal of a key that had already expired when WATCH ran, as
+   * an expiry or a deletion (CLUSTER FLUSHSLOT, the DEL a replica gets), is no
+   * change (`wk->expired`, `watch.ignores-expired-key`): it was logically
    * missing all along. A write to it removes it first, then dirties.
    *
    * SWAPDB dirties, like a flush, when either database holds the key, except
@@ -857,7 +858,9 @@ export class ClientSession implements RedisClientSession {
       const unsubscribeKey = db.subscribeKey(key, event => {
         if (
           watch.expiredAtWatch &&
-          (event.type === 'evict' || event.type === 'flush')
+          (event.type === 'evict' ||
+            event.type === 'delete' ||
+            event.type === 'flush')
         ) {
           watch.expiredAtWatch = false
           return

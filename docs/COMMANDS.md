@@ -1005,8 +1005,7 @@ libraries, and `FCALL` finds it in any case.
 - `CLUSTER INFO` - The state of the cluster.
 - `CLUSTER NODES` - The nodes with their roles and slots, as text.
 - `CLUSTER SLOTS` - Slot ranges and their nodes.
-- `CLUSTER SHARDS` - Shards with their slot ranges and nodes. _Redis 7.0+, Valkey_; the `redis-6.2` profile answers it
-  too, unlike a real 6.2 ([#962](https://github.com/fatal10110/js-redis-server/issues/962)).
+- `CLUSTER SHARDS` - Shards with their slot ranges and nodes. _Redis 7.0+, Valkey._
 - `CLUSTER MYID` - The id of the node.
 - `CLUSTER MYSHARDID` - The id of the node's shard, the same on a master and its replicas. _Redis 7.2+, Valkey._
 - `CLUSTER REPLICAS node-id` / `CLUSTER SLAVES node-id` - The replicas of a master.
