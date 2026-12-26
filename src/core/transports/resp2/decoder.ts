@@ -174,6 +174,11 @@ export class Resp2CommandDecoder {
     this.authRequired = options.authRequired ?? (() => false)
   }
 
+  /** How many buffered bytes are not parsed yet (`sdslen(c->querybuf)`). */
+  get unparsedBytes(): number {
+    return this.end - this.start
+  }
+
   /**
    * Append freshly-read bytes; call {@link next} to drain complete frames.
    *

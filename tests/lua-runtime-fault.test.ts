@@ -137,7 +137,8 @@ describe('Lua runtime fault recovery (#539)', () => {
       RedisResult.create(RedisValue.bulkString(Buffer.from('ok'))),
     )
 
-    const second = await server.getLuaRuntime()
+    // Functions have a runtime of their own, replaced the same way.
+    const second = await server.getLuaRuntime('functions')
     engineOf(second).compile = () => {
       throw new WasmFault('compile fault', { cause: undefined })
     }
@@ -151,7 +152,11 @@ describe('Lua runtime fault recovery (#539)', () => {
       ),
       'internal server error: compile fault',
     )
-    assert.notStrictEqual(await server.getLuaRuntime(), second)
+    assert.notStrictEqual(await server.getLuaRuntime('functions'), second)
+    assert.deepStrictEqual(
+      await session.execute('fcall', [Buffer.from('ff'), Buffer.from('0')]),
+      RedisResult.create(RedisValue.bulkString(Buffer.from('ok'))),
+    )
   })
 
   test('an error that leaves the engine usable keeps the runtime', async () => {

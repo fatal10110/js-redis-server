@@ -79,6 +79,10 @@ With a password:
 - An unknown command or a wrong number of arguments is reported before `NOAUTH`. On Valkey 9.0 it is the other way
   round.
 - A connection that was open before the password was set stays logged in.
+- A connection that has not logged in is closed, and its unsent replies are lost, when it piles up too much:
+  - more than 1 MB of commands that wait behind an `AUTH` which `CLIENT PAUSE` holds back (_Redis 7.4+, Valkey 8.0+_);
+  - more than 1 KB of replies to one pipeline (30 `NOAUTH` errors fit), or 16 KB in the first 0.2 seconds of the
+    connection (_Redis 7.4+, Valkey 9.0_). `RESET` brings this limit back on Redis, but not on Valkey.
 - When the password is removed again, a connection that never logged in may run everything except `HELLO`, which still
   answers `NOAUTH`.
 

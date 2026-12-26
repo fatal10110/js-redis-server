@@ -737,6 +737,9 @@ The [testing guide](TESTING.md#connecting-your-client) shows the client side of 
   when a command blocks.
 - While a command is blocked, the adapter keeps reading, so it sees at once that the
   client hung up.
+- Before a client has authenticated, the adapter also copies how much Redis lets it pile
+  up. It hands the decoder the input in the portions Redis would read, tracks what the
+  reply buffer of Redis would hold, and drops the connection when either is too much.
 - The decoder copies the limits of Redis. It refuses a request once more than 64 KB
   arrived without the line end it waits for. It also refuses a big request from a
   client that has not authenticated.
@@ -879,11 +882,14 @@ client command.
 | [`scripts.ts`](../src/commands/scripts.ts) | The commands: `EVAL`, `SCRIPT`, `FCALL`, `FUNCTION`, ... |
 | [`lua-runtime.ts`](../src/core/lua-runtime.ts) | `RedisLuaRuntime`: the engine, `redis.call`, error texts |
 | [`lua-library.ts`](../src/core/lua-library.ts) | Loads function libraries and calls their functions |
+| [`lua-random-state.ts`](../src/core/lua-random-state.ts) | Reads and sets the state of `math.random` |
 | [`script-shebang.ts`](../src/core/script-shebang.ts) | Parses the `#!lua flags=...` line |
 | [`script-cache.ts`](../src/state/script-cache.ts) | The scripts `EVALSHA` can find |
 
 Each `RedisServerState` creates its own runtime when the first script runs
-(`getLuaRuntime`), so the nodes of a cluster never share Lua state.
+(`getLuaRuntime`), so the nodes of a cluster never share Lua state. Functions get a
+second runtime, as in Redis, because their `redis` table has fewer members. Both draw
+`math.random` from one sequence.
 
 **What `redis.call` does**
 

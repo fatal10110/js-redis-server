@@ -604,7 +604,7 @@ async function functionLoad(
   if (!replace && ctx.server.functionRegistry.has(name)) {
     throw new RedisCommandError(`Library '${name}' already exists`)
   }
-  const runtime = await ctx.server.getLuaRuntime()
+  const runtime = await ctx.server.getLuaRuntime('functions')
   const library = createFunctionLibrary(name, code, body, runtime, ctx)
   functionLibraryCall(() => ctx.server.functionRegistry.load(library, replace))
   return bulk(Buffer.from(name))
@@ -763,7 +763,7 @@ async function functionRestore(
   }
 
   const codes = functionLibraryCall(() => parseFunctionDump(args.rest[0]))
-  const runtime = await ctx.server.getLuaRuntime()
+  const runtime = await ctx.server.getLuaRuntime('functions')
   const libraries = codes.map(code => {
     const { name, body } = functionLibraryCall(() =>
       parseFunctionLibraryMetadata(code),
@@ -850,7 +850,7 @@ async function runFunction(
   const singleSlot =
     ctx.server.clusterEnabled && !fn.flags.includes('allow-cross-slot-keys')
   const { profile } = ctx.server
-  const runtime = await ctx.server.getLuaRuntime()
+  const runtime = await ctx.server.getLuaRuntime('functions')
   const result = runtime.callLibraryFunction(source, fn.name, keys, argv, ctx, {
     // A no-writes function runs read-only under FCALL too.
     readOnly: readOnly || fn.flags.includes('no-writes'),

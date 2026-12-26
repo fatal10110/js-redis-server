@@ -215,6 +215,9 @@ From Valkey 8.1, `multi` stays at `0` after a client's first transaction or
 | `HELLO` before `AUTH`: the error says `HELLO <proto> AUTH` | 7.2+ | all | it says `HELLO AUTH` |
 | A refused `HELLO ... SETNAME` leaves the name unset | 7.2+ | all | the name is set |
 | `HELLO` reports a zone, `availability_zone`, when one is set | never | 8.1+ | not reported |
+| 1 MB of unread input closes a client before `AUTH` | 7.4+ | all | no limit |
+| Too much unsent output closes a client before `AUTH` | 7.4+ | 9.0 | no limit |
+| `RESET` brings that output limit back | 7.4+ | never | no limit |
 | `ACL DRYRUN` | 7.0+ | all | unknown subcommand |
 | ACL selectors, `(~key +get)` | 7.0+ | all | syntax error |
 | ACL key patterns `%R~` and `%W~` | 7.0+ | all | syntax error |
@@ -499,6 +502,7 @@ the text is `Can't execute 'config|get': only (P|S)SUBSCRIBE / ...`. On
 | `redis.acl_check_cmd()` | 7.0+ | all | nil |
 | A script can return `{big_number=...}`, `{verbatim_string=...}` | 7.0+ | all | an empty array |
 | `NOSCRIPT No matching script.`, without `Please use EVAL.` | never | all | with it |
+| `math.random` goes on from one script to the next | 7.0+ | all | every script gets the same numbers |
 
 - A blocking command in a script never waits. With nothing to return, it answers
   as if the timeout had passed. `BLMPOP` and `BZMPOP` work this way from 7.0.
@@ -507,6 +511,10 @@ the text is `Can't execute 'config|get': only (P|S)SUBSCRIBE / ...`. On
   one slot only, unless it has the last flag.
 - On Valkey `redis.REDIS_VERSION` is `7.2.4`, the version that Valkey started
   from. `VALKEY_VERSION` and `VALKEY_VERSION_NUM` have its own version.
+- A function has no `redis.replicate_commands()`, `redis.breakpoint()` and
+  `redis.debug()`. Scripts have them on every profile.
+- On `redis-6.2`, `redis.replicate_commands()` before a write makes the `math.random`
+  numbers after it differ on each run. From 7.0 it does nothing.
 
 **Error text.** An error that ends a script looks like this:
 
@@ -572,6 +580,7 @@ presets.
 | `Protocol error: invalid CRLF in request` for a broken line ending | Valkey 8.0.8, 8.1.8, 9.0.5 |
 | `SORT ... GET #` in a cluster | Redis 7.4.2, Valkey 8.0.2 |
 | `UNSUBSCRIBE` without a subscription is no error again | Valkey 8.0.2 |
+| Too much unsent output closes a client before `AUTH` | Redis 6.2.18, 7.2.8, 7.4.3; Valkey 8.0.3, 8.1.1 |
 | `MONITOR` shows a command that `CLIENT PAUSE` postponed | Redis 7.4.6, 8.0.4, never 7.2; Valkey 8.0.5, 8.1.2 |
 | A script sends the number `1e15` as `1000000000000000`, not `1e+15` | Redis 7.2.5 |
 | `PFCOUNT` and `PFMERGE` refuse a damaged HyperLogLog | Redis 7.2.10, 7.4.5, 8.0.3; Valkey 8.0.4, 8.1.3 |
