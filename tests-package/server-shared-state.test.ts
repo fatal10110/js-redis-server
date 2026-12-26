@@ -2,13 +2,18 @@ import { after, before, describe, test } from 'node:test'
 import assert from 'node:assert'
 import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
-import { RawRedisConnection } from '../tests-integration/raw-tcp/raw-connection'
+import { setTimeout as delay } from 'node:timers/promises'
+import {
+  RawRedisConnection,
+  respText,
+} from '../tests-integration/raw-tcp/raw-connection'
 import { commandFrame } from '../tests-integration/utils'
 
-// What PFDEBUG SIMD switched, the addresses DEBUG OBJECT prints and MIGRATE's
-// cached sockets belong to the `RedisServerState`, whichever copy of the
-// package runs the command (#902). See config-shared-state.test.ts for why only
-// the built package can show the difference.
+// What PFDEBUG SIMD switched, the addresses DEBUG OBJECT prints, MIGRATE's
+// cached sockets (#902) and the ready keys blocked clients are served from
+// (#969) belong to the `RedisServerState`, whichever copy of the package runs
+// the command. See config-shared-state.test.ts for why only the built package
+// can show the difference.
 //
 // Requires `dist/` to exist; run via `npm run test:package` (which builds first).
 
@@ -39,6 +44,27 @@ async function run(
   return (await connection.readRawFrame()).toString()
 }
 
+/** Send a blocking command and wait until CLIENT LIST shows it blocked. */
+async function block(
+  connection: RawRedisConnection,
+  observer: RawRedisConnection,
+  ...args: string[]
+): Promise<void> {
+  const id = (await run(connection, 'CLIENT', 'ID')).slice(1, -2)
+  connection.write(commandFrame(...args))
+
+  const deadline = Date.now() + 5000
+  for (;;) {
+    observer.write(commandFrame('CLIENT', 'LIST'))
+    const line = respText(await observer.readFrame())
+      .split('\n')
+      .find(entry => entry.startsWith(`id=${id} `))
+    if (line && / flags=\w*b/.test(line)) return
+    assert.ok(Date.now() < deadline, `${args.join(' ')} never blocked`)
+    await delay(10)
+  }
+}
+
 for (const rootFormat of FORMATS) {
   for (const coreFormat of FORMATS) {
     describe(`a ${rootFormat} root mock and a ${coreFormat} core server on its state`, () => {
@@ -48,6 +74,7 @@ for (const rootFormat of FORMATS) {
       let onRoot: RawRedisConnection
       let onCore: RawRedisConnection
       let onTarget: RawRedisConnection
+      let writer: RawRedisConnection
 
       before(async () => {
         const root = await load<Root>(rootFormat, packageName)
@@ -65,12 +92,14 @@ for (const rootFormat of FORMATS) {
         onRoot = await RawRedisConnection.connect('127.0.0.1', mock.port)
         onCore = await RawRedisConnection.connect('127.0.0.1', server.getPort())
         onTarget = await RawRedisConnection.connect('127.0.0.1', target.port)
+        writer = await RawRedisConnection.connect('127.0.0.1', mock.port)
       })
 
       after(async () => {
         onRoot?.close()
         onCore?.close()
         onTarget?.close()
+        writer?.close()
         await server?.close()
         await mock?.close()
         await target?.close()
@@ -141,6 +170,41 @@ for (const rootFormat of FORMATS) {
         // This connection and the cached one.
         assert.strictEqual(clients.match(/\bid=/g)?.length, 2, clients)
       })
+
+      for (const firstOn of ['root', 'core'] as const) {
+        test(`a ready key goes to the client that blocked on it first, on the ${firstOn} server`, async () => {
+          const [first, second] =
+            firstOn === 'root' ? [onRoot, onCore] : [onCore, onRoot]
+          const k1 = `ready:1:${firstOn}`
+          const k2 = `ready:2:${firstOn}`
+          const served = (value: string) =>
+            `*2\r\n$${k1.length}\r\n${k1}\r\n$${value.length}\r\n${value}\r\n`
+          await block(first, writer, 'BLPOP', k1, '0')
+          await block(second, writer, 'BLPOP', k2, k1, '0')
+
+          // `k2` wakes the second client before the first one is woken, and is
+          // empty again by the time either is served.
+          await run(writer, 'MULTI')
+          await run(writer, 'RPUSH', k2, 'x')
+          await run(writer, 'LPOP', k2)
+          await run(writer, 'RPUSH', k1, 'v')
+          assert.strictEqual(
+            await run(writer, 'EXEC'),
+            '*3\r\n:1\r\n$1\r\nx\r\n:1\r\n',
+          )
+          // For the client still blocked.
+          await run(writer, 'RPUSH', k1, 'later')
+
+          const replies = {
+            first: (await first.readRawFrame()).toString(),
+            second: (await second.readRawFrame()).toString(),
+          }
+          assert.deepStrictEqual(replies, {
+            first: served('v'),
+            second: served('later'),
+          })
+        })
+      }
     })
   }
 }
