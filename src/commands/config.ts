@@ -582,7 +582,6 @@ const CONFIG_PARAMS: readonly ConfigParam[] = [
     defaultValue: '64',
     kind: { type: 'memory', min: 0n, max: INT64_MAX },
   },
-  // The order 6.2 lists the two in, its table's; 7.0+ replies in dict order.
   {
     name: 'import-mode',
     defaultValue: 'no',
@@ -593,6 +592,7 @@ const CONFIG_PARAMS: readonly ConfigParam[] = [
       server.importMode = value === 'yes'
     },
   },
+  // The order 6.2 lists the two in, its table's; 7.0+ replies in dict order.
   {
     name: 'io-threads-do-reads',
     defaultValue: 'no',

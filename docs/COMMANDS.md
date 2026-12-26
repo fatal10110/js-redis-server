@@ -403,6 +403,7 @@ them. `no` is the default. Turned off again, the server expires what is due at o
   flag `I` of `CLIENT LIST`, stays until `CLIENT IMPORT-SOURCE OFF`, also after `RESET` and once the mode is off.
 - For every other connection they are missing, but `HLEN` counts expired fields. A write to an expired key removes it
   first. `DEL` answers 1 for one.
+- A blocked `BLPOP` and the like gets an expired key only if an import source stored it.
 - A time already past is stored instead of deleting the key or field, by `SET`, `GETEX`, `RESTORE`, `HSETEX`, `HGETEX`
   and the `EXPIRE` and `HEXPIRE` families.
 

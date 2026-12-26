@@ -59,13 +59,13 @@ import {
 export type StoredEntry = KeyspaceEntry & { access: KeyAccess }
 
 /** The client a handle works for, as far as the database asks about it. */
-type OriginClient = {
+export type OriginClient = {
   readonly attributes?: { readonly importSource?: boolean }
 }
 
 export class RedisDatabase {
   readonly mutations = new RedisMutationBus()
-  private readonly readySignals = new KeySignals()
+  private readonly readySignals = new KeySignals<OriginClient | undefined>()
   private readonly swapSignals = new KeySignals<KeySwap>()
   /**
    * The command this handle mutates on behalf of, stamped on every event it
@@ -261,6 +261,14 @@ export class RedisDatabase {
   lookingUp(purpose: 'read' | 'write'): RedisDatabase {
     return Object.create(this, {
       originWrites: { value: purpose === 'write', enumerable: true },
+    }) as RedisDatabase
+  }
+
+  /** This handle with its keys read as `client` finds them, or as no client. */
+  seenBy(client: OriginClient | undefined): RedisDatabase {
+    return Object.create(this, {
+      originClient: { value: client, enumerable: true },
+      originWrites: { value: false, enumerable: true },
     }) as RedisDatabase
   }
 
@@ -1199,21 +1207,21 @@ export class RedisDatabase {
    * listens stays with its database (real Redis' `dbSwapDatabases`): clients
    * watching or blocked on a key hear of its new value through
    * {@link subscribeKeySwap}. It is no mutation event, since real Redis
-   * neither notifies nor invalidates for it.
+   * neither notifies nor invalidates for it. `client` is the one that asked.
    */
-  swapWith(other: RedisDatabase): void {
+  swapWith(other: RedisDatabase, client?: OriginClient): void {
     swapMaps(this.entries, other.entries)
     swapMaps(this.hashFieldExpiry, other.hashFieldExpiry)
     const { due } = this.keyExpiry
     this.keyExpiry.due = other.keyExpiry.due
     other.keyExpiry.due = due
 
-    this.signalSwap(other)
-    other.signalSwap(this)
+    this.signalSwap(other, client)
+    other.signalSwap(this, client)
   }
 
   /** Tell the listeners of this database, which now holds `other`'s keys. */
-  private signalSwap(other: RedisDatabase): void {
+  private signalSwap(other: RedisDatabase, client?: OriginClient): void {
     const now = this.clock.now()
     this.swapSignals.signalEach(id => {
       const entry = this.entries.get(id)
@@ -1223,6 +1231,7 @@ export class RedisDatabase {
         existed,
         valueType: entry?.value.type ?? null,
         expired: entry !== undefined && isPastDeadline(entry, now),
+        client,
       }
     })
   }
@@ -1470,10 +1479,13 @@ export class RedisDatabase {
    * and replies NOGROUP.
    */
   signalKeyReady(key: Buffer): void {
-    this.readySignals.signal(key)
+    this.readySignals.signal(key, this.originClient)
   }
 
-  subscribeKeyReady(key: Buffer, listener: () => void): Unsubscribe {
+  subscribeKeyReady(
+    key: Buffer,
+    listener: (client: OriginClient | undefined) => void,
+  ): Unsubscribe {
     return this.readySignals.subscribe(key, listener)
   }
 

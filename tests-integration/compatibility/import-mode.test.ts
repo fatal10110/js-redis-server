@@ -32,10 +32,11 @@ describe(`import-mode (${testRunner.getBackendName()}, ${activeProfile})`, () =>
   let source: RawRedisConnection
   let other: RawRedisConnection
   let subscriber: RawRedisConnection
+  let port = 0
   let prefix = ''
 
   before(async () => {
-    const port = await testRunner.setupRawStandalone()
+    port = await testRunner.setupRawStandalone()
     source = await RawRedisConnection.connect('127.0.0.1', port)
     other = await RawRedisConnection.connect('127.0.0.1', port)
     subscriber = await RawRedisConnection.connect('127.0.0.1', port)
@@ -415,6 +416,92 @@ describe(`import-mode (${testRunner.getBackendName()}, ${activeProfile})`, () =>
           ['EXEC', reply],
         ])
       }
+    })
+
+    describe('a blocked client', () => {
+      /** Another import source. */
+      let sender: RawRedisConnection
+      let id = ''
+
+      before(async () => {
+        sender = await RawRedisConnection.connect('127.0.0.1', port)
+        assert.strictEqual(await send(sender, 'CLIENT IMPORT-SOURCE ON'), OK)
+        id = (await send(source, 'CLIENT ID')).slice(1, -2)
+      })
+
+      after(() => sender.close())
+
+      /** Waits until the import source is blocked. */
+      async function blocked(): Promise<void> {
+        await eventually(async () => {
+          assert.match(await send(other, `CLIENT LIST ID ${id}`), / flags=\w*b/)
+        })
+      }
+
+      /** Stores `_k` by `command`, past its deadline for whoever it wakes. */
+      async function storeExpired(
+        connection: RawRedisConnection,
+        command: string,
+      ): Promise<void> {
+        await blocked()
+        await assertRows(connection, [
+          ['MULTI', OK],
+          [command, '+QUEUED\r\n'],
+          ['PEXPIREAT _k 1', '+QUEUED\r\n'],
+        ])
+        assert.match(await send(connection, 'EXEC'), /^\*2\r\n(?!-).*:1\r\n$/s)
+      }
+
+      // The ready key is looked up for the client that stored it, not for the
+      // one it would be served to.
+      for (const [command, store, storeNew] of [
+        ['BLPOP _k 5', 'RPUSH _k old', 'RPUSH _k new'],
+        ['BLMOVE _k _to LEFT LEFT 5', 'RPUSH _k old', 'RPUSH _k new'],
+        ['BZPOPMIN _k 5', 'ZADD _k 1 old', 'ZADD _k 1 new'],
+        [
+          'XREAD BLOCK 5000 STREAMS _k 0',
+          'XADD _k 1-1 old v',
+          'XADD _k 1-1 new v',
+        ],
+      ] as const) {
+        const name = command.split(' ')[0]
+
+        test(`${name} is not served an expired key of another client`, async () => {
+          const reply = send(source, command)
+          await storeExpired(other, store)
+          assert.strictEqual(await send(sender, 'EXISTS _k'), int(1))
+          // Removes the expired key, so this one is alone in the new key.
+          assert.doesNotMatch(await send(other, storeNew), /^-/)
+          assert.match(await reply, /^(?!.*old).*new/s)
+        })
+
+        test(`${name} is served an expired key of an import source`, async () => {
+          const reply = send(source, command)
+          await storeExpired(sender, store)
+          assert.match(await reply, /old/)
+        })
+      }
+
+      test('SWAPDB counts as the client that sent it', async () => {
+        for (const [connection, isServed] of [
+          [other, false],
+          [sender, true],
+        ] as const) {
+          await assertRows(sender, [
+            ['RPUSH _s old', int(1)],
+            ['PEXPIREAT _s 1', int(1)],
+            ['COPY _s _k DB 9', int(1)],
+            ['DEL _s', int(1)],
+          ])
+          const reply = send(source, 'BLPOP _k 5')
+          await blocked()
+          await assertRows(connection, [['SWAPDB 0 9', OK]])
+          await assertRows(sender, [['EXISTS _k', int(isServed ? 0 : 1)]])
+          if (!isServed) await send(other, 'RPUSH _k new')
+          assert.match(await reply, isServed ? /old/ : /new/)
+          await assertRows(other, [['SWAPDB 0 9', OK]])
+        }
+      })
     })
 
     test('go once the mode is off', async () => {

@@ -1,4 +1,5 @@
 import type { RedisDataValue } from './data-types'
+import type { OriginClient } from './database'
 import type { Unsubscribe } from './mutation-events'
 
 /**
@@ -59,4 +60,6 @@ export type KeySwap = {
   valueType: RedisDataValue['type'] | null
   /** Whether what it holds now is past its deadline. */
   expired: boolean
+  /** The client whose command it was. */
+  client?: OriginClient
 }

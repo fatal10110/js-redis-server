@@ -535,7 +535,7 @@ export const swapdbCommand = defineCommand({
     // Parsed here, not by the schema: in MULTI a bad index is EXEC's error.
     const first = parseSwapDbIndex(args.first, 'invalid first DB index')
     const second = parseSwapDbIndex(args.second, 'invalid second DB index')
-    ctx.server.swapDatabases(first, second)
+    ctx.server.swapDatabases(first, second, ctx.session)
     return ok()
   },
 })

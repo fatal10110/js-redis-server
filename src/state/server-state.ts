@@ -750,11 +750,15 @@ export class RedisServerState {
    * database it selected. A database swapped with itself is not touched, so
    * no WATCH of its keys is dirtied.
    */
-  swapDatabases(firstId: number, secondId: number): void {
+  swapDatabases(
+    firstId: number,
+    secondId: number,
+    client?: RedisClientSession,
+  ): void {
     const first = this.databases[firstId]
     const second = this.databases[secondId]
     if (!first || !second) throw errors.dbIndexOutOfRange()
-    if (first !== second) first.swapWith(second)
+    if (first !== second) first.swapWith(second, client)
   }
 
   /**
