@@ -4,7 +4,6 @@ import {
   buildClusterNodes,
   type ClusterNodePipeline,
   type ClusterNodes,
-  type ReplicationLink,
 } from './cluster'
 import type { ServerClock } from './core/clock'
 import { resolveCompatibilityProfile } from './core/compatibility'
@@ -14,6 +13,7 @@ import {
   RedisClusterTopology,
   RedisServerState,
   type RedisServerStateOptions,
+  type ReplicationLink,
 } from './state'
 
 /** Databases of a standalone server, as in real Redis' redis.conf. */

@@ -1489,4 +1489,27 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // fixed one. Probed on redis 6.2.18, 7.2.8, 7.4.4, 8.0.0 and valkey 7.2.9,
   // 8.0.3, 8.1.1, 9.0.0 (#574).
   'client.reply-buffer-shrinks': { redis: '7.0.0', valkey: '7.2.0' },
+  // CLUSTER REPLICATE of the master a replica has already changes nothing
+  // (valkey@8.0.0 cluster_legacy.c:6645); redis@8.0.0 connects again, which
+  // disconnects the blocked clients. This and the next five were probed on
+  // nine-node clusters of all seven profiles (#960).
+  'cluster.replicate-same-master-noop': { valkey: '8.0.0' },
+  // A node that follows another master drops the shard subscribers of the slots
+  // it no longer serves (`removeAllNotOwnedShardChannelSubscriptions`,
+  // redis@7.4.0 cluster_legacy.c:5216, not redis@7.2.8; valkey@8.0.0
+  // cluster_legacy.c:5488).
+  'cluster.follower-drops-shard-channels': { redis: '7.4.0', valkey: '8.0.0' },
+  // CLUSTER FAILOVER also replaces a master without slots, whose shard then
+  // follows the new one (valkey@8.0.0 cluster_legacy.c:2637).
+  'cluster.slotless-master-failover': { valkey: '8.0.0' },
+  // The replicas of a master that becomes a replica follow its new master
+  // (valkey@8.0.0 cluster_legacy.c:3379); in Redis they stay with it.
+  'cluster.no-sub-replicas': { valkey: '8.0.0' },
+  // CLUSTER FAILOVER takes FORCE and TAKEOVER together, any number of times
+  // (valkey@9.0.0 cluster_legacy.c:7774; not valkey@8.1.0).
+  'cluster.failover-many-options': { valkey: '9.0.0' },
+  // The blocked clients of a master that becomes a replica are redirected,
+  // where they were disconnected (`disconnectOrRedirectAllBlockedClients`,
+  // valkey@9.0.0 blocked.c:326; not valkey@8.1.0).
+  'cluster.new-replica-redirects-blocked': { valkey: '9.0.0' },
 }

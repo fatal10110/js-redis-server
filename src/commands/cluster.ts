@@ -27,6 +27,7 @@ import {
   flushSlots,
   setConfigEpoch,
 } from './cluster-slot-assignment'
+import { clusterFailover, clusterReplicate } from './cluster-failover'
 import {
   dropLostKeysAfterThisCommand,
   dropShardSubscribers,
@@ -109,8 +110,8 @@ const clusterIntrospection = {
     commandSubcommandInfo('cluster|flushslots', 2),
     commandSubcommandInfo('cluster|saveconfig', 2),
     commandSubcommandInfo('cluster|set-config-epoch', 3),
-    // Not implemented.
     commandSubcommandInfo('cluster|failover', -2),
+    // Not implemented.
     commandSubcommandInfo('cluster|forget', 3),
     commandSubcommandInfo('cluster|meet', -4),
     commandSubcommandInfo('cluster|migration', -4, REDIS_84_MIGRATION),
@@ -298,15 +299,16 @@ export const clusterCommand = defineCommand({
         }
         break
       case 'replicate':
-        // REPLICATE <node-id>, the only form before Valkey 9.0, is not
-        // implemented.
-        if (
-          args.rest.length > 1 &&
-          ctx.server.profile.has('cluster.replicate-no-one')
-        ) {
+        if (args.rest.length > 1 && profile.has('cluster.replicate-no-one')) {
           return clusterReplicateNoOne(args.subcommand, args.rest, ctx.server)
         }
-        break
+        expectArgs(1)
+        return clusterReplicate(
+          lookupNode(args.rest[0], ctx.server),
+          ctx.server,
+        )
+      case 'failover':
+        return clusterFailover(args.subcommand, args.rest, ctx.server)
       case 'replicas':
       case 'slaves':
         expectArgs(1)
@@ -656,15 +658,26 @@ function clusterSlots(
 }
 
 function clusterShards(server: RedisServerState): RedisResult {
-  const topology = server.clusterTopology
   const shards: RedisValue[] = []
-  for (const master of masters(topology)) {
-    const slotRanges: RedisValue[] = []
-    for (const [min, max] of master.slots) {
-      slotRanges.push(RedisValue.integer(min), RedisValue.integer(max))
-    }
+  // Redis 7.0 has no shards: it lists each master, then its replicas
+  // (redis@7.0.15 cluster.c:5206).
+  const masterFirst = !server.profile.has('cluster.myshardid')
+  for (const shard of server.clusterTopology.shards) {
+    const nodes = masterFirst
+      ? [
+          ...shard.filter(({ role }) => role === 'master'),
+          ...shard.filter(({ role }) => role === 'replica'),
+        ]
+      : shard
+    const slotRanges = nodes
+      .filter(({ role }) => role === 'master')
+      .flatMap(({ slots }) => slots)
+      .flatMap(([min, max]) => [
+        RedisValue.integer(min),
+        RedisValue.integer(max),
+      ])
 
-    const shardNodes = [master, ...replicasOf(topology, master.id)].map(node =>
+    const shardNodes = nodes.map(node =>
       RedisValue.map([
         [
           RedisValue.bulkString(Buffer.from('id')),

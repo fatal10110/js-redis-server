@@ -548,6 +548,12 @@ the text is `Can't execute 'config|get': only (P|S)SUBSCRIBE / ...`. On
 | `CLUSTER FLUSHSLOT` | never | 9.0 | unknown subcommand |
 | `CLUSTER MIGRATESLOTS` and its relatives | never | 9.0 | unknown subcommand |
 | `CLUSTER REPLICATE NO ONE` | never | 9.0 | refused |
+| `CLUSTER REPLICATE` of the current master does nothing | never | all | the replica connects again |
+| Replicas of a master that becomes a replica follow the new master | never | all | they stay with it |
+| `CLUSTER FAILOVER` replaces a master without slots | never | all | only with `TAKEOVER`, and the shard does not follow |
+| `CLUSTER FAILOVER` takes `FORCE` and `TAKEOVER` together | never | 9.0 | wrong number of arguments |
+| Blocked clients of a master that becomes a replica get `MOVED` | never | 9.0 | `UNBLOCKED`, and the connection closes |
+| A replica that changes its master drops its shard subscribers | 7.4+ | all | they stay |
 | `CLUSTER INFO` counts failed nodes | never | 9.0 | no such lines |
 | `CLUSTER SLOTS` node entries have a fourth element | 7.0+ | all | three elements |
 | A replica's `CLUSTER NODES` line lists its master's open slots | never | all | no open slots |

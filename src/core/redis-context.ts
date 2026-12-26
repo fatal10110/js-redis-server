@@ -65,6 +65,8 @@ export type UnblockReason = 'timeout' | 'error'
 export type UnblockableCommand = {
   /** The keys it waits for; none for WAIT and WAITAOF. */
   readonly keys: readonly Buffer[]
+  /** It is no write, so a replica may serve it to a READONLY client. */
+  readonly reads?: boolean
   /**
    * End the wait now, with an error of its own if one is given: nothing
    * written from here on serves the command.

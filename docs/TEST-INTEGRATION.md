@@ -493,5 +493,6 @@ the 294 seconds add up.
 
 You can tune the script with environment variables on the `redis-cluster` service:
 `NODE_READY_TIMEOUT`, `CLUSTER_READY_TIMEOUT`, `CREATE_TIMEOUT`, `CREATE_ATTEMPTS`,
-`CLI_TIMEOUT`, `CLUSTER_NODE_TIMEOUT` and `DATA_DIR`. The compose file sets only
+`CLI_TIMEOUT`, `CLUSTER_NODE_TIMEOUT`,
+`CLUSTER_PING_INTERVAL` and `DATA_DIR`. The compose file sets only
 `CLUSTER_PORT_RANGE`, from `REDIS_CLUSTER_PORT_RANGE`.

@@ -17,6 +17,7 @@ import {
   dropShardSubscribers,
   redirectAfterThisCommand,
   resetSlotStats,
+  runInBothTurns,
 } from './cluster-slot-owner'
 import { slotMigrationLogMaxLength } from './config'
 
@@ -236,18 +237,10 @@ async function runJobs(
   source: RedisServerState,
   jobs: readonly SlotMigrationJob[],
 ): Promise<void> {
-  const { nodes } = source.clusterTopology
-  const order = (server: RedisServerState) =>
-    nodes.findIndex(node => node.id === server.clusterNode?.id)
   for (const job of jobs) {
     const target = source.clusterNodeState(job.nodes?.target ?? '')
     if (!target) continue
-    // Always in the same order, so two nodes trading slots cannot lock up.
-    const [first, second] =
-      order(source) < order(target) ? [source, target] : [target, source]
-    await first.runInTurn(() =>
-      second.runInTurn(() => runJob(source, target, job)),
-    )
+    await runInBothTurns(source, target, () => runJob(source, target, job))
   }
 }
 

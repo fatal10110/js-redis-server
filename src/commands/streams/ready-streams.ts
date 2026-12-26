@@ -29,11 +29,13 @@ export function blockOnReadyStreams(
   timeoutMs: number | undefined,
   serve: (key: Buffer) => RedisResult | null,
   timedOut: () => RedisResult,
+  reads = false,
 ): RedisResult | Promise<RedisResult> {
   return blockOrTimeOut(
     ctx,
     {
       keys,
+      reads,
       wakesOn: signalsReadyStream,
       timeoutMs,
       attempt: ([readyKey]) => serve(readyKey),

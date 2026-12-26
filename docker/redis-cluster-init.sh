@@ -159,6 +159,11 @@ CLI_TIMEOUT="${CLI_TIMEOUT:-5}"
 # partition, not a crash. Nothing here exercises failover, so the trade is
 # worth it; it is a trade all the same.
 CLUSTER_NODE_TIMEOUT="${CLUSTER_NODE_TIMEOUT:-15000}"
+# How often a node pings each peer. The default is half the node timeout, and
+# after CLUSTER FAILOVER it took up to 19s until every node knew the new roles.
+# With 1s the tests that fail over do not have to wait that long. This is a
+# debug setting of Redis itself; it does not change when a node counts as down.
+CLUSTER_PING_INTERVAL="${CLUSTER_PING_INTERVAL:-1000}"
 
 now() {
   date +%s
@@ -232,6 +237,7 @@ start_nodes() {
       --dir "$DATA_DIR/$port" \
       --cluster-config-file "nodes-$port.conf" \
       --cluster-node-timeout "$CLUSTER_NODE_TIMEOUT" \
+      --cluster-ping-interval "$CLUSTER_PING_INTERVAL" \
       --cluster-announce-ip 127.0.0.1 \
       --cluster-announce-port "$port" \
       --appendonly no \

@@ -16,6 +16,8 @@ export class RedisCommandError extends Error {
    * logging and assertions. Read it through {@link errorReplyBody}.
    */
   readonly messageBytes?: Buffer
+  /** The connection is closed once this is written (`CLIENT_CLOSE_AFTER_REPLY`). */
+  closesConnection = false
 
   constructor(
     message: string | Buffer,
@@ -960,6 +962,15 @@ export const errors = Object.freeze({
   /** The reply of a blocked command that CLIENT UNBLOCK ... ERROR ended. */
   clientUnblocked: () =>
     new RedisCommandError('client unblocked via CLIENT UNBLOCK', 'UNBLOCKED'),
+  /** The reply of a blocked command whose server became a replica. */
+  instanceStateChanged: () => {
+    const error = new RedisCommandError(
+      'force unblock from blocking operation, instance state changed (master -> replica?)',
+      'UNBLOCKED',
+    )
+    error.closesConnection = true
+    return error
+  },
   /** A write sent to a replica (`shared.roslaveerr`). */
   readOnlyReplica: () =>
     new RedisCommandError(

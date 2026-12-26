@@ -179,6 +179,7 @@ export const xreadCommand = defineCommand({
         timeoutMs,
         key => serveReadyStream(key, resolved, count, ctx),
         timedOut,
+        true,
       )
     }
 
@@ -188,6 +189,7 @@ export const xreadCommand = defineCommand({
       ctx,
       {
         keys,
+        reads: true,
         type: 'stream',
         wakesOn: signalsReadyStream,
         timeoutMs,

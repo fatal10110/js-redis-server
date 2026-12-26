@@ -104,6 +104,23 @@ export type EnableDebugCommand = 'no' | 'local' | 'yes'
 /** A replica of a cluster master, and its own state. */
 export type ServerReplica = { node: RedisClusterNode; state: RedisServerState }
 
+/** The link of a cluster node to the master it follows, if it does. */
+export interface ReplicationLink {
+  /**
+   * Apply every change of `master` from now on, in place of the one followed
+   * so far. `resumed`: it has the data of `master` already, so copies nothing.
+   */
+  follow(master: RedisServerState, resumed: boolean): void
+  /** Apply the changes that are on their way (`replicaUpdateDelayMs`) now. */
+  catchUp(): void
+  /** Follow no master any more; changes on their way are lost. */
+  stop(): void
+  /** Pause: the node closes. */
+  close(): void
+  /** Undo {@link close}: copy the master's data, then follow it again. */
+  reopen(): void
+}
+
 /** CLUSTER INFO's `cluster_state` and `cluster_size`. */
 type ClusterState = {
   ok: boolean
@@ -180,11 +197,8 @@ export class RedisServerState {
   readonly slotMigrations: SlotMigrations
   /** What INFO counts, until CONFIG RESETSTAT. */
   readonly stats: ServerStats
-  /**
-   * On a cluster replica, set by whoever links it to its master: how to end
-   * that for good, and to have its own changes move its replication offset.
-   */
-  following?: { stop(): void; countOwnChanges(): void }
+  /** Set on every cluster node, by whoever built the cluster. */
+  replicationLink?: ReplicationLink
   /** CLIENT TRACKING: the keys tracking clients read, and their modes. */
   readonly clientTracking = new ClientTrackingTable(() =>
     this.getConnectedClients(),
@@ -402,11 +416,25 @@ export class RedisServerState {
   }
 
   private findShardPeers(): void {
-    const masterIdOf = (server: RedisServerState) =>
-      server.clusterNode?.masterId ?? server.clusterNodeId
-    this.shardPeers = this.clusterPeers.filter(
-      peer => masterIdOf(peer) === masterIdOf(this),
-    )
+    const { clusterNodeId: id, clusterTopology: topology } = this
+    this.shardPeers =
+      id === undefined
+        ? []
+        : topology.shardNodes(id).flatMap(node => {
+            const state = this.clusterNodeState(node.id)
+            return state && state !== this ? [state] : []
+          })
+  }
+
+  /** The shards have changed: every node looks for its peers again. */
+  private regroupShards(): void {
+    for (const state of this.clusterNodeStates.values()) state.findShardPeers()
+  }
+
+  /** The master a cluster replica follows; undefined on any other server. */
+  get master(): RedisServerState | undefined {
+    const masterId = this.clusterNode?.masterId
+    return masterId === undefined ? undefined : this.clusterNodeState(masterId)
   }
 
   /**
@@ -424,33 +452,61 @@ export class RedisServerState {
       return false
     }
 
-    const { following } = this
-    this.following = undefined
-    following?.stop()
-    const master =
-      node.masterId === undefined
-        ? undefined
-        : this.clusterNodeStates.get(node.masterId)
-    if (master) {
-      master.replication.keepsBacklog = true
-      this.replication.startOwnHistory(master.replication.id)
-    }
-    this.clusterTopology.promoteReplica(node.id)
-    for (const state of this.clusterNodeStates.values()) {
-      state.findShardPeers()
-    }
-
+    this.replicationLink?.stop()
+    // Still a replica, so its replication offset stays where it is.
     this.flushAllDatabases()
     this.functionRegistry.replaceAll([])
-    for (const database of this.databases) {
-      database.becomeMaster()
-    }
-    following?.countOwnChanges()
-    this.activeExpiryIntervalMs = undefined
-    if (!this.closed) {
-      this.startActiveExpiry(this.activeExpiryIntervalMs)
-    }
+    this.clusterTopology.promoteReplica(node.id)
+    this.regroupShards()
+    this.startAsMaster()
     return true
+  }
+
+  /**
+   * A cluster replica takes the place of its master, with its slots and the
+   * data it has (`clusterFailoverReplaceYourMaster`). The former master and its
+   * other replicas are left to the caller: see {@link follow}.
+   */
+  takeOver(): void {
+    const node = this.clusterNode
+    if (node?.role !== 'replica') return
+    this.replicationLink?.stop()
+    this.clusterTopology.takeOver(node.id)
+    this.regroupShards()
+    this.startAsMaster()
+  }
+
+  /** From here on it has a history of its own, and expires its own keys. */
+  private startAsMaster(): void {
+    this.replication.startOwnHistory()
+    for (const database of this.databases) database.becomeMaster()
+    this.activeExpiryIntervalMs = undefined
+    if (!this.closed) this.startActiveExpiry(this.activeExpiryIntervalMs)
+  }
+
+  /**
+   * A cluster node, a replica or a master without slots, becomes a replica of
+   * `master` (`clusterSetMaster`). It gets a copy of the data, unless it can go
+   * on from where it is, and so do the replicas it has itself.
+   */
+  follow(master: RedisServerState): void {
+    if (this.clusterNodeId === undefined || !master.clusterNodeId) return
+    const resumed = this.replication.canResumeFrom(master.replication)
+    this.replicationLink?.stop()
+    this.clusterTopology.follow(this.clusterNodeId, master.clusterNodeId)
+    this.regroupShards()
+
+    for (const database of this.databases) database.becomeReplica()
+    this.activeExpiryIntervalMs = false
+    this.stopActiveExpiry()
+    this.replication.join(master.replication, resumed)
+    // One flush signal for the whole server, as in FLUSHALL.
+    this.clientTracking.coalesceFlush(undefined, false, () => {
+      this.replicationLink?.follow(master, resumed)
+    })
+    if (!resumed) {
+      for (const { state } of this.replicas) state.follow(this)
+    }
   }
 
   /** This server in its cluster's topology; undefined on a standalone one. */
@@ -461,8 +517,8 @@ export class RedisServerState {
   }
 
   /**
-   * This server's role in its cluster, read live: CLUSTER REPLICATE NO ONE
-   * changes it. A standalone server is a master.
+   * This server's role in its cluster, read live: CLUSTER FAILOVER and
+   * REPLICATE change it. A standalone server is a master.
    */
   get nodeRole(): RedisClusterNodeRole {
     return this.clusterNode?.role ?? 'master'
@@ -819,10 +875,7 @@ export class RedisServerState {
     this.stopSweeping?.()
     // Lifts a CLIENT PAUSE so its timer cannot keep the process alive.
     this.clientPause.unpause()
-    if (this.activeExpiryTimer) {
-      clearTimeout(this.activeExpiryTimer)
-      this.activeExpiryTimer = null
-    }
+    this.stopActiveExpiry()
     // Frees the engine's WASM heap. dispose() swallows the engine's own
     // errors; the guard keeps any other from breaking close().
     for (const slot of Object.values(this.luaRuntimes)) {
@@ -856,11 +909,11 @@ export class RedisServerState {
   }
 
   /**
-   * Undo {@link close}: re-arm active expiry with the interval the state was
-   * built with. Data, scripts and functions survived the close, and the Lua
-   * runtime is rebuilt on first use, so nothing else needs restoring. A no-op
-   * on an open state. Used when a client facade that owns the state is
-   * re-opened by `connect()`, and by a server that listens again.
+   * Undo {@link close}: re-arm active expiry, except on a replica. Data,
+   * scripts and functions survived the close, and the Lua runtime is rebuilt on
+   * first use, so nothing else needs restoring. A no-op on an open state. Used
+   * when a client facade that owns the state is re-opened by `connect()`, and
+   * by a server that listens again.
    */
   reopen(): void {
     if (!this.closed) {
@@ -889,12 +942,17 @@ export class RedisServerState {
     this.scheduleActiveExpiry(resolvedIntervalMs)
   }
 
+  private stopActiveExpiry(): void {
+    if (this.activeExpiryTimer) {
+      clearTimeout(this.activeExpiryTimer)
+      this.activeExpiryTimer = null
+    }
+  }
+
   private scheduleActiveExpiry(intervalMs: number): void {
     // A tick still in flight across a close() + reopen() reschedules itself
     // too; keep only one timer either way.
-    if (this.activeExpiryTimer) {
-      clearTimeout(this.activeExpiryTimer)
-    }
+    this.stopActiveExpiry()
     const timer = setTimeout(() => {
       this.activeExpiryTimer = null
       void this.runActiveExpiryTick(intervalMs)
@@ -910,7 +968,7 @@ export class RedisServerState {
     } catch {
       // Active expiry is best-effort; command reads still lazily expire keys.
     } finally {
-      if (!this.closed) {
+      if (!this.closed && this.activeExpiryIntervalMs !== false) {
         this.scheduleActiveExpiry(intervalMs)
       }
     }

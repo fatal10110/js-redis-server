@@ -14,6 +14,7 @@ import {
   type RedisMutationEvent,
   type RedisScriptCache,
   type RedisServerStateOptions,
+  type ReplicationLink,
   type ReplicationState,
   type ScriptCacheChange,
   type Unsubscribe,
@@ -84,8 +85,8 @@ export type ClusterNodePipeline = {
 
 /**
  * The TCP-free product of {@link buildClusterNodes}: the shared topology, every
- * node pipeline, and the replication links wiring replicas to their masters
- * (a `Backend` closes them, else the caller does).
+ * node pipeline, and the replication link of each node, which only a replica's
+ * uses (a `Backend` closes them, else the caller does).
  */
 export type ClusterNodes = {
   topology: RedisClusterTopology
@@ -250,14 +251,6 @@ function validateOptions(options: RedisClusterOptions): void {
   }
 }
 
-export type ReplicationLink = {
-  close(): void
-  /** Undo {@link close}: resync the replica, then follow its master again. */
-  reopen(): void
-  /** Close for good: {@link reopen} does nothing any more. */
-  detach(): void
-}
-
 function createClusterNodeStates(
   nodes: readonly RedisClusterNode[],
   topology: RedisClusterTopology,
@@ -282,7 +275,6 @@ function createClusterNodeStates(
   >,
 ): Map<string, RedisServerState> {
   const states = new Map<string, RedisServerState>()
-  const followedMasters = new Set<RedisServerState>()
 
   for (const node of nodes) {
     states.set(
@@ -304,6 +296,12 @@ function createClusterNodeStates(
     )
   }
 
+  for (const state of states.values()) {
+    // Ahead of any link, so a change is counted before it is sent.
+    countReplicatedChanges(state)
+    state.replicationLink = new NodeReplicationLink(state, replicaUpdateDelayMs)
+    replicationLinks.push(state.replicationLink)
+  }
   for (const node of nodes) {
     if (node.role !== 'replica') {
       continue
@@ -314,37 +312,32 @@ function createClusterNodeStates(
     if (!master || !replica) {
       throw new Error(`Replica ${node.id} references missing master state`)
     }
-
-    // Ahead of the first link, so a change is counted before it is sent.
-    if (!followedMasters.has(master)) {
-      followedMasters.add(master)
-      countReplicatedChanges(master)
-    }
-    const links = createReplicationLinks(master, replica, replicaUpdateDelayMs)
-    replicationLinks.push(...links)
-    // For CLUSTER REPLICATE NO ONE.
-    replica.following = {
-      stop: () => links.forEach(link => link.detach()),
-      countOwnChanges: () => countReplicatedChanges(replica),
-    }
+    replica.replication.join(master.replication, false)
+    replica.replicationLink?.follow(master, false)
   }
 
   RedisServerState.connectClusterNodes(states)
   return states
 }
 
-/** Moves a master's replication offset with each change its replicas get. */
-function countReplicatedChanges(master: RedisServerState): void {
-  const { replication } = master
-  const count = () => replication.moveTo(replication.offset + 1)
-  for (const database of master.databases) {
+/**
+ * Moves a node's replication offset with each change its replicas get, as long
+ * as it is a master that has, or had, any.
+ */
+function countReplicatedChanges(node: RedisServerState): void {
+  const { replication } = node
+  const count = () => {
+    if (node.nodeRole !== 'master' || !replication.keepsBacklog) return
+    replication.moveTo(replication.offset + 1)
+  }
+  for (const database of node.databases) {
     database.subscribe(event => {
       if (isPropagated(event)) count()
     })
   }
-  master.functionRegistry.subscribe(count)
-  if (!master.profile.has('script.load-stays-on-node')) {
-    master.scriptCache.subscribe(count)
+  node.functionRegistry.subscribe(count)
+  if (!node.profile.has('script.load-stays-on-node')) {
+    node.scriptCache.subscribe(count)
   }
 }
 
@@ -359,11 +352,48 @@ function isPropagated(event: RedisMutationEvent): boolean {
   )
 }
 
-function createReplicationLinks(
+/** {@link ReplicationLink}, one stream for each part of the state. */
+class NodeReplicationLink implements ReplicationLink {
+  private streams: ReplicationStream[] = []
+  private closed = false
+
+  constructor(
+    private readonly replica: RedisServerState,
+    private readonly delayMs: number,
+  ) {}
+
+  follow(master: RedisServerState, resumed: boolean): void {
+    this.stop()
+    this.streams = createReplicationStreams(master, this.replica, this.delayMs)
+    if (this.closed) return
+    for (const stream of this.streams) stream.open(resumed)
+  }
+
+  catchUp(): void {
+    for (const stream of this.streams) stream.catchUp()
+  }
+
+  stop(): void {
+    for (const stream of this.streams) stream.close()
+    this.streams = []
+  }
+
+  close(): void {
+    this.closed = true
+    for (const stream of this.streams) stream.close()
+  }
+
+  reopen(): void {
+    this.closed = false
+    for (const stream of this.streams) stream.open()
+  }
+}
+
+function createReplicationStreams(
   master: RedisServerState,
   replica: RedisServerState,
   delayMs: number,
-): ReplicationLink[] {
+): ReplicationStream[] {
   const functions = master.functionRegistry
   const offsets = { master: master.replication, replica: replica.replication }
   const context: ReplicaContext = {
@@ -373,7 +403,7 @@ function createReplicationLinks(
   return [
     ...master.databases.map((masterDb, index) => {
       const replicaDb = replica.getDatabase(index)
-      return new StateReplicationLink<RedisMutationEvent>(
+      return new StateStream<RedisMutationEvent>(
         () => syncDatabase(master, replica, index),
         listener => masterDb.subscribe(listener),
         event => {
@@ -387,7 +417,7 @@ function createReplicationLinks(
       )
     }),
     // FUNCTION LOAD / DELETE / RESTORE / FLUSH replicate like any write.
-    new StateReplicationLink<{ libraries: RedisFunctionLibrary[] }>(
+    new StateStream<{ libraries: RedisFunctionLibrary[] }>(
       () => replica.functionRegistry.replaceAll(functions.list()),
       listener =>
         functions.subscribe(() => listener({ libraries: functions.list() })),
@@ -398,7 +428,7 @@ function createReplicationLinks(
     ...(master.profile.has('script.load-stays-on-node')
       ? []
       : [
-          createScriptLink(
+          createScriptStream(
             master.scriptCache,
             replica.scriptCache,
             delayMs,
@@ -413,13 +443,13 @@ function createReplicationLinks(
  * not), and a resync brings every script of the master, next to those the
  * replica has (redis@6.2.14 rdb.c:1304, 2543).
  */
-function createScriptLink(
+function createScriptStream(
   master: RedisScriptCache,
   replica: RedisScriptCache,
   delayMs: number,
   offsets: ReplicationOffsets,
-): ReplicationLink {
-  return new StateReplicationLink<ScriptCacheChange>(
+): ReplicationStream {
+  return new StateStream<ScriptCacheChange>(
     () => master.list().forEach(script => replica.load(script)),
     listener => master.subscribe(listener),
     change => {
@@ -472,11 +502,22 @@ type ReplicationOffsets = {
   readonly replica: ReplicationState
 }
 
+type ReplicationStream = {
+  /** Start, or start again after {@link close}: `resumed` copies nothing. */
+  open(resumed?: boolean): void
+  /** Apply the changes on their way now. */
+  catchUp(): void
+  close(): void
+}
+
 /** Applies every change of a master's state to a replica, `delayMs` later. */
-class StateReplicationLink<TEvent extends object> implements ReplicationLink {
+class StateStream<TEvent extends object> implements ReplicationStream {
   private unsubscribe?: Unsubscribe
-  private readonly timers = new Set<ReturnType<typeof setTimeout>>()
-  private detached = false
+  /** The changes on their way, the oldest first. */
+  private readonly pending = new Map<
+    ReturnType<typeof setTimeout>,
+    () => void
+  >()
 
   constructor(
     private readonly sync: () => void,
@@ -486,39 +527,41 @@ class StateReplicationLink<TEvent extends object> implements ReplicationLink {
     private readonly apply: (event: TEvent) => void,
     private readonly delayMs: number,
     private readonly offsets: ReplicationOffsets,
-  ) {
-    this.reopen()
-  }
+  ) {}
 
-  reopen(): void {
-    if (this.unsubscribe || this.detached) {
+  open(resumed = false): void {
+    if (this.unsubscribe) {
       return
     }
-    this.sync()
+    if (!resumed) this.sync()
     this.offsets.replica.moveTo(this.offsets.master.offset)
     this.unsubscribe = this.subscribe(event => this.replicate(event))
   }
 
-  detach(): void {
-    this.detached = true
-    this.close()
+  catchUp(): void {
+    for (const [timer, apply] of this.pending) {
+      clearTimeout(timer)
+      this.pending.delete(timer)
+      apply()
+    }
   }
 
   close(): void {
     this.unsubscribe?.()
     this.unsubscribe = undefined
-    for (const timer of this.timers) {
+    for (const timer of this.pending.keys()) {
       clearTimeout(timer)
     }
-    this.timers.clear()
+    this.pending.clear()
   }
 
   private replicate(event: TEvent): void {
     const { master, replica } = this.offsets
     const { offset } = master
     if (this.delayMs === 0) {
-      this.apply(event)
+      // The offset first: a replica of this one goes by it as it hears.
       replica.moveTo(offset)
+      this.apply(event)
       return
     }
 
@@ -526,11 +569,15 @@ class StateReplicationLink<TEvent extends object> implements ReplicationLink {
     // so the replica later applies this write's value rather than the key's
     // state by then.
     const snapshot = { ...event }
-    const timer = setTimeout(() => {
-      this.timers.delete(timer)
+    const apply = () => {
+      // Other streams may be further on.
+      replica.moveTo(Math.max(offset, replica.offset))
       this.apply(snapshot)
-      replica.moveTo(offset)
+    }
+    const timer = setTimeout(() => {
+      this.pending.delete(timer)
+      apply()
     }, this.delayMs)
-    this.timers.add(timer)
+    this.pending.set(timer, apply)
   }
 }

@@ -331,6 +331,12 @@ export type FeatureId =
   | 'client.unauthenticated-output-limit'
   | 'client.unauthenticated-output-limit-first-login'
   | 'client.reply-buffer-shrinks'
+  | 'cluster.replicate-same-master-noop'
+  | 'cluster.follower-drops-shard-channels'
+  | 'cluster.slotless-master-failover'
+  | 'cluster.no-sub-replicas'
+  | 'cluster.failover-many-options'
+  | 'cluster.new-replica-redirects-blocked'
 
 export interface CompatibilityProfile {
   readonly flavor: RedisFlavor

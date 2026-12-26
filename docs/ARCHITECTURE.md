@@ -798,7 +798,7 @@ server type.
 **Rules a change must respect**
 
 - Get the node and its role from `ctx.server.clusterNode` and `ctx.server.nodeRole`.
-  Do not store them, because `CLUSTER REPLICATE NO ONE` changes the role.
+  Do not store them, because `CLUSTER FAILOVER` and `REPLICATE` change the role.
 - The executor is shared, so nothing about one node may live on it or on a policy
   option.
 - Put cluster restrictions of a command in `capabilities.clusterMode` on its
@@ -810,6 +810,9 @@ server type.
   Valkey 9.0, whose clusters can have several databases. `SWAPDB` is always refused.
 - Replicas follow the mutation events of their master. `replicaUpdateDelayMs` delays
   them. Function libraries replicate too. Scripts replicate only on 6.2.
+- Every node has a `ReplicationLink`, a master too, because a failover makes it a
+  replica. `takeOver()` and `follow()` of `RedisServerState` change the roles, and
+  [`cluster-failover.ts`](../src/commands/cluster-failover.ts) decides when.
 - `PUBLISH` reaches the other nodes, and each delivers it in a turn of its own.
 
 ## Backend

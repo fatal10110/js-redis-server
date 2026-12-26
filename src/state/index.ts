@@ -75,6 +75,7 @@ export type {
   EnableDebugCommand,
   RedisServerStateOptions,
   ServerListener,
+  ReplicationLink,
   ServerReplica,
 } from './server-state'
 export { RedisServerState } from './server-state'

@@ -85,15 +85,18 @@ export class RedisClusterTopology {
   /** The cluster's `currentEpoch`, the greatest epoch seen so far. */
   private latestEpoch = 0
 
-  /** Each shard's id, by its master's node id: random, made when asked for. */
-  private readonly shardIds = new Map<string, string>()
+  private shardList: Shard[] = []
 
   constructor(public readonly nodes: readonly RedisClusterNode[] = []) {
     validateTopology(nodes)
     for (const node of nodes) {
       if (node.role === 'master') {
         this.configEpochs.set(node.id, ++this.latestEpoch)
+        this.shardList.push({ nodeIds: [node.id] })
       }
+    }
+    for (const node of nodes) {
+      if (node.masterId !== undefined) this.joinShard(node.id, node.masterId)
     }
   }
 
@@ -127,19 +130,51 @@ export class RedisClusterTopology {
     return true
   }
 
+  /** Gives a node an epoch greater than any other, as a won election does. */
+  startEpoch(nodeId: string): void {
+    this.configEpochs.set(nodeId, ++this.latestEpoch)
+  }
+
   /**
-   * The shard id a node reports (`CLUSTER MYSHARDID`): its own on a master, its
-   * master's on a replica. A promoted replica gets a new one
-   * (valkey@9.0.0 cluster_legacy.c:7712).
+   * The id of a node's shard (`CLUSTER MYSHARDID`): random, made when asked for.
+   * A failover keeps it.
    */
   shardId(nodeId: string): string {
-    const masterId = this.getNode(nodeId)?.masterId ?? nodeId
-    let id = this.shardIds.get(masterId)
-    if (id === undefined) {
-      id = randomHexId()
-      this.shardIds.set(masterId, id)
+    const shard = this.shardOf(nodeId)
+    shard.id ??= randomHexId()
+    return shard.id
+  }
+
+  /** The nodes of each shard, in the order they joined it. */
+  get shards(): RedisClusterNode[][] {
+    return this.shardList.map(shard => this.nodesOf(shard))
+  }
+
+  /** The nodes of a node's shard, itself included. */
+  shardNodes(nodeId: string): RedisClusterNode[] {
+    return this.nodesOf(this.shardOf(nodeId))
+  }
+
+  private nodesOf({ nodeIds }: Shard): RedisClusterNode[] {
+    return nodeIds.flatMap(id => this.getNode(id) ?? [])
+  }
+
+  private shardOf(nodeId: string): Shard {
+    const shard = this.shardList.find(({ nodeIds }) => nodeIds.includes(nodeId))
+    if (!shard) throw new Error(`Cluster node ${nodeId} has no shard`)
+    return shard
+  }
+
+  /** Moves a node to the shard of `otherId`, or to a new one of its own. */
+  private joinShard(nodeId: string, otherId?: string): void {
+    const target: Shard = otherId ? this.shardOf(otherId) : { nodeIds: [] }
+    if (target.nodeIds.includes(nodeId)) return
+    for (const shard of this.shardList) {
+      shard.nodeIds = shard.nodeIds.filter(id => id !== nodeId)
     }
-    return id
+    target.nodeIds.push(nodeId)
+    if (!otherId) this.shardList.push(target)
+    this.shardList = this.shardList.filter(({ nodeIds }) => nodeIds.length > 0)
   }
 
   calculateSlot(key: Buffer): number {
@@ -304,6 +339,7 @@ export class RedisClusterTopology {
     delete node.masterId
     // Not emptied in place: the array may be its former master's.
     node.slots = []
+    this.joinShard(nodeId)
 
     const rival = this.nodes.find(
       other =>
@@ -314,6 +350,67 @@ export class RedisClusterTopology {
     if (rival) {
       const mover = rival.id < node.id ? rival : node
       this.configEpochs.set(mover.id, ++this.latestEpoch)
+    }
+  }
+
+  /**
+   * A replica takes the place of its master (`clusterFailoverReplaceYourMaster`,
+   * redis@7.2.4 cluster.c:4145): the master of the shard, with its slots. The
+   * former one is left a master without slots, until it {@link follow}s. The
+   * new master's epoch is the caller's to give.
+   */
+  takeOver(nodeId: string): void {
+    const node = this.getNode(nodeId)
+    const former = this.getNode(node?.masterId ?? '')
+    if (node?.role !== 'replica' || !former) {
+      throw new Error(`Cannot take over with ${nodeId}: not a replica`)
+    }
+    node.role = 'master'
+    delete node.masterId
+    node.slots = []
+    if (former.role === 'master') {
+      // Replicas share the array of their master.
+      node.slots = former.slots
+      former.slots = []
+    }
+  }
+
+  /**
+   * Makes a node, a replica or a master without slots, a replica of `masterId`,
+   * in its shard (`clusterSetMaster`). It closes the slots it has open.
+   */
+  follow(nodeId: string, masterId: string): void {
+    const node = this.getNode(nodeId)
+    const master = this.getNode(masterId)
+    if (!node || !master || node === master) {
+      throw new Error(`${nodeId} cannot follow ${masterId}`)
+    }
+    if (node.role === 'master' && node.slots.length > 0) {
+      throw new Error(`${nodeId} has slots, so it cannot follow ${masterId}`)
+    }
+    node.role = 'replica'
+    node.masterId = masterId
+    node.slots = master.slots
+    this.migratingSlots.delete(nodeId)
+    this.importingSlots.delete(nodeId)
+    this.joinShard(nodeId, masterId)
+  }
+
+  /**
+   * The slots `fromId` has open are `toId`'s from now on, and those the other
+   * nodes have open to or from it are to or from `toId`: Valkey 8.0 keeps a
+   * resharding going across a failover (valkey@8.0.0 cluster_legacy.c:2510-2578).
+   */
+  handOpenSlotsOver(fromId: string, toId: string): void {
+    for (const table of [this.migratingSlots, this.importingSlots]) {
+      const open = table.get(fromId)
+      table.delete(fromId)
+      if (open) table.set(toId, open)
+      for (const slots of table.values()) {
+        for (const [slot, otherId] of slots) {
+          if (otherId === fromId) slots.set(slot, toId)
+        }
+      }
     }
   }
 
@@ -342,6 +439,9 @@ export class RedisClusterTopology {
       : false
   }
 }
+
+/** The nodes that hold the same slots: a master and its replicas. */
+type Shard = { id?: string; nodeIds: string[] }
 
 /** A slot this node has open for resharding (`CLUSTER SETSLOT`). */
 export type RedisClusterOpenSlot = {

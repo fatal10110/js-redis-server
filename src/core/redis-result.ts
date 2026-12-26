@@ -105,6 +105,9 @@ export class RedisResult {
    * raw client bytes.
    */
   static fromError(error: RedisCommandError): RedisResult {
-    return new RedisResult(RedisValue.error(errorReplyBody(error), error.code))
+    return new RedisResult(
+      RedisValue.error(errorReplyBody(error), error.code),
+      error.closesConnection ? { close: true } : undefined,
+    )
   }
 }

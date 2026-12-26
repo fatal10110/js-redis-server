@@ -82,6 +82,24 @@ export function dropLostKeysAfterThisCommand(
   })
 }
 
+/**
+ * Run `work` under the turns of two nodes. Always taken in the same order, so
+ * two such calls cannot wait for each other. Never call it, or wait for it,
+ * while holding a turn; the nodes may have changed by the time `work` runs.
+ */
+export async function runInBothTurns(
+  one: RedisServerState,
+  other: RedisServerState,
+  work: () => void,
+): Promise<void> {
+  const { nodes } = one.clusterTopology
+  const order = (server: RedisServerState) =>
+    nodes.findIndex(node => node.id === server.clusterNode?.id)
+  const [first, second] =
+    order(one) < order(other) ? [one, other] : [other, one]
+  await first.runInTurn(() => second.runInTurn(work))
+}
+
 function dropLostKeys(owner: RedisServerState, slot: number): void {
   const signalled = owner.profile.has('cluster.lost-keys-signalled')
   // Ahead of the keys, whose deletion would answer an XREADGROUP.
