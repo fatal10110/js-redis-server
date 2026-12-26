@@ -505,6 +505,16 @@ const CONFIG_PARAMS: readonly ConfigParam[] = [
     defaultValue: '5000',
     kind: intKind(0n, INT64_MAX),
   },
+  // The databases of a cluster node. A standalone server only reports it.
+  {
+    name: 'cluster-databases',
+    defaultValue: '1',
+    kind: intKind(1n, INT_MAX),
+    immutable: true,
+    since: 'cluster.multi-db',
+    current: server =>
+      server.clusterEnabled ? String(server.databases.length) : '1',
+  },
   {
     name: 'cluster-enabled',
     defaultValue: 'no',
@@ -534,6 +544,14 @@ const CONFIG_PARAMS: readonly ConfigParam[] = [
     defaultValue: '16',
     kind: intKind(1n, INT_MAX),
     immutable: true,
+    // From 7.2 a cluster node sets it to 1 at startup. Valkey 9.0 keeps it and
+    // counts the node's databases in `cluster-databases`.
+    current: ({ clusterEnabled, profile }) =>
+      clusterEnabled &&
+      profile.has('cluster.ignores-databases') &&
+      !profile.has('cluster.multi-db')
+        ? '1'
+        : '16',
   },
   {
     name: 'enable-debug-command',
