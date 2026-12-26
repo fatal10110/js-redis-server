@@ -551,7 +551,8 @@ rows. The other listeners receive every event.
   `INCRBYFLOAT` as `SET`. The event then carries `replicaEvents`.
 - Tracking invalidations go out before or after the notification, depending on the
   command and version. [`signal-order.ts`](../src/state/signal-order.ts) has the
-  list.
+  list. Those of a client's own write go out after its reply, before the clients
+  it unblocked are served.
 - `SET ... EX` announces `set` and then `expire`. `GETEX` announces only `expire`.
 - From Valkey 8.0, `SET` with a deadline in the past writes nothing and deletes the
   key. From Valkey 8.1 such a deletion is announced as `expired`
