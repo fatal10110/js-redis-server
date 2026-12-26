@@ -541,6 +541,8 @@ the text is `Can't execute 'config|get': only (P|S)SUBSCRIBE / ...`. On
 | `SELECT` of a database other than 0 | never | 9.0 | `SELECT is not allowed in cluster mode` |
 | `CLUSTER LINKS` | 7.0+ | all | unknown subcommand |
 | `CLUSTER SHARDS` | 7.0+ | all | unknown subcommand |
+| `CLUSTER ADDSLOTSRANGE`, `DELSLOTSRANGE` | 7.0+ | all | unknown subcommand |
+| `CLUSTER ADDSLOTS`, `DELSLOTS` read all slots before they check them | 7.0+ | all | one slot after the other |
 | `CLUSTER MYSHARDID` | 7.2+ | all | unknown subcommand |
 | `CLUSTER SLOT-STATS` | never | all | unknown subcommand |
 | `CLUSTER FLUSHSLOT` | never | 9.0 | unknown subcommand |

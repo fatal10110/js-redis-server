@@ -360,7 +360,7 @@ flowchart TD
     CP -->|"keys in two or more slots"| XS["-CROSSSLOT"]
     CP -->|"slot owned by this node"| OK2[run the command]
     CP -->|"slot owned by another master"| MV["-MOVED slot host:port"]
-    CP -->|"slot not assigned"| DN["-CLUSTERDOWN"]
+    CP -->|"slot not assigned,<br/>or the cluster is down"| DN["-CLUSTERDOWN"]
     CP -->|"slot MIGRATING here,<br/>keys missing"| ASK["-ASK slot host:port<br/>or -TRYAGAIN"]
     CP -->|"slot IMPORTING here,<br/>after ASKING"| OK3[run the command]
 
@@ -416,6 +416,11 @@ flowchart TD
 - That code is in
   [`cluster-slot-owner.ts`](../src/commands/cluster-slot-owner.ts). Each other node
   does its part in a turn of its own, after the command.
+- `CLUSTER ADDSLOTS`, `DELSLOTS` and `FLUSHSLOTS` are in
+  [`cluster-slot-assignment.ts`](../src/commands/cluster-slot-assignment.ts). They
+  change the owner for every node at once too. A node reads whether the cluster is up
+  from `RedisServerState.clusterState`. For the node asked, it stays as it was until
+  the command, or the `EXEC` or script around it, is over.
 - `CLUSTER MIGRATESLOTS` (Valkey 9.0) is in
   [`cluster-slot-migration.ts`](../src/commands/cluster-slot-migration.ts). A job
   takes a turn of both nodes, always in topology order, so two nodes that trade slots

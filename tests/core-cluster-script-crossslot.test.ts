@@ -195,6 +195,7 @@ function createHarness(compatibility: ProfileName) {
     clusterNodeId: 'local',
     compatibility,
   })
+  server.requireFullCoverage = false
   const executor = createRedisCommandExecutor({
     compatibility,
   })

@@ -349,6 +349,7 @@ memory units such as `1mb`, and the error text of the profile.
 | `latency-tracking`, `latency-tracking-info-percentiles` | What `INFO latencystats` records and prints (7.0+, Valkey) |
 | `latency-monitor-threshold` | Only the text of `LATENCY DOCTOR` |
 | `availability-zone` | What `HELLO` reports (Valkey); startup value from the `availabilityZone` option |
+| `cluster-require-full-coverage` | Whether one [slot without an owner](#slots-without-an-owner) takes the cluster down |
 | `cluster-slot-stats-enabled` | Whether `CLUSTER SLOT-STATS` counts CPU and network (Valkey) |
 | `cluster-slot-migration-log-max-len` | How many finished slot migrations are kept (Valkey 9.0) |
 
@@ -1045,6 +1046,15 @@ libraries, and `FCALL` finds it in any case.
 
 - `CLUSTER SETSLOT slot IMPORTING node-id | MIGRATING node-id | NODE node-id | STABLE` - Move a slot by hand, see
   [Moving slots](#moving-slots).
+- `CLUSTER ADDSLOTS slot [slot ...]` - Give the node slots that have no owner, see
+  [Slots without an owner](#slots-without-an-owner).
+- `CLUSTER ADDSLOTSRANGE start end [start end ...]` - The same for whole ranges. _Redis 7.0+, Valkey._
+- `CLUSTER DELSLOTS slot [slot ...]` - Take slots from their owner, whichever node it is.
+- `CLUSTER DELSLOTSRANGE start end [start end ...]` - The same for whole ranges. _Redis 7.0+, Valkey._
+- `CLUSTER FLUSHSLOTS` - Take all its slots from the node, which must have no keys.
+- `CLUSTER BUMPEPOCH` - Give the node the greatest config epoch.
+- `CLUSTER SET-CONFIG-EPOCH epoch` - Always refused, as the nodes of the mock have their epochs from the start.
+- `CLUSTER SAVECONFIG` - Answers `OK`. The mock has no `nodes.conf`.
 - `CLUSTER MIGRATESLOTS SLOTSRANGE start end [start end ...] NODE node-id [SLOTSRANGE ...]` - Move slots with their keys
   to another master. _Valkey 9.0._
 - `CLUSTER GETSLOTMIGRATIONS` - The migrations of the node, newest first. _Valkey 9.0._
@@ -1074,6 +1084,20 @@ master.
 
 The ioredis and node-redis client mocks follow `ASK` like the real clients.
 
+### Slots without an owner
+
+After `DELSLOTS` or `FLUSHSLOTS` a slot has no owner until a master takes it with `ADDSLOTS` or `SETSLOT ... NODE`. As
+long as one slot has none, the whole cluster is down:
+
+- A command with a key in that slot answers `CLUSTERDOWN Hash slot not served`.
+- A command with a key in any other slot answers `CLUSTERDOWN The cluster is down`. So do blocked clients.
+- Commands without keys work, and so does shard pub/sub in slots that have an owner.
+- `CLUSTER INFO` shows `cluster_state:fail` and how many slots are assigned.
+
+With `CONFIG SET cluster-require-full-coverage no` on a node, that node goes on serving the other slots.
+
+`DELSLOTS` leaves the keys of the slot where they are. They can be read again when the same node takes the slot back.
+
 ### Databases of a cluster node
 
 Only _Valkey 9.0_ has more than one database per cluster node, with the
@@ -1093,18 +1117,24 @@ does. Exceptions:
 
 ### Not implemented: cluster
 
-The nodes of a cluster are fixed when it starts, so these are answered as unknown subcommands
+Which nodes a cluster has is fixed when it starts, so these are answered as unknown subcommands
 ([#960](https://github.com/fatal10110/js-redis-server/issues/960)):
 
-- `CLUSTER MEET`, `FORGET`, `REPLICATE node-id`, `SAVECONFIG`
-- `CLUSTER ADDSLOTS`, `ADDSLOTSRANGE`, `DELSLOTS`, `DELSLOTSRANGE`, `FLUSHSLOTS`
-- `CLUSTER BUMPEPOCH`, `SET-CONFIG-EPOCH`, `RESET`, `FAILOVER`
+- `CLUSTER MEET`, `FORGET`, `RESET`
+- `CLUSTER REPLICATE node-id`, `FAILOVER`
 - `CLUSTER SYNCSLOTS`, which only nodes send each other (_Valkey 9.0_)
 
 ### Differences from real Redis: cluster
 
 - Nodes do not talk to each other over the network. Every node knows a slot's new owner at once, and `CLUSTER LINKS`
   shows links that never change.
+- `CLUSTER DELSLOTS` and `FLUSHSLOTS` take a slot from its owner for every node. A real node only forgets the owner
+  itself. The others keep it, and tell the node again if the slot was not its own.
+- `CLUSTER ADDSLOTS` on a replica answers `OK` and changes nothing. A real replica takes the slot, but no other node
+  hears of it.
+- The cluster is up again as soon as every slot has an owner. A real master that had no slot at all waits a few seconds.
+- `CONFIG SET cluster-require-full-coverage yes` takes the cluster down at once if a slot has no owner. A real node stays
+  up until its next cluster change, such as another `DELSLOTS`.
 - `CLUSTER SETSLOT ... TIMEOUT milliseconds` (Valkey) is checked and has no effect, because slots move at once.
 - A master that gives away its last slot stays a master. A real one becomes a replica of the new owner.
 - `CLUSTER MIGRATESLOTS` replies first and then moves the keys in one step. A job is therefore `connecting`, `success`,

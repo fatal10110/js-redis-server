@@ -3142,13 +3142,10 @@ export class NodeRedisMockCluster extends CommandRunner {
   /**
    * node-redis' `cluster.getSlotRandomNode(slot)`: with `useReplicas` the
    * nodes of the slot's shard in turn, from a random one on, else its master.
+   * For a slot without an owner it is a node that answers `CLUSTERDOWN`.
    */
   getSlotRandomNode(slot: number): NodeRedisMockClusterNode {
-    const owner = this.topology.getSlotOwner(slot)
-    if (!owner) {
-      throw new Error(`No node serves slot ${slot}`)
-    }
-    const { master, replicas = [] } = this.shardOf(owner)
+    const { master, replicas = [] } = this.shardOf(this.slotOwner(slot))
     const nodes = [master, ...replicas]
     const turn =
       this.readTurns.get(master.id) ??
@@ -3779,6 +3776,7 @@ export class NodeRedisMockCluster extends CommandRunner {
     return isReadonly ? this.getSlotRandomNode(slot) : this.slotOwner(slot)
   }
 
+  /** The slot's master; without one, a node that answers `CLUSTERDOWN`. */
   private slotOwner(slot: number): RedisClusterNode {
     return this.topology.getSlotOwner(slot) ?? this.topology.nodes[0]
   }

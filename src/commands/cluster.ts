@@ -21,6 +21,13 @@ import {
 import { parseTimeoutMs } from './blocking'
 import { parseClusterSlot } from './cluster-slot'
 import {
+  bumpEpoch,
+  changeSlotRanges,
+  changeSlots,
+  flushSlots,
+  setConfigEpoch,
+} from './cluster-slot-assignment'
+import {
   dropLostKeysAfterThisCommand,
   dropShardSubscribers,
   keysInSlot,
@@ -94,20 +101,20 @@ const clusterIntrospection = {
     commandSubcommandInfo('cluster|count-failure-reports', 3),
     commandSubcommandInfo('cluster|links', 2),
     commandSubcommandInfo('cluster|help', 2),
-    // Not implemented.
     commandSubcommandInfo('cluster|addslots', -3),
     commandSubcommandInfo('cluster|addslotsrange', -4),
     commandSubcommandInfo('cluster|bumpepoch', 2),
     commandSubcommandInfo('cluster|delslots', -3),
     commandSubcommandInfo('cluster|delslotsrange', -4),
-    commandSubcommandInfo('cluster|failover', -2),
     commandSubcommandInfo('cluster|flushslots', 2),
+    commandSubcommandInfo('cluster|saveconfig', 2),
+    commandSubcommandInfo('cluster|set-config-epoch', 3),
+    // Not implemented.
+    commandSubcommandInfo('cluster|failover', -2),
     commandSubcommandInfo('cluster|forget', 3),
     commandSubcommandInfo('cluster|meet', -4),
     commandSubcommandInfo('cluster|migration', -4, REDIS_84_MIGRATION),
     commandSubcommandInfo('cluster|reset', -2),
-    commandSubcommandInfo('cluster|saveconfig', 2),
-    commandSubcommandInfo('cluster|set-config-epoch', 3),
     commandSubcommandInfo('cluster|syncslots', -3, {
       ...REDIS_84_MIGRATION,
       tips: ['nondeterministic_output'],
@@ -172,7 +179,7 @@ export const clusterCommand = defineCommand({
         return clusterNodes(ctx.server, localNodeId)
       case 'info':
         expectArgs(0)
-        return clusterInfo(topology, localNodeId, ctx.server.profile)
+        return clusterInfo(ctx.server, localNodeId)
       case 'myid':
         expectArgs(0)
         return RedisResult.create(
@@ -233,6 +240,38 @@ export const clusterCommand = defineCommand({
           )
         }
         return clusterSetSlot(args.rest, topology, localNodeId, ctx.server)
+      case 'addslots':
+        return changeSlots(args.subcommand, args.rest, 'add', ctx.server)
+      case 'delslots':
+        return changeSlots(args.subcommand, args.rest, 'delete', ctx.server)
+      case 'addslotsrange':
+        if (profile.has('cluster.slot-ranges')) {
+          return changeSlotRanges(args.subcommand, args.rest, 'add', ctx.server)
+        }
+        break
+      case 'delslotsrange':
+        if (profile.has('cluster.slot-ranges')) {
+          return changeSlotRanges(
+            args.subcommand,
+            args.rest,
+            'delete',
+            ctx.server,
+          )
+        }
+        break
+      case 'flushslots':
+        expectArgs(0)
+        return flushSlots(ctx.server)
+      case 'bumpepoch':
+        expectArgs(0)
+        return bumpEpoch(topology, localNodeId)
+      case 'set-config-epoch':
+        expectArgs(1)
+        return setConfigEpoch(args.rest[0], topology)
+      case 'saveconfig':
+        // Writes nodes.conf, a file the mock does not have.
+        expectArgs(0)
+        return RedisResult.ok()
       case 'slot-stats':
         if (ctx.server.profile.has('cluster.slot-stats')) {
           return clusterSlotStats(args.subcommand, args.rest, ctx.server)
@@ -462,13 +501,14 @@ function clusterSetSlot(
     if (!holdsKeys) {
       topology.setMigrating(localNodeId, slot, null)
     }
+    server.keepClusterState()
     topology.assignSlot(slot, target.id)
     resetSlotStats(server, slot, owner?.id !== target.id)
     if (owner && owner.id !== target.id) {
       if (profile.has('cluster.moved-slot-closes')) {
         topology.setMigrating(owner.id, slot, null)
       }
-      dropShardSubscribers(server, slot, owner.id)
+      dropShardSubscribers(server, [slot], owner.id)
       dropLostKeysAfterThisCommand(server, slot, owner.id)
     }
     if (target.id === localNodeId) {
@@ -809,22 +849,19 @@ function formatNodeLine(
 }
 
 function clusterInfo(
-  topology: RedisClusterTopology,
+  { clusterState, clusterTopology: topology, profile }: RedisServerState,
   localNodeId: string,
-  profile: CompatibilityProfile,
 ): RedisResult {
-  const masterList = masters(topology)
   const knownNodes = topology.nodes.length
-  // The masters that serve a slot (`clusterUpdateState`).
-  const size = masterList.filter(({ slots }) => slots.length > 0).length
+  const assigned = topology.assignedSlotCount
   const myEpoch = topology.configEpoch(topology.getNode(localNodeId))
 
   // Real CLUSTER INFO has no cluster_enabled line (INFO's cluster section
   // does).
   const lines = [
-    'cluster_state:ok',
-    `cluster_slots_assigned:${REDIS_CLUSTER_SLOT_COUNT}`,
-    `cluster_slots_ok:${REDIS_CLUSTER_SLOT_COUNT}`,
+    `cluster_state:${clusterState.ok ? 'ok' : 'fail'}`,
+    `cluster_slots_assigned:${assigned}`,
+    `cluster_slots_ok:${assigned}`,
     'cluster_slots_pfail:0',
     'cluster_slots_fail:0',
     ...(profile.has('cluster.info-node-fail-counts')
@@ -836,7 +873,7 @@ function clusterInfo(
         ]
       : []),
     `cluster_known_nodes:${knownNodes}`,
-    `cluster_size:${size}`,
+    `cluster_size:${clusterState.size}`,
     `cluster_current_epoch:${topology.currentEpoch}`,
     `cluster_my_epoch:${myEpoch}`,
     'cluster_stats_messages_sent:0',

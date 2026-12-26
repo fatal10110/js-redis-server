@@ -289,7 +289,7 @@ function runJob(
   for (const slot of slots) {
     topology.assignSlot(slot, nodes.target)
     resetSlotStats(source, slot, true)
-    dropShardSubscribers(source, slot, nodes.source)
+    dropShardSubscribers(source, [slot], nodes.source)
   }
   // Ahead of the keys, whose deletion would answer an XREADGROUP.
   redirectBlockedClients(source)
