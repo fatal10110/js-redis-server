@@ -598,6 +598,15 @@ export class RedisDatabase {
   }
 
   /**
+   * {@link delete}, of a key past its deadline but still stored too: its
+   * removal is a deletion like any other, not an expiry.
+   */
+  deleteStored(key: Buffer): void {
+    const entry = this.entries.get(keyId(key))
+    if (entry) this.removeEntry(entry, 'delete')
+  }
+
+  /**
    * Drop a key whose slot went to another cluster node. It counts as modified
    * (WATCH, client-side caching), but only the replicas, which get a DEL,
    * announce it (`delKeysInSlot`, valkey@9.0.0 cluster_legacy.c:7081).
