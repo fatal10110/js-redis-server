@@ -24,6 +24,113 @@ with the details.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-26
+
+**In short:** cluster tests can now change the cluster itself, with
+`CLUSTER FAILOVER`, `REPLICATE`, `ADDSLOTS` and `DELSLOTS`; writes can be refused
+with `min-replicas-to-write`; Valkey's import mode works; and more replies match
+the real servers.
+
+### Before you upgrade
+
+No export was removed or renamed. These changes can still affect code that worked
+with 0.6.0.
+
+- **A client that has not authenticated can be disconnected** ([#574]). On a
+  server with a password, a long pipeline sent before `AUTH` (31 commands or more
+  that answer `NOAUTH`) now closes the connection, as on real servers. This
+  applies to `redis-8.0`, which is the default, `redis-7.4` and `valkey-9.0`.
+- **`CONFIG GET databases` on a cluster node answers `1`** instead of `16` on
+  `redis-7.2`, `redis-7.4`, `redis-8.0` and `valkey-8.0` ([#952]).
+- **`redis.replicate_commands`, `redis.breakpoint` and `redis.debug` are `nil`
+  inside functions** called with `FCALL`, as on real servers ([#943]). Scripts run
+  with `EVAL` keep them.
+
+For code that uses `js-redis-server/core`:
+
+- **BREAKING (`/core`)** A custom `RedisClientSession` needs `hasQueuedWrite`
+  ([#978]), and its `attributes` need `importSource` ([#961]).
+- **BREAKING (`/core`, types only)** The client that `RedisDatabase.withOrigin()`
+  takes, and `originClient`, are typed `OriginClient` instead of `object`
+  ([#961]).
+- **BREAKING (`/core`)** `RedisServerState.following` is now `replicationLink`
+  ([#960]).
+
+### Added
+
+#### Cluster
+
+- **Failover**: `CLUSTER FAILOVER`, with `FORCE` and `TAKEOVER`, makes a replica
+  the master of its slots. The old master answers `MOVED`, the data stays, and
+  ioredis and node-redis cluster clients go on writing ([#960]).
+- `CLUSTER REPLICATE <node-id>` gives a replica, or an empty master without slots,
+  another master ([#960]).
+- With `useReplicas`, the `masters`, `replicas` and `nodeClient()` of a node-redis
+  mock cluster follow the roles after a failover ([#960]).
+- **Slots without an owner**: `CLUSTER ADDSLOTS`, `DELSLOTS`, `FLUSHSLOTS`, and
+  `ADDSLOTSRANGE` and `DELSLOTSRANGE` from Redis 7.0 and on Valkey. While a slot
+  has no owner, the cluster answers `CLUSTERDOWN`, on the node-redis mock too
+  ([#960]).
+- `CLUSTER BUMPEPOCH`, `SET-CONFIG-EPOCH` and `SAVECONFIG` ([#960]).
+  `CLUSTER FORGET`, `MEET` and `RESET` are still missing.
+- The `cluster-require-full-coverage` parameter: with `no`, a node goes on serving
+  the slots that have an owner ([#960]).
+
+#### Configuration
+
+- `min-replicas-to-write` and `min-replicas-max-lag`, also under their `min-slaves`
+  names. Writes answer `NOREPLICAS` while a master has fewer replicas than the
+  setting. A standalone server has none, so there `CONFIG SET
+  min-replicas-to-write 1` is a simple way to test refused writes ([#978]).
+- `import-mode`, on `valkey-9.0`. While it is on, no key expires by itself, and a
+  client that sent `CLIENT IMPORT-SOURCE ON` sees and changes expired keys
+  ([#961]).
+- `cluster-databases`, on `valkey-9.0` ([#952]).
+
+### Fixed
+
+#### Cluster
+
+- On the Valkey profiles, `CLUSTER NODES` on a replica lists the open slots of its
+  master, and the old owner of a moved slot no longer shows it as migrating
+  ([#957], [#948]).
+- On `redis-6.2`, `CLUSTER SHARDS` is unknown, and an extra argument to
+  `CLUSTER SLOTS`, `NODES`, `INFO` or `MYID` gets the error of that version
+  ([#962]).
+- On `valkey-9.0`, `CLUSTER FLUSHSLOT` publishes `del` for a key that has expired
+  but is still stored ([#966]), and `CLUSTER REPLICATE NO ONE` saves the emptied
+  dataset when save points are set ([#954]).
+- A replica's `INFO replication` reports the `master_replid` of its master, and on
+  `redis-7.0` `CLUSTER SHARDS` lists the master of a shard first ([#960]).
+
+#### Transactions and blocking commands
+
+- From Redis 7.0 and on Valkey, deleting a key that had already expired when it was
+  watched no longer aborts `EXEC` ([#966]).
+- A blocking command whose timeout is over before it starts to wait counts as
+  blocked in `CLUSTER SLOT-STATS` and in the latency statistics ([#946]).
+- On `redis-7.0`, a blocking command that finds nothing inside `MULTI` appears in
+  `LATENCY HISTOGRAM` and `INFO latencystats` ([#965]).
+- Clients blocked through the package root and through `/core` on one shared state
+  are served in the order in which they blocked ([#969]).
+
+#### Notifications
+
+- A client that writes a key it tracks gets the invalidation before the clients
+  blocked on that key are served. On Redis 7.2+ and Valkey, the keyspace events of
+  an `EXEC` also come before those of the clients it unblocked ([#973]).
+
+#### Scripts
+
+- On `redis-6.2`, `redis.replicate_commands()` gives `math.random` a new seed, so
+  the numbers after it differ on each run. With `randomSeed` they stay repeatable
+  ([#945]).
+
+#### node-redis mock
+
+- With `useReplicas`, a write that a cluster client sends as read-only reaches the
+  master instead of failing with `MaxCommandRedirectionsError` ([#975]).
+
 ## [0.6.0] - 2026-12-24
 
 **In short:** new tools for testing failures, timeouts and reconnects; vector
@@ -2906,7 +3013,8 @@ requests they contain.
 [#665]: https://github.com/fatal10110/js-redis-server/issues/665
 [#651]: https://github.com/fatal10110/js-redis-server/issues/651
 [#715]: https://github.com/fatal10110/js-redis-server/issues/715
-[unreleased]: https://github.com/fatal10110/js-redis-server/compare/v0.6.0...HEAD
+[unreleased]: https://github.com/fatal10110/js-redis-server/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/fatal10110/js-redis-server/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/fatal10110/js-redis-server/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/fatal10110/js-redis-server/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/fatal10110/js-redis-server/compare/v0.3.0...v0.4.0
@@ -2930,6 +3038,7 @@ requests they contain.
 [#372]: https://github.com/fatal10110/js-redis-server/issues/372
 [#390]: https://github.com/fatal10110/js-redis-server/issues/390
 [#520]: https://github.com/fatal10110/js-redis-server/issues/520
+[#574]: https://github.com/fatal10110/js-redis-server/issues/574
 [#644]: https://github.com/fatal10110/js-redis-server/issues/644
 [#646]: https://github.com/fatal10110/js-redis-server/issues/646
 [#647]: https://github.com/fatal10110/js-redis-server/issues/647
@@ -3014,3 +3123,19 @@ requests they contain.
 [#930]: https://github.com/fatal10110/js-redis-server/issues/930
 [#936]: https://github.com/fatal10110/js-redis-server/issues/936
 [#938]: https://github.com/fatal10110/js-redis-server/issues/938
+[#943]: https://github.com/fatal10110/js-redis-server/issues/943
+[#945]: https://github.com/fatal10110/js-redis-server/issues/945
+[#946]: https://github.com/fatal10110/js-redis-server/issues/946
+[#948]: https://github.com/fatal10110/js-redis-server/issues/948
+[#952]: https://github.com/fatal10110/js-redis-server/issues/952
+[#954]: https://github.com/fatal10110/js-redis-server/issues/954
+[#957]: https://github.com/fatal10110/js-redis-server/issues/957
+[#960]: https://github.com/fatal10110/js-redis-server/issues/960
+[#961]: https://github.com/fatal10110/js-redis-server/issues/961
+[#962]: https://github.com/fatal10110/js-redis-server/issues/962
+[#965]: https://github.com/fatal10110/js-redis-server/issues/965
+[#966]: https://github.com/fatal10110/js-redis-server/issues/966
+[#969]: https://github.com/fatal10110/js-redis-server/issues/969
+[#973]: https://github.com/fatal10110/js-redis-server/issues/973
+[#975]: https://github.com/fatal10110/js-redis-server/issues/975
+[#978]: https://github.com/fatal10110/js-redis-server/issues/978
