@@ -1461,4 +1461,24 @@ export const FEATURE_GATES: Record<FeatureId, VersionGate> = {
   // (redis@8.0.0 cluster_legacy.c, valkey@7.2.5 cluster.c). Probed on six-node
   // clusters of every profile (#948).
   'cluster.moved-slot-closes': { valkey: '8.0.0' },
+  // More than 1MB of unparsed input closes a client that still has to
+  // authenticate (redis@7.4.0:src/networking.c:2745, valkey@8.0.0:src/
+  // networking.c:3176). Probed on every profile (#574).
+  'client.unauthenticated-input-limit': { redis: '7.4.0', valkey: '8.0.0' },
+  // So does more output than its reply buffer holds (redis@7.4.4:src/
+  // networking.c:3931, valkey@9.0.0:src/networking.c:5950). Probed on the last
+  // release without and the first with it of every listed branch (#574).
+  'client.unauthenticated-output-limit': {
+    redis: ['6.2.18', '7.2.8', '7.4.3'],
+    valkey: ['7.2.9', '8.0.3', '8.1.1'],
+  },
+  // Valkey exempts a client that was ever authenticated, so RESET does not
+  // bring the output limit back (`clientEverAuthenticated`, valkey@7.2.9:src/
+  // networking.c:3874). Probed on 7.2.9, 8.0.3, 8.1.1 and 9.0.0 (#574).
+  'client.unauthenticated-output-limit-first-login': { valkey: '7.2.0' },
+  // The reply buffer of a client shrinks from 16KB to 1KB when it is idle
+  // (`clientsCronResizeOutputBuffer`, redis@7.0.0:src/server.c); 6.2 has a
+  // fixed one. Probed on redis 6.2.18, 7.2.8, 7.4.4, 8.0.0 and valkey 7.2.9,
+  // 8.0.3, 8.1.1, 9.0.0 (#574).
+  'client.reply-buffer-shrinks': { redis: '7.0.0', valkey: '7.2.0' },
 }

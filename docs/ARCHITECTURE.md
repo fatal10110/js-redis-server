@@ -733,6 +733,9 @@ The [testing guide](TESTING.md#connecting-your-client) shows the client side of 
   when a command blocks.
 - While a command is blocked, the adapter keeps reading, so it sees at once that the
   client hung up.
+- Before a client has authenticated, the adapter also copies how much Redis lets it pile
+  up. It hands the decoder the input in the portions Redis would read, tracks what the
+  reply buffer of Redis would hold, and drops the connection when either is too much.
 - The decoder copies the limits of Redis. It refuses a request once more than 64 KB
   arrived without the line end it waits for. It also refuses a big request from a
   client that has not authenticated.
